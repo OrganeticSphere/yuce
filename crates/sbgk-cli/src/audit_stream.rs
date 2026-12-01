@@ -7,10 +7,12 @@
 
 use super::{fail, read, Args};
 use sbgk_core::audit::onto::AuditOntology;
+use sbgk_core::audit::records::repeated_key_in_concept_line;
 use sbgk_core::audit::state::{AuditState, GenesisSpec, RecordState};
 use sbgk_core::audit::{AuditStore, RecordId};
 use sbgk_core::error::KernelError;
 use sbgk_core::hash::{from_hex, sha256, to_hex};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -23,8 +25,16 @@ fn refused(wal: &str, step: &str, error: &KernelError) -> ! {
 
 /// A file of JSON values: one array, or one value a line.
 pub(super) fn json_lines(path: &str, flag: &str) -> Vec<Value> {
-    let text = String::from_utf8(read(path)).unwrap_or_else(|_| fail(&format!("--{flag} {path}: not UTF-8")));
-    if let Ok(Value::Array(values)) = serde_json::from_str::<Value>(&text) {
+    let text = read_json_text(path, flag);
+    parse_json_lines(&text, path, flag)
+}
+
+fn read_json_text(path: &str, flag: &str) -> String {
+    String::from_utf8(read(path)).unwrap_or_else(|_| fail(&format!("--{flag} {path}: not UTF-8")))
+}
+
+fn parse_json_lines(text: &str, path: &str, flag: &str) -> Vec<Value> {
+    if let Ok(Value::Array(values)) = serde_json::from_str::<Value>(text) {
         return values;
     }
     text.lines()
@@ -32,6 +42,14 @@ pub(super) fn json_lines(path: &str, flag: &str) -> Vec<Value> {
         .enumerate()
         .map(|(n, line)| serde_json::from_str(line).unwrap_or_else(|e| fail(&format!("--{flag} {path}: line {} is not JSON: {e}", n + 1))))
         .collect()
+}
+
+/// Check each record's original JSON, using the same file contents that will be submitted.
+fn repeated_key(text: &str) -> Option<KernelError> {
+    match serde_json::from_str::<Vec<&RawValue>>(text) {
+        Ok(lines) => lines.iter().find_map(|line| repeated_key_in_concept_line(line.get())),
+        Err(_) => text.lines().find_map(repeated_key_in_concept_line),
+    }
 }
 
 /// A record named by its whole id or by its short form `@` and sixteen digits.
@@ -73,7 +91,14 @@ pub fn cmd_audit_stream(a: &Args) {
                    "documents": state.source_document_count()})
         }
         "submit" => {
-            let lines = json_lines(&a.req("lines"), "lines");
+            let path = a.req("lines");
+            let text = read_json_text(&path, "lines");
+            if state.concept_records() {
+                if let Some(error) = repeated_key(&text) {
+                    refused(&wal, &step, &error)
+                }
+            }
+            let lines = parse_json_lines(&text, &path, "lines");
             // the documents the lines need and no other (`scope_of_lines`): a scope takes a bounded number of documents, and a
             // journal that takes its sources as they come soon has more than that (Codex review of b27625da, finding 1)
             let task = a.req("task");

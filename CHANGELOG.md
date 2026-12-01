@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.3.2 (2026-12-02)
+
+* **A consistency proof between two seals.** A receiver who holds an earlier seal of a journal checks, without the journal, that
+  a later seal extends it (RFC 6962 / RFC 9162).
+  * `sbgk audit-consistency --wal <journal> --from-seal <n1> --to-seal <n2> [--out <file>]`: the proof (`yuce-consistency/1`),
+    with the evidence of both seals.
+  * `sbgk audit-consistency-verify --proof <file> [--first-checkpoint <file>] [--second-checkpoint <file>] [--wal <journal>]`:
+    its check, offline.
+* **Checkpoints and witness cosignatures in the C2SP formats.**
+  * `sbgk audit-checkpoint --wal <journal> [--seal <n>] [--signing-key <file>] [--out <file>]`: a seal as a C2SP
+    `tlog-checkpoint` (v1.1.0), plain or as a signed note.
+  * `sbgk audit-witness-verify --checkpoint <file> --witness-key <key> | --witness-keys <file> [--quorum <k>]`: the check of
+    witness cosignatures on it (C2SP `tlog-cosignature` v1.1.0, Ed25519), with the origin, size and root it must name
+    (`--expect-*`, or a seal of a journal) and a bound on the witness's clock (`--now`, `--max-skew`).
+  * The rules are `SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, with the vectors of `verifier/inputs/consistency` (`V-CHK-1` to
+    `V-CHK-7`, `V-CON-1` to `V-CON-25`, `V-WIT-1` to `V-WIT-27`). The kernel runs no witness and gives no time stamp.
+* **Concepts, definitions and a scoped `same_as`.** Under the rules `r2r-audit-rules/4` a journal takes three more kinds of
+  record, and a claim may name concepts.
+  * `concept`: a label and its aliases. A concept is its record id, not its label.
+  * `definition`: a text of a concept resting on observations, with an optional scope.
+  * `same_as`: two claims name one concept in one scope, on grounds that are observations or definitions.
+  * `concept_refs` of a claim: up to 64 references, each with a polarity (`asserted`, `negated` or `excluded`) and a scope.
+  * A scope is a map of 1 to 32 named axes, compared byte for byte. The kernel compares what the author of a line wrote and
+    reads no text: a `same_as` is refused where either claim does not name the concept as `asserted` in that scope.
+  * A `same_as` stands or falls with what it rests on; it joins no claims in the cascade of withdrawals, in an answer or in the
+    observation report.
+  * A line of these forms that names a key twice is refused before it is read, on the command line and on the server.
+  * The rules are `SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1`, with the vectors `V-CON-01` to `V-CON-46` of
+    `verifier/inputs/concepts`. A claim without `concept_refs` is the claim of 0.3.1; a journal of the rules 3 refuses the
+    new forms.
+* **`yuce-verify` 0.3.2** checks the new records (J3, J4a), consistency proofs (`yuce-verify consistency`) and witness
+  cosignatures (`yuce-verify witness`). Its check of the observation report of a long journal now takes about the time of the
+  check of the journal, with the same bytes (in 0.3.1 ten times as long). `yuce-verify` 0.3.1 refuses a journal that holds the
+  new records.
+* **The server through pip.** On Windows (x86_64), Linux (x86_64, glibc 2.34 or later) and macOS (arm64, x86_64)
+  `pip install organetic-yuce` installs the `yuce` command with the Python client; elsewhere it installs the client only.
+  `server.json` describes the server for the MCP registry.
+* **Changed.**
+  * `--exclude-on-failure` is written in the journal when it is on, and a run does not resume with it changed. A run without it
+    writes the bytes of 0.3.1.
+  * The checkpoint of a finished task no longer carries `extended_quotes`.
+  * The dispatcher checks the lines of an answer against the store before it writes them: a line the store refuses is no
+    longer written in a `submit` frame. A journal written before keeps its frames and replays to the same refusal.
+  * The kernel's signals of time follow the time axis of the observation report for `supersedes` links (LIMITATIONS).
+  * `sbgk audit-observation` of a long journal takes less than half the memory, with the same bytes of report.
+* **Not changed.** The journal format, the root format, the seal format and the name of the rules, `r2r-audit-rules/4`.
+* The costs measured on long journals are in LIMITATIONS.
+
 ## 0.3.1 (2026-11-28)
 
 * **A cut of several journals.** Several parties keep journals of their own; a cut binds them at named seals, with the exports

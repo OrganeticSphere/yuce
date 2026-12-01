@@ -139,6 +139,19 @@ impl Payloads {
         Self { bytes: Arc::clone(&self.bytes), lines: self.lines[..n.min(self.lines.len())].to_vec(), format: self.format }
     }
 
+    /// Payloads from `from` to the end, copying only their own bytes so the caller can drop the whole journal buffer.
+    pub(crate) fn suffix_owned(&self, from: usize) -> Self {
+        let from = from.min(self.lines.len());
+        if from == self.lines.len() {
+            return Self { bytes: Arc::new(Vec::new()), lines: Vec::new(), format: self.format };
+        }
+        let start = self.lines[from].0;
+        let end = self.lines.last().map_or(start, |l| l.1);
+        let bytes = Arc::new(self.bytes[start..end].to_vec());
+        let lines = self.lines[from..].iter().map(|&(a, z)| (a - start, z - start)).collect();
+        Self { bytes, lines, format: self.format }
+    }
+
     #[cfg(test)]
     pub(crate) fn to_vec(&self) -> Vec<Value> {
         self.iter().collect()

@@ -56,7 +56,7 @@ test("journal --json: the report is JCS, deterministic, without paths", () => {
   assert.ok(!text.includes(".wal") && !text.includes("inputs") && !text.includes("\\"));
   const report = JSON.parse(text);
   assert.deepEqual(Object.keys(report).sort(), ["anchor", "cascade", "computed", "first_failure", "input", "levels", "not_verified", "quittances", "verdict", "verifier"]);
-  assert.deepEqual(report.verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/8", version: "0.3.1" });
+  assert.deepEqual(report.verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/9", version: "0.3.2" });
   // amendment 6: without documents J3 does not run, so neither does J4a
   assert.deepEqual(report.levels.J4a, { result: "NOT_RUN", reason: "J3 not run" });
   assert.equal(report.cascade, null);
@@ -205,7 +205,7 @@ test("journal --docs --json: sources, J2, J3, not_verified", () => {
   assert.deepEqual(report.levels.J4a, { result: "PASS" });
   assert.deepEqual(report.cascade, { seals_checked: 1, checked_through_frame: 6, unchecked_frames: 0 });
   assert.deepEqual(report.not_verified, ["signatures"]);
-  assert.equal(report.verifier.spec, "SPEC_INDEPENDENT_VERIFIER/8");
+  assert.equal(report.verifier.spec, "SPEC_INDEPENDENT_VERIFIER/9");
 });
 
 // The documents of kinds-batch-put.wal without vector-a.txt, found next to this test whatever the folder layout.

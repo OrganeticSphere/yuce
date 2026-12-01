@@ -117,8 +117,8 @@ pub struct DispatchConfig {
     /// steer the reading. The terminal receipt says so (`summaries`) and gives no outcome for a question.
     pub reading_only: bool,
     /// What a reader of a ring gets for an attempt it reports as failed for a reason of its own (`fail_task`, 0.3.1): left in
-    /// the ring (off, the default), or left out until the next shift as after a timeout (on). A setting of the server
-    /// process (`--exclude-on-failure`), not of the journal: the attempt is counted and its reason written either way.
+    /// the ring (off, the default), or left out until the next shift as after a timeout (on). Pinned in the journal's
+    /// `audit:mcp:coverage` settings when on (`--exclude-on-failure`, 0.3.2); absent means off.
     pub exclude_on_failure: bool,
 }
 
@@ -288,6 +288,16 @@ const LINE_FIELDS: [&str; 27] = [
     "reference",
 ];
 
+/// 0.3.2: the fields of the concept records. A refusal in the journal names one of them only for a line of those forms (a
+/// `concept`, a `definition`, a `same_as`, a `claim` with `concept_refs`) when the store takes them, and never when the field
+/// is unknown for the line: every other refusal is kept in the bytes 0.3.1 kept it (Codex review of PR 88, finding 2).
+const CONCEPT_LINE_FIELDS: [&str; 6] = ["label", "aliases", "concept", "scope", "grounds", "concept_refs"];
+
+/// A line of the forms of the concept records, as the dispatcher reads lines when the store takes those records.
+fn concept_line(v: &Value) -> bool {
+    matches!(v["kind"].as_str(), Some("concept" | "definition" | "same_as")) || (v["kind"] == "claim" && v.get("concept_refs").is_some())
+}
+
 /// The most late answers to one closed task that the journal records: a subject cannot grow the journal without bound by
 /// sending again to a task that is over.
 const MAX_LATE_ANSWERS: usize = 16;
@@ -305,10 +315,12 @@ fn line_mark(index: usize, line: Option<&Value>) -> Value {
 /// A refusal as the journal keeps it (finding 7 of the plan probe; the architect, 27.11.2026): the mark of the line, the code
 /// of the refusal, the field it is about when the name is the kernel's own, and the name of the rule when the refusal names
 /// one. The message of the refusal and what it expected stay with the answer to the agent: they can repeat the line's text.
-fn refusal_mark(index: usize, line: Option<&Value>, error: &Value) -> Value {
+fn refusal_mark(index: usize, line: Option<&Value>, error: &Value, concepts: bool) -> Value {
     let mut mark = line_mark(index, line);
     mark["code"] = error["code"].clone();
-    if let Some(field) = error["field"].as_str().filter(|f| LINE_FIELDS.contains(f)) {
+    let concept_field =
+        |f: &str| concepts && CONCEPT_LINE_FIELDS.contains(&f) && line.is_some_and(concept_line) && error["expected_by_kernel"].get("allowed_fields").is_none();
+    if let Some(field) = error["field"].as_str().filter(|f| LINE_FIELDS.contains(f) || concept_field(f)) {
         mark["field"] = json!(field);
     }
     if let Some(rule) = error["expected_by_kernel"]["rule"].as_str().filter(|r| r.len() <= 64 && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')) {
@@ -519,7 +531,7 @@ fn copies_of_kept<S: AuditStore>(s: &S, kept: &[RecordId], lines: &[Value]) -> B
         let (stated, references) = (claim_stated(text, v), v["based_on"].as_array().map_or(&[][..], Vec::as_slice));
         rows.iter().any(|(row, grounds)| *row == stated && names_grounds(references, grounds, &names))
     };
-    let used: BTreeSet<String> = lines.iter().filter(|v| v["kind"] != "done").flat_map(references).collect();
+    let used: BTreeSet<String> = lines.iter().filter(|v| v["kind"] != "done").flat_map(|v| references(v, s.concept_records())).collect();
     lines
         .iter()
         .filter(|v| v["kind"] == "claim" && v["text"].as_str().is_some_and(|t| repeats(v, t)))
@@ -586,13 +598,13 @@ impl Items {
 
 /// The foreign records the store may let these lines reference: the directive's shown records; with `own_refs` (a lease with
 /// own records) the shown and own records these lines name, since the shown ones alone may fill the store's bound of MAX_REFS.
-fn allowed_records(lease: &Lease, lines: &[Value]) -> Vec<RecordId> {
+fn allowed_records(lease: &Lease, lines: &[Value], concepts: bool) -> Vec<RecordId> {
     if lease.own_run.is_empty() {
         return lease.issued.clone();
     }
     // a line names a record shown by its short id: compared as the bytes that id spells, where a string was made for every
     // record shown to compare it with each name
-    let named: std::collections::HashSet<[u8; 8]> = lines.iter().flat_map(references).filter_map(|name| short_key(&name)).collect();
+    let named: std::collections::HashSet<[u8; 8]> = lines.iter().flat_map(|v| references(v, concepts)).filter_map(|name| short_key(&name)).collect();
     let mut out: Vec<RecordId> = lease.issued.iter().chain(&lease.own_run).filter(|id| named.contains(&first_bytes(id))).copied().collect();
     out.sort();
     out.dedup();
@@ -610,8 +622,11 @@ fn first_bytes(id: &RecordId) -> [u8; 8] {
     id.0[..8].try_into().expect("an id of 32 bytes")
 }
 
-/// The names a line rests on or connects: its based_on, a relation's ends, a done line's answer_ids.
-fn references(v: &Value) -> Vec<String> {
+/// The names a line rests on or connects: its based_on, a relation's ends, a done line's answer_ids. With the concept records
+/// (`concepts`, rules 4) a line of their forms names also its concept, the concepts of its `concept_refs` and the records of
+/// its `grounds`: the dispatcher orders an answer by them and leaves out the lines resting on a line left out, as it does by
+/// the older names (Codex review of PR 88, finding 3). Every other line names what it named in 0.3.1.
+fn references(v: &Value, concepts: bool) -> Vec<String> {
     let mut out: Vec<String> = ["based_on", "answer_ids"]
         .iter()
         .filter_map(|k| v.get(*k).and_then(|x| x.as_array()))
@@ -619,6 +634,12 @@ fn references(v: &Value) -> Vec<String> {
         .filter_map(|x| x.as_str().map(str::to_string))
         .collect();
     out.extend(["from", "to"].iter().filter_map(|k| v.get(*k).and_then(|x| x.as_str()).map(str::to_string)));
+    if concepts && concept_line(v) {
+        out.extend(v.get("concept").and_then(Value::as_str).map(str::to_string));
+        for (list, key) in [("concept_refs", "concept"), ("grounds", "record")] {
+            out.extend(v.get(list).and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.get(key).and_then(Value::as_str)).map(str::to_string));
+        }
+    }
     out
 }
 
@@ -903,6 +924,7 @@ fn admissible<S: AuditStore>(s: &S, f: &Flags, id: &RecordId, memo: &mut BTreeMa
     let ok = s.record(id).is_some_and(|r| {
         f.grounded(s, id)
             && !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done)
+            && !r.kind.is_concept_kind()
             && r.based_on.iter().all(|b| admissible(s, f, b, memo))
             && r.ends.as_ref().is_none_or(|(a, _, b)| admissible(s, f, a, memo) && admissible(s, f, b, memo))
     });
@@ -3109,6 +3131,7 @@ impl Dispatcher {
         first_part: usize,
     ) -> Items {
         let mut items = Items { parts: first_part, ..Default::default() };
+        let concepts = s.concept_records();
         let mut out: BTreeSet<String> = BTreeSet::new();
         let name = |v: &Value| v.get("local_id").and_then(|x| x.as_str()).map(str::to_string);
         let mut definitions: BTreeMap<String, usize> = BTreeMap::new();
@@ -3118,7 +3141,7 @@ impl Dispatcher {
             }
         }
         let leave_out = |i: usize, v: &Value, out: &mut BTreeSet<String>, items: &mut Items| -> bool {
-            match references(v).into_iter().find(|r| out.contains(r) && !lease.locals.contains_key(r)) {
+            match references(v, concepts).into_iter().find(|r| out.contains(r) && !lease.locals.contains_key(r)) {
                 Some(on) => {
                     items.excluded.push((i, on));
                     if let Some(n) = name(v).filter(|n| definitions.get(n) == Some(&i)) {
@@ -3158,7 +3181,7 @@ impl Dispatcher {
                 break;
             }
             let names: BTreeSet<String> = pending.iter().filter_map(|(_, v)| name(v)).collect();
-            let ready = pending.iter().position(|(_, v)| references(v).iter().all(|r| !names.contains(r) || lease.locals.contains_key(r)));
+            let ready = pending.iter().position(|(_, v)| references(v, concepts).iter().all(|r| !names.contains(r) || lease.locals.contains_key(r)));
             let Some(k) = ready else {
                 for (i, _) in pending.drain(..) {
                     items.refused.push((
@@ -3173,11 +3196,38 @@ impl Dispatcher {
             };
             queue.push(pending.remove(k));
         }
+        // Pre-validate queued lines against the store before committing any `submit` frame (0.3.2 P4):
+        // a line the store would refuse is dropped here together with lines resting on it, so its text
+        // never enters a WAL `submit` frame (`task-repair:` keeps its index, SHA-256 and refusal code).
+        while !queue.is_empty() {
+            let records: Vec<Value> = queue.iter().map(|(_, v)| v.clone()).collect();
+            let id = if items.parts == 0 { format!("{task_id}#{attempt}") } else { format!("{task_id}#{attempt}.{}", items.parts) };
+            let Some(rep) = s.preview_scoped_records_id(&id, agent, task_id, &lease.scope, &allowed_records(lease, &records, s.concept_records()), &records)
+            else {
+                break;
+            };
+            let Some(e) = rep.error else { break };
+            let k = rep.failed_index.filter(|k| *k < queue.len() && *k >= rep.accepted.len()).unwrap_or(rep.accepted.len());
+            if k >= queue.len() {
+                break;
+            }
+            let tail = queue.split_off(k + 1);
+            let (ri, rv) = queue.pop().expect("the refused line");
+            items.refused.push((ri, e.to_json()));
+            if let Some(n) = name(&rv).filter(|n| !lease.locals.contains_key(n)) {
+                out.insert(n);
+            }
+            for (i, v) in tail {
+                if !leave_out(i, &v, &mut out, &mut items) {
+                    queue.push((i, v));
+                }
+            }
+        }
         while !queue.is_empty() {
             let records: Vec<Value> = queue.iter().map(|(_, v)| v.clone()).collect();
             let id = if items.parts == 0 { format!("{task_id}#{attempt}") } else { format!("{task_id}#{attempt}.{}", items.parts) };
             items.parts += 1;
-            let rep = s.submit_scoped_records_id(&id, agent, task_id, &lease.scope, &allowed_records(lease, &records), &records);
+            let rep = s.submit_scoped_records_id(&id, agent, task_id, &lease.scope, &allowed_records(lease, &records, s.concept_records()), &records);
             items.stored.extend(queue.iter().zip(&rep.accepted).map(|((i, _), r)| (*i, *r)));
             let Some(e) = rep.error else { break };
             let k = rep.failed_index.filter(|k| *k < queue.len() && *k >= rep.accepted.len()).unwrap_or(rep.accepted.len());
@@ -3233,7 +3283,7 @@ impl Dispatcher {
         let index = answer["failed_index"].as_u64().map_or(lines.len(), |i| i as usize);
         let context = json!({"task_id": task_id, "work_key": lease.key, "kind": lease.kind.name(), "agent": agent, "attempt": attempt,
             "accepted": answer.get("accepted").cloned().unwrap_or_else(|| json!([])),
-            "refused": [refusal_mark(index, lines.get(index), &answer["error"])], "excluded": [],
+            "refused": [refusal_mark(index, lines.get(index), &answer["error"], s.concept_records())], "excluded": [],
             "whole_answer": answer["repair_scope"] == "whole_answer", "lines": lines.len(), "answer_sha256": line_digest(&json!(lines))});
         let checkpoint = json!({"key": format!("task-repair:{task_id}:{attempt}"), "from": 0, "to": 0, "context": context});
         match s.submit_operations_id(&format!("{task_id}#repair{attempt}"), "kernel", &[], Some(checkpoint)) {
@@ -3681,7 +3731,8 @@ impl Dispatcher {
             // 0.3.1: of a line that was not stored the journal keeps its place, the hash of its canonical JSON, the code, the
             // field and the rule, and never its text or the message of the refusal (`refusal_mark`)
             let audit_key = format!("task-repair:{task_id}:{attempt}");
-            let refused_marks: Vec<Value> = items.refused.iter().map(|(i, e)| refusal_mark(*i, lines.get(*i), e)).collect();
+            let concepts = s.concept_records();
+            let refused_marks: Vec<Value> = items.refused.iter().map(|(i, e)| refusal_mark(*i, lines.get(*i), e, concepts)).collect();
             let excluded_marks: Vec<Value> = items.excluded.iter().map(|(i, _)| line_mark(*i, lines.get(*i))).collect();
             // The local ids of the lines whose references got their "@" (`referenced_bare_ids`) were written here until 0.3.0. They
             // are names the agent chose, and nothing read them: from 0.3.1 they stay with the answer to the agent.
@@ -3800,11 +3851,9 @@ impl Dispatcher {
                 context["composition"]["fallen_answer_ids"] = json!(short_list(&a.fallen));
             }
         }
-        if !extended.is_empty() {
-            context["extended_quotes"] = json!(extended.iter().map(|x| x["local_id"].clone()).collect::<Vec<_>>());
-        }
-        // (the completion checkpoint named the local ids of the lines whose references got their "@", `referenced_bare_ids`,
-        // until 0.3.0: names the agent chose, read by nothing, and not written from 0.3.1)
+        // (the completion checkpoint named local ids of soft-wrap normalized quotes (`extended_quotes`, until 0.3.1) and of lines
+        // whose references got their "@" (`referenced_bare_ids`, until 0.3.0): names the agent chose, read by nothing, kept in the
+        // response to the agent only)
         if let Some(source) = lease.key.strip_prefix("reread:") {
             context["origin"] = json!({"kind": "kernel_loss_reread", "generation": 1, "source_key": format!("doc:{source}"),
                 "loss_score": self.strained.get(&format!("doc:{source}")).map(Loss::score), "policy": "unit_cost_round_robin_max2_per_report_first_wave"});

@@ -13,6 +13,7 @@
 use super::audit_mcp::{self, AuditServer};
 use super::mcp::{self, LineServer};
 use super::{fail, Args};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -204,7 +205,7 @@ struct OneCommand {
 
 impl OneCommand {
     /// One request to the audit server as `token`'s subject; whatever token the client sent is dropped first.
-    fn forward(&self, id: &Value, token: &str, method: &str, mut params: Value) -> Value {
+    fn forward(&self, id: &Value, token: &str, method: &str, mut params: Value, lines: Option<&RawValue>) -> Value {
         if !params.is_object() {
             params = json!({});
         }
@@ -220,13 +221,13 @@ impl OneCommand {
             Some(_) => return mcp::rpc_error(id, INVALID_PARAMS, "params._meta must be an object".into()),
         }
         params["_meta"]["auth_token"] = json!(token);
-        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        let line = mcp::forward_json(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}), lines);
         let (answer, _) = LineServer::handle(&*self.inner, &mut None, &line);
         answer.unwrap_or_else(|| mcp::rpc_error(id, -32603, "the audit server gave no answer".into()))
     }
 
     fn tools(&self) -> Vec<Value> {
-        let listed = |token: &str| self.forward(&json!(0), token, "tools/list", json!({}))["result"]["tools"].as_array().cloned().unwrap_or_default();
+        let listed = |token: &str| self.forward(&json!(0), token, "tools/list", json!({}), None)["result"]["tools"].as_array().cloned().unwrap_or_default();
         let mut tools = listed(&self.agent);
         tools.extend(listed(&self.owner).into_iter().filter(|t| t["name"].as_str().is_some_and(|n| self.owner_tools.contains(&n))));
         tools.push(json!({
@@ -238,7 +239,7 @@ impl OneCommand {
         tools
     }
 
-    fn call(&self, id: &Value, params: Value) -> Value {
+    fn call(&self, id: &Value, params: Value, request: &str) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         if name == MORE {
             return mcp::rpc_ok(id, self.more(&params["arguments"]));
@@ -252,7 +253,8 @@ impl OneCommand {
         } else {
             return mcp::rpc_error(id, INVALID_PARAMS, format!("unknown tool '{name}'"));
         };
-        let mut answer = self.forward(id, token, "tools/call", params);
+        let lines = if name == "audit_submit" { mcp::raw_submit_lines(request) } else { None };
+        let mut answer = self.forward(id, token, "tools/call", params, lines);
         self.page(&mut answer);
         answer
     }
@@ -371,7 +373,7 @@ impl LineServer for OneCommand {
             }
             "ping" => mcp::rpc_ok(&id, json!({})),
             "tools/list" => mcp::rpc_ok(&id, json!({"tools": self.tools()})),
-            "tools/call" => self.call(&id, params),
+            "tools/call" => self.call(&id, params, line),
             "shutdown" => mcp::rpc_error(&id, FORBIDDEN, "close the client to stop this server; the run stays in its journal".into()),
             other => mcp::rpc_error(&id, -32601, format!("method not found: {other}")),
         };

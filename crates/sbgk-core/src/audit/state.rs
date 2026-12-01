@@ -763,6 +763,7 @@ impl Core {
         for r in self.data.records.iter() {
             let allowed = structural.get(&r.id) == Some(&true)
                 && !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done)
+                && !r.kind.is_concept_kind()
                 && r.based_on.iter().all(|id| proof.get(id) == Some(&true))
                 && r.ends.as_ref().is_none_or(|(a, _, b)| proof.get(a) == Some(&true) && proof.get(b) == Some(&true));
             proof.insert(r.id, allowed);
@@ -834,7 +835,10 @@ impl Core {
             .is_none_or(|(a, rel, b)| accepted.contains(&(*a, rel.clone(), *b)) && flags.get(a).is_some_and(|v| v.1) && flags.get(b).is_some_and(|v| v.1));
         let answer = r.kind != RecordKind::Done || r.based_on.iter().all(|b| flags.get(b).is_some_and(|v| v.1));
         let grounded = basis && endpoints && answer;
-        (grounded, grounded && established_ends && !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done))
+        // 0.3.2: a definition and a same_as stand or fall on their grounds (a concept has none and never stands); none of the
+        // three is established, so none supports an answer or decides a link (the specification of concepts, section 4.2)
+        let established = established_ends && !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done) && !r.kind.is_concept_kind();
+        (grounded, grounded && established)
     }
 
     /// `support_flags_fresh` of this state from `before`, the flags of the state before a command that only appended records,
@@ -991,6 +995,14 @@ impl Core {
                 stack.pop();
                 continue;
             }
+            // 0.3.2: a concept is a declaration of the run, bound to no document and resting on nothing: every task sees it.
+            // Without this the rule below, which asks a record for a visible ground, hides every concept from every task but
+            // its author's own (review finding C-PR88-02, vector V-CON-04)
+            if record.kind == RecordKind::Concept {
+                known.insert(top, true);
+                stack.pop();
+                continue;
+            }
             let earlier = |g: &RecordId| self.data.record_positions.get(g).is_some_and(|p| *p < position);
             let grounds = || record.based_on.iter().chain(record.ends.iter().flat_map(|(a, _, b)| [a, b]));
             let pending: Vec<RecordId> = grounds().filter(|g| earlier(g) && !known.contains_key(g)).copied().collect();
@@ -1019,6 +1031,8 @@ impl Core {
                             .get(&record.id)
                             .is_some_and(|b| scope.ranges.is_empty() || scope.ranges.iter().any(|(d, a, z)| d == doc && *a <= b.start && b.end <= *z))
                 })
+            } else if record.kind == RecordKind::Concept {
+                true
             } else {
                 !record.based_on.is_empty()
                     && record.based_on.iter().all(|b| visible.get(b) == Some(&true))
@@ -1027,6 +1041,132 @@ impl Core {
             visible.insert(record.id, allowed);
         }
         visible.get(id) == Some(&true)
+    }
+
+    /// Steps 4 and 5 of the check order of the specification of concepts (section 5.2) for a definition, a same_as and a
+    /// claim that names concepts, and then the kernel's own rule of admission: what a definition and a same_as rest on stands
+    /// now. Every reference of the line is resolved first, in the order the specification gives, and only then is any of them
+    /// judged: a line with a ground of a wrong kind and a concept that does not resolve is refused for the reference.
+    ///
+    /// On success the body names every reference by its whole id, `based_on` holds the grounds, `ends` the two claims of a
+    /// same_as, and `references` every record the line names, for the rule of visibility that follows.
+    #[allow(clippy::too_many_arguments)]
+    fn concept_references(
+        &self,
+        parsed: &records::ParsedRecord,
+        actor: &str,
+        directive: &str,
+        body: &mut Value,
+        based_on: &mut Vec<RecordId>,
+        ends: &mut Option<(RecordId, String, RecordId)>,
+        references: &mut Vec<RecordId>,
+    ) -> KResult<()> {
+        let at = |id: &RecordId| format!("@{}", to_hex(&id.0));
+        let refuse = |code: Code, field: &str, message: &str| KernelError::new(code, message).field(field);
+        let kind = |id: &RecordId| self.record(id).expect("resolved").kind;
+        let is_concept = |id: &RecordId, field: &str| match kind(id) {
+            RecordKind::Concept => Ok(()),
+            _ => Err(refuse(Code::InvalidConceptRef, field, "the record named as a concept is no concept record")),
+        };
+        // what a definition and a same_as rest on stands at admission, as the grounds of every record do: a quote by its own
+        // evidence, another record by its grounds (the kernel's rule; the verifier checks the journal, where it held)
+        let stands = |id: &RecordId, field: &str| {
+            let record = self.record(id).expect("resolved");
+            let standing = if record.kind == RecordKind::Observe { self.observe_grounded(record) } else { self.stands_now(id) };
+            if standing {
+                Ok(())
+            } else {
+                Err(refuse(Code::EvidenceNotActive, field, "the record named does not stand now"))
+            }
+        };
+        match parsed.kind {
+            RecordKind::Claim if !parsed.concept_refs.is_empty() => {
+                // step 4: after the grounds of the claim, the concepts in the order of the line
+                let concepts = parsed.concept_refs.iter().map(|entry| self.resolve(&entry.concept, actor, directive)).collect::<KResult<Vec<_>>>()?;
+                // step 5: each is a concept, and no pair of a concept and a scope is named twice
+                let mut seen = BTreeSet::new();
+                for (k, id) in concepts.iter().enumerate() {
+                    is_concept(id, &format!("concept_refs[{k}].concept"))?;
+                }
+                for (k, (id, entry)) in concepts.iter().zip(&parsed.concept_refs).enumerate() {
+                    if !seen.insert((*id, to_jcs(&entry.scope))) {
+                        return Err(refuse(Code::DuplicateConceptRef, &format!("concept_refs[{k}]"), "a claim names a concept in one scope once"));
+                    }
+                    body["concept_refs"][k]["concept"] = json!(at(id));
+                }
+                references.extend(concepts);
+            }
+            RecordKind::Definition => {
+                // step 4: the grounds, then the concept
+                let grounds = parsed.based_on.iter().map(|name| self.resolve(name, actor, directive)).collect::<KResult<Vec<_>>>()?;
+                let concept = self.resolve(parsed.concept.as_deref().expect("a definition names a concept"), actor, directive)?;
+                // step 5: every ground is a quote, and the concept is a concept
+                if grounds.iter().any(|g| kind(g) != RecordKind::Observe) {
+                    return Err(refuse(Code::DefinitionUngrounded, "based_on", "a definition rests on quotes only"));
+                }
+                is_concept(&concept, "concept")?;
+                grounds.iter().try_for_each(|g| stands(g, "based_on"))?;
+                body["based_on"] = json!(grounds.iter().map(at).collect::<Vec<_>>());
+                body["concept"] = json!(at(&concept));
+                references.extend(grounds.iter().copied().chain([concept]));
+                *based_on = grounds;
+            }
+            RecordKind::SameAs => {
+                // step 4: from, to, the concept, then the grounds in the order of the line
+                let (from_name, _, to_name) = parsed.ends.as_ref().expect("a same_as names two claims");
+                let from = self.resolve(from_name, actor, directive)?;
+                let to = self.resolve(to_name, actor, directive)?;
+                let concept = self.resolve(parsed.concept.as_deref().expect("a same_as names a concept"), actor, directive)?;
+                let grounds = parsed.grounds.iter().map(|(name, _)| self.resolve(name, actor, directive)).collect::<KResult<Vec<_>>>()?;
+                // step 5, in its six parts
+                if kind(&from) != RecordKind::Claim || kind(&to) != RecordKind::Claim {
+                    return Err(refuse(Code::SameAsEndpointKind, "from", "a same_as joins two claims"));
+                }
+                if from == to {
+                    return Err(refuse(Code::SameAsSelfLink, "to", "a same_as joins two different claims"));
+                }
+                is_concept(&concept, "concept")?;
+                if grounds.iter().any(|g| !matches!(kind(g), RecordKind::Observe | RecordKind::Definition)) {
+                    return Err(refuse(Code::SameAsGroundKind, "grounds", "a ground of a same_as is a quote or a definition"));
+                }
+                // no text is read here: the author of the line said of each ground how it speaks of the concept, and one ground
+                // that does not assert it refuses the line
+                if let Some(k) = parsed.grounds.iter().position(|(_, polarity)| polarity != records::ASSERTED) {
+                    return Err(refuse(Code::SameAsGroundPolarity, &format!("grounds[{k}].polarity"), "every ground of a same_as asserts the concept"));
+                }
+                let scope = parsed.scope.as_ref().expect("a same_as has a scope");
+                for (end, field) in [(&from, "from"), (&to, "to")] {
+                    let named = self.record(end).expect("resolved").body["concept_refs"].as_array().cloned().unwrap_or_default();
+                    let of_concept: Vec<&Value> = named.iter().filter(|entry| entry["concept"] == json!(at(&concept))).collect();
+                    if of_concept.is_empty() {
+                        return Err(refuse(Code::SameAsConceptUnreferenced, field, "the claim does not name the concept of the same_as"));
+                    }
+                    // one scope is another when their axes and the bytes of their values are the same: no case folded, no
+                    // Unicode form normalized
+                    let Some(entry) = of_concept.into_iter().find(|entry| records::scope_eq(&entry["scope"], scope)) else {
+                        return Err(refuse(Code::SameAsScopeMismatch, field, "the claim names the concept in no scope that is the scope of the same_as"));
+                    };
+                    if entry["polarity"] != records::ASSERTED {
+                        return Err(refuse(Code::SameAsEndpointPolarity, field, "the claim does not assert the concept in that scope"));
+                    }
+                }
+                for (id, field) in [(&from, "from"), (&to, "to")] {
+                    stands(id, field)?;
+                }
+                grounds.iter().try_for_each(|g| stands(g, "grounds"))?;
+                body["from"] = json!(at(&from));
+                body["to"] = json!(at(&to));
+                body["concept"] = json!(at(&concept));
+                for (k, g) in grounds.iter().enumerate() {
+                    body["grounds"][k]["record"] = json!(at(g));
+                }
+                references.extend([from, to, concept].into_iter().chain(grounds.iter().copied()));
+                *based_on = grounds;
+                *ends = Some((from, "same_as".to_string(), to));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn add_record(
@@ -1038,23 +1178,39 @@ impl Core {
         value: &Value,
         version_rule: bool,
     ) -> KResult<RecordId> {
-        let parsed = records::parse_under(value, self.data.rules)?;
+        // The order of the checks of a line is the order of the specification of concepts (section 5.2), which the independent
+        // verifier follows too: the form of the line (step 1), its local id (1a), the grounds, scopes and polarities of the
+        // concept records (2 and 3), then the references (4) and what they name (5).
+        let mut parsed = records::parse_under(value, self.data.rules)?;
         let local_key = (actor.to_string(), directive.to_string(), parsed.local_id.clone());
         if self.data.locals.contains_key(&local_key) {
             return Err(
                 KernelError::new(Code::DuplicateLocalId, "local id already belongs to an accepted record; repair only the unaccepted suffix").field("local_id")
             );
         }
-        let mut body = parsed.body;
+        records::check_grounds_scopes_polarities(&parsed)?;
+        // 0.3.2: a definition and a same_as resolve their references themselves (`concept_references`): their grounds are
+        // judged after every reference of the line is resolved, not one by one as `basis` judges the grounds of a claim
+        let concept_kind = parsed.kind.is_concept_kind();
+        let named_ends = if concept_kind { None } else { parsed.ends.take() };
+        let mut body = std::mem::take(&mut parsed.body);
         body.as_object_mut().expect("parser object").remove("local_id");
         // rules 4: a claim may rest on a claim (the rule stays AND: every ground stands); the grounds of a relation and of a
         // hypothesis are observations, as under rules 3
         let observes_only = self.data.rules < 4 || parsed.kind != RecordKind::Claim;
-        let mut based_on = if parsed.based_on.is_empty() { Vec::new() } else { self.basis(&parsed.based_on, actor, directive, observes_only)? };
+        // section 5.2, step 4 (Codex review of PR 88, finding 1): a claim that names concepts resolves every reference of the
+        // line, its grounds and then its concepts, before `basis` judges any ground; a claim without concepts keeps the order
+        // of 0.3.1, ground by ground
+        if parsed.kind == RecordKind::Claim && !parsed.concept_refs.is_empty() && !parsed.based_on.is_empty() && parsed.based_on.len() <= MAX_REFS {
+            for name in parsed.based_on.iter().chain(parsed.concept_refs.iter().map(|entry| &entry.concept)) {
+                self.resolve(name, actor, directive)?;
+            }
+        }
+        let mut based_on = if concept_kind || parsed.based_on.is_empty() { Vec::new() } else { self.basis(&parsed.based_on, actor, directive, observes_only)? };
         if !based_on.is_empty() {
             body["based_on"] = json!(based_on.iter().map(|x| format!("@{}", to_hex(&x.0))).collect::<Vec<_>>());
         }
-        let ends = match parsed.ends {
+        let mut ends = match named_ends {
             Some((f, rel, t)) => {
                 let from = self.resolve(&f, actor, directive)?;
                 let to = self.resolve(&t, actor, directive)?;
@@ -1099,6 +1255,9 @@ impl Core {
             body["about_record"] = json!(format!("@{}", to_hex(&about.0)));
             references.push(about);
         }
+        // 0.3.2: the references of the concept records and of a claim to concepts, resolved and judged, with the body written
+        // by their whole ids
+        self.concept_references(&parsed, actor, directive, &mut body, &mut based_on, &mut ends, &mut references)?;
         for reference in references {
             let prior = self.record(&reference).expect("resolved reference");
             let own_prefix = prior.author == actor && prior.directive == directive;
@@ -1151,7 +1310,9 @@ impl Core {
         if self.record(&id).is_some() {
             return Err(bad("record_id", "record identity collision"));
         }
-        if let Some((from, rel, to)) = &ends {
+        // a relation proposes a link. A same_as has ends too and proposes none: it is a record of its own, apart from the links,
+        // their statuses and what they decide (the specification of concepts, sections 1.1 and 3.4)
+        if let Some((from, rel, to)) = ends.as_ref().filter(|_| parsed.kind == RecordKind::Relation) {
             if version_rule {
                 self.version_relation_line(actor, directive, &parsed.local_id, *from, rel, *to, &based_on)?;
             }
@@ -1266,6 +1427,10 @@ impl Core {
         }
         if matches!(a.kind, RecordKind::Question | RecordKind::Done) || matches!(b.kind, RecordKind::Question | RecordKind::Done) {
             return Err(bad("rel", "questions and terminal answers are not assertion endpoints"));
+        }
+        // 0.3.2: a concept, a definition and a same_as are no assertions either: no relation and no link of the builder ends on one
+        if a.kind.is_concept_kind() || b.kind.is_concept_kind() {
+            return Err(bad("rel", "a concept, a definition and a same_as are not assertion endpoints"));
         }
         if rel == "supersedes" {
             let mut stack = vec![*to];
@@ -1880,6 +2045,14 @@ impl AuditState {
 
     pub(super) fn record_at(&self, i: usize) -> &RecordView {
         &self.core.data.records[i]
+    }
+
+    pub(super) fn record_position(&self, id: &RecordId) -> Option<usize> {
+        self.core.data.record_positions.get(id).copied()
+    }
+
+    pub(super) fn standing_flags(&self) -> Arc<Vec<bool>> {
+        self.core.standing_flags()
     }
 
     /// The leaf value `L` of record `i` (SPEC_V02_STEP2 section 2), as the records tree of its frame hashes it.
@@ -2705,6 +2878,47 @@ impl AuditState {
         }
     }
 
+    /// Dry-run of `submit_scoped_records_id`: runs the store's own admission rules on a staged fork without mutating `self` or
+    /// writing any frame to the journal. Used by the dispatcher so lines the store refuses never enter a WAL `submit` frame.
+    pub fn preview_scoped_records_id(&self, id: &str, actor: &str, directive: &str, scope: &Scope, issued: &[RecordId], lines: &[Value]) -> SubmitReport {
+        let issued: Vec<_> = issued.iter().copied().collect::<BTreeSet<_>>().into_iter().map(|r| to_hex(&r.0)).collect();
+        let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":lines});
+        let command = self.version_submit_command(id, actor, command);
+        if self.is_v3() {
+            if let Some(bad_i) = lines.iter().position(|v| !super::persistence::safe_integers(v)) {
+                return SubmitReport {
+                    accepted: Vec::new(),
+                    failed_index: Some(bad_i),
+                    error: Some(bad("command", "a number of a 0.2 journal is an integer from 0 to 2^53-1")),
+                };
+            }
+        }
+        if let Err(e) = self.check_command(actor, id, &command) {
+            return SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) };
+        }
+        let hash = request_hash(actor, &command);
+        let outcome = match self.receipt(actor, id, &hash) {
+            Some(Ok(o)) => o,
+            Some(Err(e)) => return SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+            None => match self.staged(actor, id, &command) {
+                Ok((_, o)) => {
+                    if let Err(e) = self.check_depth(&json!({"actor":actor,"submission_id":id,"request_hash":to_hex(&hash),"command":command,
+                        "outcome":o.value(),"engine_root":"","audit_root":""}))
+                    {
+                        return SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) };
+                    }
+                    o
+                }
+                Err(e) => return SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+            },
+        };
+        match outcome {
+            Outcome::Records(r) => r,
+            Outcome::Error(e) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+            _ => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(bad("command", "unexpected outcome")) },
+        }
+    }
+
     // Name the new refusal semantics in the committed command. Old WAL commands keep their whole-command refusal and roots;
     // an exact retry of an old receipt also keeps its original command hash. The final effect guard remains mandatory for both.
     fn version_submit_command(&self, id: &str, actor: &str, mut command: Value) -> Value {
@@ -3347,6 +3561,9 @@ impl Core {
 }
 
 impl AuditStore for AuditState {
+    fn concept_records(&self) -> bool {
+        self.core.data.rules >= 4
+    }
     fn local_record(&self, agent: &str, directive: &str, local_id: &str) -> Option<RecordId> {
         self.core.data.locals.get(&(agent.into(), directive.into(), local_id.into())).copied()
     }
@@ -3434,6 +3651,9 @@ impl AuditStore for AuditState {
     }
     fn submit_scoped_records_id(&mut self, id: &str, actor: &str, directive: &str, scope: &Scope, issued: &[RecordId], lines: &[Value]) -> SubmitReport {
         AuditState::submit_scoped_records_id(self, id, actor, directive, scope, issued, lines)
+    }
+    fn preview_scoped_records_id(&self, id: &str, actor: &str, directive: &str, scope: &Scope, issued: &[RecordId], lines: &[Value]) -> Option<SubmitReport> {
+        Some(AuditState::preview_scoped_records_id(self, id, actor, directive, scope, issued, lines))
     }
     fn is_grounded(&self, id: &RecordId) -> bool {
         AuditState::is_grounded(self, id)

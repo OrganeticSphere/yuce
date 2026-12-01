@@ -36,11 +36,13 @@ use super::{fail, Args};
 use sbgk_core::audit::builder::{Builder, BuilderConfig, LINK_RELATIONS};
 use sbgk_core::audit::directives::{DispatchConfig, Dispatcher, GapProfile, ResearchQuestion, TaskKind, UNIT_STATUSES};
 use sbgk_core::audit::onto::AuditOntology;
+use sbgk_core::audit::records::{is_concept_line, repeated_key_in_concept_line};
 use sbgk_core::audit::sign::{self, NoteSigner, NoteVerifier};
 use sbgk_core::audit::state::RecordState;
 use sbgk_core::audit::state::{AuditState, GenesisSpec};
 use sbgk_core::audit::{proof, read, vsc, AuditStore, ConceptId, LinkId, LinkStatus, RecordId};
 use sbgk_core::hash::{from_hex, sha256, to_hex, Hash};
+use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -686,6 +688,17 @@ impl AuditServer {
             }
             g = self.changed.wait_timeout(g, (deadline - now).min(Duration::from_secs(1))).unwrap_or_else(|p| p.into_inner()).0;
         }
+    }
+
+    /// Validate only the submitted records, under the rules of the audit run receiving them.
+    fn concept_submit_error(&self, id: &Value, request: &str, params: &Value) -> Option<Value> {
+        if params["name"] != "audit_submit" || !params["arguments"]["lines"].as_array()?.iter().any(is_concept_line) || !self.lock().state.concept_records() {
+            return None;
+        }
+        let raw_lines = mcp::raw_submit_lines(request)?;
+        let lines: Vec<&RawValue> = serde_json::from_str(raw_lines.get()).ok()?;
+        let error = lines.iter().find_map(|record| repeated_key_in_concept_line(record.get()))?;
+        Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("invalid params: {}", error.message), "data": error.to_json()}}))
     }
 
     fn call(&self, who: &Subject, name: &str, args: &Value) -> Value {
@@ -1629,6 +1642,9 @@ impl LineServer for AuditServer {
                         fail(-32602, format!("unknown tool '{name}'"))
                     };
                 }
+                if let Some(error) = self.concept_submit_error(&id, line, &params) {
+                    return (Some(error), false);
+                }
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 let out = self.call(who, name, &args);
                 ok(mcp::tool_result(&args, out, summary_line))
@@ -1867,6 +1883,9 @@ struct CoverageMode {
     auto_reread_limit: usize,
     /// `--corpus-description`, the words the directives name the documents by: pinned when given, so a run goes on with its words
     corpus_description: Option<String>,
+    /// `--exclude-on-failure`, leaves a reader of a ring out until the next shift after a failure with a reason: pinned only when
+    /// on, so a run without it keeps the settings and `settings_hash` of 0.3.1, and a run is not resumed the other way
+    exclude_on_failure: bool,
 }
 fn coverage_context(
     section_bytes: usize,
@@ -1888,6 +1907,7 @@ fn coverage_context(
         reading_only,
         auto_reread_limit,
         corpus_description,
+        exclude_on_failure,
     } = mode;
     // the rule the sections are cut by: a run cut by another one is not taken up again (HDR-R01)
     let mut context = json!({"format": "r2r-audit-mcp-coverage/1", "section_bytes": section_bytes,
@@ -1908,6 +1928,9 @@ fn coverage_context(
     context["unit_is_task"] = json!(unit_is_task);
     if reading_only {
         context["reading_only"] = json!(true);
+    }
+    if exclude_on_failure {
+        context["exclude_on_failure"] = json!(true);
     }
     // four eyes at the acceptance of a link: every new run holds it (`AuditState::four_eyes`)
     context["four_eyes"] = json!(true);
@@ -2914,6 +2937,7 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
             reading_only: a.sw("reading-only"),
             auto_reread_limit,
             corpus_description: corpus_description.clone(),
+            exclude_on_failure: a.sw("exclude-on-failure"),
         },
     );
     // pinned with the run's settings: a run is not resumed with another gap pass (a run without one keeps its coverage bytes)
@@ -3073,6 +3097,7 @@ mod tests {
             reading_only: false,
             auto_reread_limit: 20,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let current = coverage_context(128, &[], false, None, None, mode());
         assert_eq!(current["section_rule"], json!(sbgk_core::audit::directives::SECTION_RULE));
@@ -3109,6 +3134,7 @@ mod tests {
             reading_only: false,
             auto_reread_limit: 20,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let (off, on) = (coverage_context(300, &[], false, None, None, mode(false)), coverage_context(300, &[], false, None, None, mode(true)));
         assert_eq!(off["unit_is_task"], json!(false), "pinned off too since 0.2.3: {off}");
@@ -3157,6 +3183,7 @@ mod tests {
             reading_only: false,
             auto_reread_limit,
             corpus_description: corpus_description.map(str::to_string),
+            exclude_on_failure: false,
         };
         let context = |n, words| coverage_context(300, &[], false, None, None, mode(n, words));
         assert_eq!((context(20, None)["auto_reread_limit"].as_u64(), context(0, None)["auto_reread_limit"].as_u64()), (Some(20), Some(0)));
@@ -3216,6 +3243,7 @@ mod tests {
             reading_only: false,
             auto_reread_limit: 20,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let settings = coverage_context(400, &[], false, None, None, mode);
         assert_eq!(settings["four_eyes"], json!(true), "{settings}");
@@ -3280,6 +3308,7 @@ mod tests {
             reading_only,
             auto_reread_limit: 20,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let (off, on) = (coverage_context(300, &[], false, None, None, mode(false)), coverage_context(300, &[], false, None, None, mode(true)));
         assert!(off.get("reading_only").is_none(), "{off}");
@@ -3296,6 +3325,46 @@ mod tests {
         assert_eq!(check_coverage(&shard, &on, 300, true), Ok(()));
         assert!(check_coverage(&shard, &off, 300, true).unwrap_err().contains("reading_only"), "a shard is not resumed as a run that summarizes");
         assert!(check_coverage(&run("whole", &off), &on, 300, true).is_err(), "nor a run that summarizes as a shard");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.3.2 P4 tail 1: `--exclude-on-failure` is pinned in the journal when on, absent (meaning off) when off,
+    /// so runs without it keep 0.3.1 settings bytes and a run is not resumed with the flag flipped.
+    #[test]
+    fn the_exclude_on_failure_setting_is_pinned_when_on_and_a_run_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("sbgk_exclude_on_failure_{}_{}", std::process::id(), unix_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |exclude_on_failure| CoverageMode {
+            graph_quality: Value::Null,
+            circle_refiner: None,
+            agent_attempts: None,
+            unattested_at_end: false,
+            ontology_review: false,
+            answer_timeout_ms: None,
+            build_scope: "none",
+            unit_is_task: false,
+            reading_only: false,
+            auto_reread_limit: 20,
+            corpus_description: None,
+            exclude_on_failure,
+        };
+        let (off, on) = (coverage_context(300, &[], false, None, None, mode(false)), coverage_context(300, &[], false, None, None, mode(true)));
+        assert!(off.get("exclude_on_failure").is_none(), "off omits the key to preserve 0.3.1 bytes: {off}");
+        assert_eq!(on["exclude_on_failure"], json!(true), "on pins exclude_on_failure=true: {on}");
+        let run = |name: &str, settings: &Value| {
+            let docs = vec![("a.md".to_string(), b"# A\n\ntext\n".to_vec())];
+            let mut state = AuditState::prepare_from_docs(&AuditOntology::base(), name, docs).unwrap();
+            let spec = GenesisSpec { questions: json!([]), settings: settings.clone(), operator_meta: None };
+            state.start_journal(&dir.join(format!("{name}.wal")), &spec).unwrap();
+            bind_coverage(&mut state, settings.clone()).unwrap();
+            state
+        };
+        let pinned = run("excl_on", &on);
+        assert_eq!(pinned.checkpoint(COVERAGE_CHECKPOINT).unwrap()["context"]["exclude_on_failure"], json!(true));
+        assert_eq!(pinned.genesis_meta().unwrap().settings_hash, sbgk_core::audit::state::settings_hash(&on));
+        assert_eq!(check_coverage(&pinned, &on, 300, true), Ok(()));
+        assert!(check_coverage(&pinned, &off, 300, true).unwrap_err().contains("exclude_on_failure"), "cannot resume without --exclude-on-failure");
+        assert!(check_coverage(&run("excl_off", &off), &on, 300, true).is_err(), "cannot resume an older/off run with --exclude-on-failure");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3387,6 +3456,7 @@ mod codex_recovery_review {
             reading_only: false,
             auto_reread_limit: 20,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let current = coverage_context(300, &[], false, None, None, mode);
         let mut legacy = current.clone();
@@ -3427,6 +3497,7 @@ mod codex_recovery_review {
             reading_only: false,
             auto_reread_limit,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let context = |n| coverage_context(300, &[], false, None, None, mode(n));
         let dir = std::env::temp_dir().join(format!("sbgk_cut_cycle_{}_{}", std::process::id(), unix_ms()));
@@ -3478,6 +3549,7 @@ mod codex_legacy_four_eyes {
             reading_only: false,
             auto_reread_limit: 20,
             corpus_description: None,
+            exclude_on_failure: false,
         };
         let current = coverage_context(400, &[], false, None, None, mode);
         let mut legacy = current.clone();

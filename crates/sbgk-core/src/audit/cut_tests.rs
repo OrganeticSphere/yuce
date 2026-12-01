@@ -506,3 +506,52 @@ fn a_cut_finds_a_delivery_by_a_put_of_its_own_and_refuses_one_inside_a_batch() {
     let early = (String::from("a"), Journal::read(&dir.path("a.wal")).unwrap(), Some(first));
     assert!(cut(vec![early], vec![("e2".to_string(), late.bytes)], None).is_err());
 }
+
+#[test]
+fn streamed_observation_report_matches_value_and_rest_replays_after_dropping_journal() {
+    use super::super::observation;
+
+    let dir = Folder::new("stream_obs");
+    let (_, first, second) = journal_a(&dir.path("a.wal"));
+    let journal = Journal::read(&dir.path("a.wal")).unwrap();
+    // Cut at the earlier seal so trailing frames remain in `Part::rest` (exercising `Payloads::suffix_owned`).
+    let part = journal.part(first, Some(false), &BTreeSet::new()).unwrap();
+    assert!(part.frames_after > 0);
+    // Drop the full `Journal` before streaming the report or replaying the tail.
+    drop(journal);
+
+    let mut streamed = Vec::new();
+    let summary = observation::write_journal(&part, &mut streamed).unwrap();
+    let dom = observation::of_journal(&part);
+    assert_eq!(streamed, observation::report_bytes(&dom));
+    assert_eq!(summary.bytes, streamed.len() as u64);
+    assert_eq!(to_hex(&summary.report_hash), dom["report_hash"].as_str().unwrap());
+    let mut without_hash = dom.clone();
+    without_hash.as_object_mut().unwrap().remove("report_hash");
+    assert_eq!(summary.report_hash, observation::report_hash(&without_hash));
+
+    // Replaying the trailing frames after dropping `Journal` still succeeds up through `second`.
+    part.rest_replays().unwrap();
+
+    // Also verify `write_cut` matches `of_cut` byte for byte on a multi-journal cut.
+    let journal_full = Journal::read(&dir.path("a.wal")).unwrap();
+    let export = journal_full.part(second, None, &BTreeSet::from([first])).unwrap().export(first, None).unwrap();
+    let mut b = start(&dir.path("b.wal"), "cut b");
+    b.put_document("owner", "inbound", &export.bytes).unwrap();
+    let paragraph = std::str::from_utf8(&export.bytes).unwrap().split("\n\n").nth(1).unwrap();
+    submit(&mut b, json!([observe("o", "inbound", paragraph), claim("c", "B relies on one.", &["o"])]));
+    seal(&mut b);
+    drop(b);
+    let made = cut(
+        vec![("a".to_string(), journal_full, None), ("b".to_string(), Journal::read(&dir.path("b.wal")).unwrap(), None)],
+        vec![("e1".to_string(), export.bytes)],
+        None,
+    )
+    .unwrap();
+    let mut cut_streamed = Vec::new();
+    let cut_summary = observation::write_cut(&made, &mut cut_streamed).unwrap();
+    let cut_dom = observation::of_cut(&made);
+    assert_eq!(cut_streamed, observation::report_bytes(&cut_dom));
+    assert_eq!(cut_summary.bytes, cut_streamed.len() as u64);
+    assert_eq!(to_hex(&cut_summary.report_hash), cut_dom["report_hash"].as_str().unwrap());
+}

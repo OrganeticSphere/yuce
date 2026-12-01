@@ -95,7 +95,7 @@ sbgk audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
 ## 快速开始
 
 - 发布页提供 Linux、macOS 和 Windows 的二进制文件及 SHA-256 校验值：校验并解压后运行 `sbgk --help`（`yuce --help` 是同样的命令）。
-- Python 客户端：
+- 或从 PyPI 安装服务器：在 Windows（x86_64）、Linux（x86_64，glibc 2.34 及以上）和 macOS（arm64、x86_64）上，它会安装 `yuce` 命令和 Python 客户端；其他平台只安装客户端。
 
 ```bash
 pip install organetic-yuce

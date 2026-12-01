@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.OrganeticSphere/yuce",
+  "title": "YuCe",
+  "description": "Checkable agent memory: claims bound to exact quotes, dropped when the source is withdrawn",
+  "version": "0.3.2",
+  "websiteUrl": "https://github.com/OrganeticSphere/yuce",
+  "repository": {
+    "url": "https://github.com/OrganeticSphere/yuce",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "organetic-yuce",
+      "version": "0.3.2",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--docs",
+          "description": "Folder of UTF-8 source documents to audit",
+          "format": "filepath",
+          "isRequired": true,
+          "placeholder": "/path/to/docs"
+        },
+        {
+          "type": "named",
+          "name": "--ask",
+          "description": "Research question to answer from the documents",
+          "format": "string",
+          "isRequired": true,
+          "placeholder": "What is the refund policy?"
+        }
+      ]
+    }
+  ]
+}

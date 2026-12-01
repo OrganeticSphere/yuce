@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// yuce-verify 0.3.1: independent verifier of YuCe journals, delivery 3: levels J0-J3 and J4a, the cut check, the observation report.
+// yuce-verify 0.3.2: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
 // Built from src/ by scripts/build.mjs. No runtime dependencies.
 
 // src/hash.ts
@@ -83,131 +83,6 @@ function utf8(s) {
   return encoder.encode(s);
 }
 
-// src/cdc.ts
-var CDC_WINDOW = 512;
-var CDC_MAX_CHUNK = 2048;
-var MASK64 = (1n << 64n) - 1n;
-var GEAR_HI = new Uint32Array(256);
-var GEAR_LO = new Uint32Array(256);
-(() => {
-  let st = 0x5342474b43444301n;
-  for (let i = 0; i < 256; i++) {
-    st = st + 0x9e3779b97f4a7c15n & MASK64;
-    let z = st;
-    z = (z ^ z >> 30n) * 0xbf58476d1ce4e5b9n & MASK64;
-    z = (z ^ z >> 27n) * 0x94d049bb133111ebn & MASK64;
-    z = z ^ z >> 31n;
-    GEAR_HI[i] = Number(z >> 32n);
-    GEAR_LO[i] = Number(z & 0xffffffffn);
-  }
-})();
-function gearHex(i) {
-  return GEAR_HI[i].toString(16).padStart(8, "0") + GEAR_LO[i].toString(16).padStart(8, "0");
-}
-function cutPoints(bytes, w = CDC_WINDOW) {
-  const n = bytes.length;
-  if (n === 0) return [];
-  const hi = new Uint32Array(n);
-  const lo = new Uint32Array(n);
-  let fh = 0;
-  let fl = 0;
-  for (let p = 0; p < n; p++) {
-    const b = bytes[p];
-    let l = fl * 2 + GEAR_LO[b];
-    const carry = l >= 4294967296 ? l >= 8589934592 ? 2 : 1 : 0;
-    l -= carry * 4294967296;
-    const h = (fh << 1 >>> 0) + GEAR_HI[b] + carry >>> 0;
-    fh = h;
-    fl = l;
-    hi[p] = h;
-    lo[p] = l;
-  }
-  const greater = (a, b) => hi[a] > hi[b] || hi[a] === hi[b] && lo[a] > lo[b];
-  const queue = new Int32Array(n);
-  let head = 0;
-  let tail = 0;
-  let next = 0;
-  const cuts = [];
-  for (let c = 0; c < n; c++) {
-    const right = Math.min(n - 1, c + w);
-    while (next <= right) {
-      while (tail > head && greater(next, queue[tail - 1])) tail--;
-      queue[tail++] = next;
-      next++;
-    }
-    const left = c - w;
-    while (queue[head] < left) head++;
-    if (queue[head] === c) cuts.push(c + 1);
-  }
-  if (cuts[cuts.length - 1] !== n) cuts.push(n);
-  return cuts;
-}
-function chunksOf(bytes, w = CDC_WINDOW, max = CDC_MAX_CHUNK) {
-  const out = [];
-  let start = 0;
-  for (const t of cutPoints(bytes, w)) {
-    while (t - start > max) {
-      out.push({ start, end: start + max });
-      start += max;
-    }
-    if (t > start) {
-      out.push({ start, end: t });
-      start = t;
-    }
-  }
-  return out;
-}
-var VERSION_PREFIX = utf8("SBGK-DOCVER-v1");
-async function documentChunks(adapter, bytes) {
-  const chunks = chunksOf(bytes);
-  const hashes = [];
-  for (const c of chunks) hashes.push(await adapter.sha256(bytes.subarray(c.start, c.end)));
-  const version = await adapter.sha256(concatBytes([VERSION_PREFIX, ...hashes]));
-  return { chunks, hashes, version };
-}
-function segmentsOf(doc, start, end) {
-  const out = [];
-  doc.chunks.forEach((c, k) => {
-    if (c.start < end && c.end > start) {
-      out.push({ hash: doc.hashes[k], from: Math.max(start, c.start) - c.start, to: Math.min(end, c.end) - c.start });
-    }
-  });
-  return out;
-}
-function u16le(n) {
-  return new Uint8Array([n & 255, n >>> 8 & 255]);
-}
-function u32le(n) {
-  return new Uint8Array([n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255]);
-}
-var AnchorEncodingError = class extends Error {
-};
-async function anchorBytes(adapter, docId, quote, segments) {
-  const id = utf8(docId);
-  if (id.length > 65535) throw new AnchorEncodingError("doc_id longer than 65535 bytes");
-  if (segments.length > 255) throw new AnchorEncodingError("quote crosses more than 255 chunks");
-  if (quote.length > 4294967295) throw new AnchorEncodingError("quote longer than 2^32 - 1 bytes");
-  const parts = [new Uint8Array([1]), u16le(id.length), id, await adapter.sha256(quote), u32le(quote.length), new Uint8Array([segments.length])];
-  for (const s of segments) parts.push(s.hash, u32le(s.from), u32le(s.to));
-  return concatBytes(parts);
-}
-function occurrences(bytes, q, limit) {
-  const out = [];
-  if (q.length === 0 || q.length > bytes.length) return out;
-  const first = q[0];
-  let p = bytes.indexOf(first, 0);
-  while (p >= 0 && p + q.length <= bytes.length) {
-    let k = 1;
-    while (k < q.length && bytes[p + k] === q[k]) k++;
-    if (k === q.length) {
-      out.push(p);
-      if (out.length >= limit) break;
-    }
-    p = bytes.indexOf(first, p + 1);
-  }
-  return out;
-}
-
 // src/json.ts
 var MAX_JOURNAL_INTEGER_TEXT = "9007199254740991";
 function isObject(v) {
@@ -248,7 +123,7 @@ function parseJson(text) {
   let pos = 0;
   let badNumber = false;
   let duplicateKey = false;
-  const fail = (msg) => {
+  const fail3 = (msg) => {
     throw new ParseError(`${msg} at character ${pos}`);
   };
   const skipWs = () => {
@@ -259,7 +134,7 @@ function parseJson(text) {
     }
   };
   const hex4 = () => {
-    if (pos + 4 > n) fail("truncated \\u escape");
+    if (pos + 4 > n) fail3("truncated \\u escape");
     let v = 0;
     for (let k = 0; k < 4; k++) {
       const c = text.charCodeAt(pos + k);
@@ -267,33 +142,33 @@ function parseJson(text) {
       if (c >= 48 && c <= 57) d = c - 48;
       else if (c >= 97 && c <= 102) d = c - 97 + 10;
       else if (c >= 65 && c <= 70) d = c - 65 + 10;
-      else return fail("bad hex digit in \\u escape");
+      else return fail3("bad hex digit in \\u escape");
       v = v * 16 + d;
     }
     pos += 4;
     return v;
   };
   const parseString = () => {
-    if (text.charCodeAt(pos) !== 34) fail("expected string");
+    if (text.charCodeAt(pos) !== 34) fail3("expected string");
     pos++;
     let out = "";
     let runStart = pos;
     for (; ; ) {
-      if (pos >= n) fail("unterminated string");
+      if (pos >= n) fail3("unterminated string");
       const c = text.charCodeAt(pos);
       if (c === 34) {
         out += text.slice(runStart, pos);
         pos++;
         return out;
       }
-      if (c < 32) fail("unescaped control character in string");
+      if (c < 32) fail3("unescaped control character in string");
       if (c >= 55296 && c <= 57343) {
         const next = pos + 1 < n ? text.charCodeAt(pos + 1) : -1;
         if (c <= 56319 && next >= 56320 && next <= 57343) {
           pos += 2;
           continue;
         }
-        fail("lone surrogate in string");
+        fail3("lone surrogate in string");
       }
       if (c !== 92) {
         pos++;
@@ -301,7 +176,7 @@ function parseJson(text) {
       }
       out += text.slice(runStart, pos);
       pos++;
-      if (pos >= n) fail("unterminated escape");
+      if (pos >= n) fail3("unterminated escape");
       const e = text.charCodeAt(pos);
       pos++;
       switch (e) {
@@ -340,15 +215,15 @@ function parseJson(text) {
                 break;
               }
             }
-            fail("lone surrogate escape in string");
+            fail3("lone surrogate escape in string");
           }
-          if (u >= 56320 && u <= 57343) fail("lone surrogate escape in string");
+          if (u >= 56320 && u <= 57343) fail3("lone surrogate escape in string");
           out += String.fromCharCode(u);
           break;
         }
         default:
           pos--;
-          fail("invalid escape");
+          fail3("invalid escape");
       }
       runStart = pos;
     }
@@ -365,14 +240,14 @@ function parseJson(text) {
     if (c0 === 48) pos++;
     else if (c0 >= 49 && c0 <= 57) {
       while (pos < n && isDigit(text.charCodeAt(pos))) pos++;
-    } else fail("bad number");
+    } else fail3("bad number");
     const intEnd = pos;
     let fraction = false;
     let exponent = false;
     if (text.charCodeAt(pos) === 46) {
       fraction = true;
       pos++;
-      if (!isDigit(text.charCodeAt(pos))) fail("bad number fraction");
+      if (!isDigit(text.charCodeAt(pos))) fail3("bad number fraction");
       while (pos < n && isDigit(text.charCodeAt(pos))) pos++;
     }
     const ce = text.charCodeAt(pos);
@@ -381,7 +256,7 @@ function parseJson(text) {
       pos++;
       const cs = text.charCodeAt(pos);
       if (cs === 43 || cs === 45) pos++;
-      if (!isDigit(text.charCodeAt(pos))) fail("bad number exponent");
+      if (!isDigit(text.charCodeAt(pos))) fail3("bad number exponent");
       while (pos < n && isDigit(text.charCodeAt(pos))) pos++;
     }
     const digits = text.slice(intStart, intEnd);
@@ -404,13 +279,13 @@ function parseJson(text) {
       pos += 4;
       return null;
     }
-    return fail("unexpected character");
+    return fail3("unexpected character");
   };
   const parseKeyAndColon = () => {
     skipWs();
     const key = parseString();
     skipWs();
-    if (text.charCodeAt(pos) !== 58) fail("expected ':'");
+    if (text.charCodeAt(pos) !== 58) fail3("expected ':'");
     pos++;
     return key;
   };
@@ -420,7 +295,7 @@ function parseJson(text) {
     let done = false;
     while (!done) {
       skipWs();
-      if (pos >= n) fail("unexpected end of input");
+      if (pos >= n) fail3("unexpected end of input");
       const c = text.charCodeAt(pos);
       let value;
       if (c === 123) {
@@ -467,7 +342,7 @@ function parseJson(text) {
             value = top.items;
             continue;
           }
-          fail("expected ',' or ']'");
+          fail3("expected ',' or ']'");
         } else {
           if (top.members.has(top.key)) duplicateKey = true;
           top.members.set(top.key, value);
@@ -482,12 +357,12 @@ function parseJson(text) {
             value = top.members;
             continue;
           }
-          fail("expected ',' or '}'");
+          fail3("expected ',' or '}'");
         }
       }
     }
     skipWs();
-    if (pos !== n) fail("unexpected data after the JSON value");
+    if (pos !== n) fail3("unexpected data after the JSON value");
     return { ok: true, value: result, badNumber, duplicateKey };
   } catch (e) {
     if (e instanceof ParseError) return { ok: false, error: e.message };
@@ -572,12 +447,191 @@ function jcsString(s) {
   }
   return out + s.slice(runStart) + '"';
 }
+function jcsPlain(v) {
+  return jcsPlainChunks(v).join("");
+}
+function jcsPlainChunks(v, onPiece) {
+  const out = [];
+  let buf = "";
+  const flush = () => {
+    onPiece?.(buf);
+    out.push(buf);
+    buf = "";
+  };
+  const put = (s) => {
+    buf += s;
+    if (buf.length >= 65536) flush();
+  };
+  const write = (x) => {
+    if (x === null) put("null");
+    else if (x === true) put("true");
+    else if (x === false) put("false");
+    else if (typeof x === "number") put(jcsNumber(x));
+    else if (typeof x === "string") put(jcsString(x));
+    else if (Array.isArray(x)) {
+      put("[");
+      for (let i = 0; i < x.length; i++) {
+        if (i > 0) put(",");
+        write(x[i]);
+      }
+      put("]");
+    } else if (typeof x === "object") {
+      const o = x;
+      const keys = Object.keys(o).sort();
+      put("{");
+      for (let i = 0; i < keys.length; i++) {
+        if (i > 0) put(",");
+        put(jcsString(keys[i]) + ":");
+        write(o[keys[i]]);
+      }
+      put("}");
+    } else throw new Error("JCS: not a JSON value");
+  };
+  write(v);
+  if (buf.length > 0) flush();
+  return out;
+}
 function fromPlain(v) {
   if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string") return v;
   if (Array.isArray(v)) return v.map((x) => fromPlain(x));
   const m = /* @__PURE__ */ new Map();
   for (const [k, x] of Object.entries(v)) m.set(k, fromPlain(x));
   return m;
+}
+
+// src/note.ts
+var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+var B64_INDEX = new Map([...B64].map((c, i) => [c, i]));
+function encodeBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const rest = bytes.length - i;
+    const n = bytes[i] << 16 | (bytes[i + 1] ?? 0) << 8 | (bytes[i + 2] ?? 0);
+    s += B64[n >> 18 & 63] + B64[n >> 12 & 63];
+    s += rest > 1 ? B64[n >> 6 & 63] : "=";
+    s += rest > 2 ? B64[n & 63] : "=";
+  }
+  return s;
+}
+function decodeCanonicalBase64(s) {
+  if (s.length % 4 !== 0) return null;
+  const pad = s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array(s.length / 4 * 3 - pad);
+  let o = 0;
+  for (let i = 0; i < s.length; i += 4) {
+    let n = 0;
+    for (let k = 0; k < 4; k++) {
+      const c = s[i + k];
+      const last = i + 4 === s.length;
+      let v;
+      if (c === "=" && last && k >= 4 - pad) v = 0;
+      else v = B64_INDEX.get(c);
+      if (v === void 0) return null;
+      n = n << 6 | v;
+    }
+    const bytes = [n >> 16 & 255, n >> 8 & 255, n & 255];
+    for (let k = 0; k < 3 && o < out.length; k++) out[o++] = bytes[k];
+  }
+  return encodeBase64(out) === s ? out : null;
+}
+var utf8Decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function noteText(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) return null;
+  for (const b of bytes) if (b < 32 && b !== 10 || b === 127) return null;
+  try {
+    return utf8Decoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+function parseCheckpointBody(bytes) {
+  const text = noteText(bytes);
+  if (text === null || !text.endsWith("\n")) return null;
+  const lines = text.slice(0, -1).split("\n");
+  if (lines.length !== 3) return null;
+  const [origin, sizeText, rootText] = lines;
+  if (!origin.startsWith("yuce/") || utf8Length(origin) <= 5) return null;
+  if (!/^[1-9][0-9]*$/.test(sizeText)) return null;
+  const size = Number(sizeText);
+  if (!Number.isSafeInteger(size) || size < 2) return null;
+  if (rootText.length !== 44) return null;
+  const root = decodeCanonicalBase64(rootText);
+  if (root === null || root.length !== 32) return null;
+  return { origin, size, root };
+}
+function checkpointBodyText(origin, size, root) {
+  return `${origin}
+${size}
+${encodeBase64(root)}
+`;
+}
+function utf8Length(s) {
+  return new TextEncoder().encode(s).length;
+}
+var WHITE_SPACE = /* @__PURE__ */ new Set([
+  9,
+  10,
+  11,
+  12,
+  13,
+  32,
+  133,
+  160,
+  5760,
+  8192,
+  8193,
+  8194,
+  8195,
+  8196,
+  8197,
+  8198,
+  8199,
+  8200,
+  8201,
+  8202,
+  8232,
+  8233,
+  8239,
+  8287,
+  12288
+]);
+function isKeyName(name) {
+  if (name.length === 0 || name.includes("+")) return false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c < 32 || c === 127 || WHITE_SPACE.has(c)) return false;
+  }
+  return true;
+}
+var EM_DASH_SPACE = "\u2014 ";
+var MAX_SIGNATURE_LINES = 100;
+function openSignedNote(bytes) {
+  const form = (detail) => ({ ok: false, code: "NOTE_FORM", detail });
+  const text = noteText(bytes);
+  if (text === null) return form("the note is not UTF-8 without a BOM, or has a control character other than LF");
+  const at = text.lastIndexOf("\n\n");
+  if (at < 0) return form("the note has no blank line");
+  const bodyText = text.slice(0, at + 1);
+  const block = text.slice(at + 2);
+  if (bodyText.length === 0 || bodyText.includes("\n\n")) return form("the body is empty or has a blank line");
+  if (block.length === 0 || !block.endsWith("\n")) return form("the signature block is empty or does not end with LF");
+  const raw = block.slice(0, -1).split("\n");
+  if (raw.length < 1 || raw.length > MAX_SIGNATURE_LINES) return form(`the note has ${raw.length} signature lines, not 1 to ${MAX_SIGNATURE_LINES}`);
+  const lines = [];
+  for (let k = 0; k < raw.length; k++) {
+    const line = raw[k];
+    if (!line.startsWith(EM_DASH_SPACE)) return form(`signature line ${k + 1} does not start with an em dash and a space`);
+    const rest = line.slice(EM_DASH_SPACE.length);
+    const space = rest.indexOf(" ");
+    if (space < 0) return form(`signature line ${k + 1} has no space between the name and the signature`);
+    const name = rest.slice(0, space);
+    if (!isKeyName(name)) return form(`signature line ${k + 1} has no valid key name`);
+    const sig = decodeCanonicalBase64(rest.slice(space + 1));
+    if (sig === null) return { ok: false, code: "WITNESS_BASE64_NONCANONICAL", detail: `the signature of line ${k + 1} is not canonical Base64` };
+    if (sig.length < 5) return form(`the signature of line ${k + 1} decodes to fewer than 5 bytes`);
+    lines.push({ name, id: sig.subarray(0, 4), payload: sig.subarray(4) });
+  }
+  return { ok: true, body: new TextEncoder().encode(bodyText), lines };
 }
 
 // src/trees.ts
@@ -666,329 +720,10 @@ async function recordsRoot(adapter, leaves) {
   );
 }
 
-// src/j4a.ts
-var PROJECTION_DOMAIN = { status: "R2R-PROJ-STATUS/2", dependencies: "R2R-PROJ-DEPS/2" };
-var LINK_DOMAIN = "R2R-AUDIT-LINK/1";
-var EMPTY_PROJECTIONS = {
-  status: "88f19ee44d285b626e63507ebd361e8ce71ccc967e93d303dad85d908ac5a875",
-  dependencies: "65ec2af34b368787092fa5d7b6e498b243c7b7eaedf11eb45f3033fd5ba49133"
-};
-async function linkId(adapter, from, rel, to) {
-  const domain = utf8(LINK_DOMAIN);
-  return toHex(await adapter.sha256(concatBytes([domain, utf8(jcs([from, rel, to]))])));
-}
-async function projectionHashes(adapter, rows, pairs) {
-  return {
-    status: toHex(await domainHash(adapter, PROJECTION_DOMAIN.status, utf8(jcs(rows)))),
-    dependencies: toHex(await domainHash(adapter, PROJECTION_DOMAIN.dependencies, utf8(jcs(pairs))))
-  };
-}
-var tripleKey = (from, rel, to) => jcs([from, rel, to]);
-var HEX64 = /^[0-9a-fA-F]{64}$/;
-var Cascade = class {
-  constructor(adapter, docs) {
-    this.adapter = adapter;
-    this.docs = docs;
-  }
-  adapter;
-  docs;
-  records = [];
-  byId = /* @__PURE__ */ new Map();
-  byDoc = /* @__PURE__ */ new Map();
-  /** P6-2: the revoked anchor ids, with the reason of the first revocation. */
-  revoked = /* @__PURE__ */ new Map();
-  /** P6-2: per document name, the texts withdrawn from it (key: the text, value: its bytes). */
-  withdrawn = /* @__PURE__ */ new Map();
-  /** P6-2: the links, keyed by the triple. */
-  links = /* @__PURE__ */ new Map();
-  linkIds = /* @__PURE__ */ new Map();
-  /**
-   * Observation report, section 6: frames that record a refused answer (`task-repair:`) or a late one
-   * (`task-conflict:`). Not part of the projections.
-   */
-  rejectedSubmissions = 0;
-  lateSubmissions = 0;
-  get accepted() {
-    return this.records;
-  }
-  record(id) {
-    return this.byId.get(id);
-  }
-  get allLinks() {
-    return [...this.links.values()];
-  }
-  /** P6-2, P6-3: a record accepted by J3; an accepted relation creates its link right away (P6-6). */
-  async addRecord(r) {
-    const rec = { ...r, index: this.records.length };
-    this.records.push(rec);
-    this.byId.set(rec.id, rec);
-    if (rec.obs !== null) {
-      const list = this.byDoc.get(rec.obs.docId);
-      if (list === void 0) this.byDoc.set(rec.obs.docId, [rec]);
-      else list.push(rec);
-    }
-    if (rec.kind === "relation" && rec.ends !== null) await this.createLink(rec.ends.from, rec.ends.rel, rec.ends.to, rec.grounds);
-  }
-  /** P6-3: a command other than submit and put_document that ran (as a frame, or as a batch operation with a result). */
-  async command(command) {
-    if (!isObject(command)) return;
-    switch (command.get("kind")) {
-      case "revoke":
-        return this.revoke(command);
-      case "revoke_text":
-        return this.revokeText(command);
-      case "add_link":
-        return this.addLink(command);
-      case "set_link_status":
-        return this.setLinkStatus(command);
-      default:
-        return;
-    }
-  }
-  /**
-   * Observation report, section 6: a `batch` frame with outcome `value` whose `command.checkpoint.key`
-   * starts with `task-repair:` (a refused answer) or `task-conflict:` (a late one), and whose
-   * `outcome.result.checkpointed` is `true`.
-   */
-  noteFrame(command, outcome) {
-    if (!isObject(command) || command.get("kind") !== "batch" || !isObject(outcome) || outcome.get("kind") !== "value") return;
-    const checkpoint = command.get("checkpoint");
-    const key = isObject(checkpoint) ? checkpoint.get("key") : void 0;
-    const result = outcome.get("result");
-    if (typeof key !== "string" || !isObject(result) || result.get("checkpointed") !== true) return;
-    if (key.startsWith("task-repair:")) this.rejectedSubmissions++;
-    else if (key.startsWith("task-conflict:")) this.lateSubmissions++;
-  }
-  /** P6-5: the re-close step of a put_document, after the new bytes and version are in place. */
-  async reclose(docId) {
-    const texts = this.withdrawn.get(docId);
-    if (texts === void 0) return;
-    for (const t of [...texts.values()]) this.close(docId, t, await this.hits(docId, t));
-  }
-  // -------------------------------------------------------------------------
-  // P6-5: withdrawals
-  // -------------------------------------------------------------------------
-  /** hits(D, T): live observations bound to the current version of D whose span overlaps an occurrence of T. */
-  async hits(docId, t) {
-    if (t.length === 0) return [];
-    const bytes = this.docs.bytes(docId);
-    const candidates = this.byDoc.get(docId);
-    if (bytes === void 0 || candidates === void 0) return [];
-    const found = occurrences(bytes, t, Number.MAX_SAFE_INTEGER);
-    if (found.length === 0) return [];
-    const version = await this.docs.version(docId);
-    const out = [];
-    for (const r of candidates) {
-      const o = r.obs;
-      if (o.version !== version || this.revoked.has(o.anchor)) continue;
-      if (found.some((p) => o.start < p + t.length && p < o.end)) out.push(r);
-    }
-    return out;
-  }
-  revokeAnchor(anchor, reason) {
-    if (!this.revoked.has(anchor)) this.revoked.set(anchor, reason);
-  }
-  /** close(D, T, H). */
-  close(docId, t, hits) {
-    for (const h of hits) this.revokeAnchor(h.obs.anchor, "withdrawn");
-    let texts = this.withdrawn.get(docId);
-    if (texts === void 0) this.withdrawn.set(docId, texts = /* @__PURE__ */ new Map());
-    const key = toHex(t);
-    if (!texts.has(key)) texts.set(key, t);
-  }
-  isWithdrawn(docId, t) {
-    return this.withdrawn.get(docId)?.has(toHex(t)) === true;
-  }
-  async revokeText(command) {
-    const docId = command.get("doc_id");
-    const quote = command.get("exact_quote");
-    if (typeof docId !== "string" || typeof quote !== "string") return;
-    const t = utf8(quote);
-    this.close(docId, t, await this.hits(docId, t));
-  }
-  async revoke(command) {
-    const ref = command.get("record");
-    if (typeof ref !== "string") return;
-    const r = HEX64.test(ref) ? this.byId.get(ref.toLowerCase()) : void 0;
-    if (r === void 0 || r.obs === null) return;
-    const { docId, quoteBytes: t, anchor } = r.obs;
-    const already = this.isWithdrawn(docId, t);
-    const hits = already ? [] : await this.hits(docId, t);
-    this.revokeAnchor(anchor, already ? "revoked" : "withdrawn");
-    if (!already) this.close(docId, t, hits);
-  }
-  // -------------------------------------------------------------------------
-  // P6-6: links
-  // -------------------------------------------------------------------------
-  /** P6-6: a 64-digit hex string names a record id; otherwise "@" and 16 to 64 hex digits of exactly one record. */
-  resolve(ref) {
-    if (HEX64.test(ref)) return ref.toLowerCase();
-    if (!/^@[0-9a-fA-F]{16,64}$/.test(ref)) return null;
-    const prefix = ref.slice(1).toLowerCase();
-    let found = null;
-    for (const r of this.records) {
-      if (r.id.startsWith(prefix)) {
-        if (found !== null) return null;
-        found = r.id;
-      }
-    }
-    return found;
-  }
-  resolveList(v) {
-    if (!Array.isArray(v)) return null;
-    return v.map((x) => typeof x === "string" ? this.resolve(x) : null);
-  }
-  async createLink(from, rel, to, basis) {
-    const key = tripleKey(from, rel, to);
-    if (this.links.has(key)) return;
-    const id = await linkId(this.adapter, from, rel, to);
-    this.links.set(key, { id, from, rel, to, status: "proposed", basis: [...basis], acceptanceBasis: null });
-    this.linkIds.set(id, key);
-  }
-  async addLink(command) {
-    const from = command.get("from");
-    const rel = command.get("rel");
-    const to = command.get("to");
-    const basis = this.resolveList(command.get("basis"));
-    if (typeof from !== "string" || typeof rel !== "string" || typeof to !== "string" || basis === null) return;
-    const f = this.resolve(from);
-    const t = this.resolve(to);
-    if (f === null || t === null) return;
-    await this.createLink(f, rel, t, basis);
-  }
-  async setLinkStatus(command) {
-    const link = command.get("link");
-    const status = command.get("status");
-    if (typeof link !== "string" || typeof status !== "string") return;
-    const key = this.linkIds.get(link.toLowerCase());
-    if (key === void 0) return;
-    const l = this.links.get(key);
-    l.status = status;
-    if (status === "accepted") l.acceptanceBasis = this.resolveList(command.get("basis")) ?? [];
-  }
-  // -------------------------------------------------------------------------
-  // P6-4, P6-7, P6-8: support and projections
-  // -------------------------------------------------------------------------
-  /** P6-4 for every observation; null for other records. */
-  async observationsGrounded() {
-    const versions = /* @__PURE__ */ new Map();
-    const out = [];
-    for (const r of this.records) {
-      if (r.obs === null) {
-        out.push(null);
-        continue;
-      }
-      if (this.revoked.has(r.obs.anchor)) {
-        out.push(false);
-        continue;
-      }
-      if (!versions.has(r.obs.docId)) versions.set(r.obs.docId, await this.docs.version(r.obs.docId));
-      out.push(versions.get(r.obs.docId) === r.obs.version);
-    }
-    return out;
-  }
-  /** P6-7, P6-8: the support values and the two projections over the current state. */
-  async status() {
-    const n = this.records.length;
-    const og = await this.observationsGrounded();
-    const at = (id) => id === null ? -1 : this.byId.get(id)?.index ?? -1;
-    let proof = null;
-    if (this.allLinks.some((l) => l.status === "accepted")) {
-      const structural = new Array(n);
-      proof = new Array(n);
-      for (const r of this.records) {
-        const k = r.index;
-        if (r.kind === "observe") {
-          structural[k] = og[k] === true;
-          proof[k] = structural[k];
-          continue;
-        }
-        const g = r.grounds.map(at);
-        const ends = r.ends !== null ? [at(r.ends.from), at(r.ends.to)] : [];
-        structural[k] = r.kind !== "done" && g.length > 0 && g.every((x) => x >= 0 && structural[x]) && ends.every((x) => x >= 0 && structural[x]);
-        proof[k] = structural[k] && !["hypothesis", "question", "done"].includes(r.kind) && g.every((x) => proof[x]) && ends.every((x) => proof[x]);
-      }
-    }
-    const effective = (from, rel, to) => {
-      const l = this.links.get(tripleKey(from, rel, to));
-      return l !== void 0 && this.effectiveWith(l, proof);
-    };
-    const grounded = new Array(n);
-    const established = new Array(n);
-    const isG = (x) => x >= 0 && grounded[x];
-    const isE = (x) => x >= 0 && established[x];
-    for (const r of this.records) {
-      const k = r.index;
-      const g = r.grounds.map(at);
-      switch (r.kind) {
-        case "observe":
-          grounded[k] = og[k] === true;
-          established[k] = grounded[k];
-          break;
-        case "claim":
-          grounded[k] = g.length > 0 && g.every(isG);
-          established[k] = grounded[k];
-          break;
-        case "hypothesis":
-          grounded[k] = g.length > 0 && g.every(isG);
-          established[k] = false;
-          break;
-        case "relation": {
-          const f = at(r.ends.from);
-          const t = at(r.ends.to);
-          grounded[k] = g.length > 0 && g.every(isG) && isG(f) && isG(t);
-          established[k] = grounded[k] && effective(r.ends.from, r.ends.rel, r.ends.to) && isE(f) && isE(t);
-          break;
-        }
-        case "done":
-          grounded[k] = g.length > 0 && g.every((x) => isG(x) && isE(x));
-          established[k] = false;
-          break;
-        default:
-          grounded[k] = false;
-          established[k] = false;
-      }
-    }
-    const rows = [];
-    const pairs = [];
-    for (const r of this.records) {
-      const direct = this.directGrounds(r);
-      const fallen = [...new Set(direct.filter((id) => !isG(at(id))))].sort();
-      rows.push([r.id, r.kind, grounded[r.index], established[r.index], r.kind === "observe" || r.kind === "question" ? [] : fallen]);
-      for (const d of direct) pairs.push([r.id, d]);
-    }
-    pairs.sort((a, b) => cmp(a[0] + a[1], b[0] + b[1]));
-    const unique = pairs.filter((p, k) => k === 0 || p[0] !== pairs[k - 1][0] || p[1] !== pairs[k - 1][1]);
-    const hashes = await projectionHashes(this.adapter, rows, unique);
-    return { grounded, established, proof, rows, pairs: unique, ...hashes };
-  }
-  /** P6-7: a link is effective (the observation report calls it usable). */
-  linkEffective(l, st) {
-    return this.effectiveWith(l, st.proof);
-  }
-  effectiveWith(l, proof) {
-    if (l.status !== "accepted" || proof === null) return false;
-    const proofOf = (id) => {
-      const k = id === null ? -1 : this.byId.get(id)?.index ?? -1;
-      return k >= 0 && proof[k];
-    };
-    if (!proofOf(l.from) || !proofOf(l.to)) return false;
-    if (l.basis.length === 0 || !l.basis.every(proofOf)) return false;
-    return l.acceptanceBasis !== null && l.acceptanceBasis.length > 0 && l.acceptanceBasis.every(proofOf);
-  }
-  /** P6-8: a record's direct grounds are its based_on, then, for a relation, from and to. */
-  directGrounds(r) {
-    return r.ends !== null ? [...r.grounds, r.ends.from, r.ends.to] : [...r.grounds];
-  }
-};
-function cmp(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 // src/report.ts
 var VERIFIER_NAME = "yuce-verify";
-var VERIFIER_VERSION = "0.3.1";
-var SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/8";
+var VERIFIER_VERSION = "0.3.2";
+var SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/9";
 var NOT_VERIFIED = ["quotes_against_sources", "withdrawal_cascade", "signatures"];
 var NOT_VERIFIED_AFTER_J3 = ["withdrawal_cascade", "signatures"];
 function reportToJcs(report) {
@@ -1259,18 +994,18 @@ var J2Checker = class {
   genesis = null;
   /** J2-1 ... J2-5 on frame 0. */
   async frame0(header, body) {
-    const fail = (code, detail) => ({ code, detail });
-    if (header.get("records_root") !== EMPTY_RECORDS_ROOT) return fail("GENESIS_RECORDS_ROOT", "header.records_root of frame 0 is not the empty records root");
-    if (!hasExactKeys(body, GENESIS_KEYS)) return fail("GENESIS_KEYS", "the genesis record must have exactly its 15 keys");
-    if (body.get("format") !== GENESIS_FORMATS.format) return fail("GENESIS_FORMAT", `format is not "${GENESIS_FORMATS.format}"`);
+    const fail3 = (code, detail) => ({ code, detail });
+    if (header.get("records_root") !== EMPTY_RECORDS_ROOT) return fail3("GENESIS_RECORDS_ROOT", "header.records_root of frame 0 is not the empty records root");
+    if (!hasExactKeys(body, GENESIS_KEYS)) return fail3("GENESIS_KEYS", "the genesis record must have exactly its 15 keys");
+    if (body.get("format") !== GENESIS_FORMATS.format) return fail3("GENESIS_FORMAT", `format is not "${GENESIS_FORMATS.format}"`);
     const rules = body.get("rules_version");
     if (typeof rules !== "string" || !RULES_VERSIONS.includes(rules)) {
-      return fail("GENESIS_FORMAT", `rules_version is not one of ${RULES_VERSIONS.map((r) => `"${r}"`).join(", ")}`);
+      return fail3("GENESIS_FORMAT", `rules_version is not one of ${RULES_VERSIONS.map((r) => `"${r}"`).join(", ")}`);
     }
     for (const k of ["state_root_format", "seal_format"]) {
-      if (body.get(k) !== GENESIS_FORMATS[k]) return fail("GENESIS_FORMAT", `${k} is not "${GENESIS_FORMATS[k]}"`);
+      if (body.get(k) !== GENESIS_FORMATS[k]) return fail3("GENESIS_FORMAT", `${k} is not "${GENESIS_FORMATS[k]}"`);
     }
-    const field = (k, ok, what) => ok ? null : fail("GENESIS_FIELD", `${k} is not ${what}`);
+    const field = (k, ok, what) => ok ? null : fail3("GENESIS_FIELD", `${k} is not ${what}`);
     const mode = body.get("source_mode");
     const docs = body.get("source_documents");
     const meta = body.get("operator_meta");
@@ -1281,10 +1016,10 @@ var J2Checker = class {
     for (const key of [...sources.keys()].sort()) {
       const desc = sources.get(key);
       const formProblem = this.descriptionForm(mode, key, desc);
-      if (formProblem !== null) return fail("GENESIS_FIELD", `source_documents[${JSON.stringify(key)}]: ${formProblem}`);
+      if (formProblem !== null) return fail3("GENESIS_FIELD", `source_documents[${JSON.stringify(key)}]: ${formProblem}`);
       const d = desc;
       const id = mode === "opaque" ? d.get("doc_id") : await gitDocumentId(this.adapter, d.get("repo"), d.get("commit"), d.get("path"), d.get("raw_sha256"));
-      if (id !== key) return fail("SOURCE_ID_MISMATCH", `source_documents[${JSON.stringify(key)}] describes the document ${JSON.stringify(id)}`);
+      if (id !== key) return fail3("SOURCE_ID_MISMATCH", `source_documents[${JSON.stringify(key)}] describes the document ${JSON.stringify(id)}`);
     }
     this.genesis = { documents: sources.size, settingsHash: body.get("settings_hash") };
     return null;
@@ -1315,26 +1050,26 @@ var J2Checker = class {
   }
   /** J2-6 ... J2-11 on a frame at position i >= 1. */
   async frame(body) {
-    const fail = (code, detail) => ({ code, detail });
-    if (!hasExactKeys(body, BODY_KEYS)) return fail("BODY_KEYS", "the body must have exactly the keys actor, submission_id, command, request_hash, outcome, engine_root, audit_root");
+    const fail3 = (code, detail) => ({ code, detail });
+    if (!hasExactKeys(body, BODY_KEYS)) return fail3("BODY_KEYS", "the body must have exactly the keys actor, submission_id, command, request_hash, outcome, engine_root, audit_root");
     const actor = body.get("actor");
     const sid = body.get("submission_id");
     const command = body.get("command");
     const outcome = body.get("outcome");
-    if (!isIdentifier(actor)) return fail("BODY_FIELD", "actor is not an identifier");
-    if (!isIdentifier(sid)) return fail("BODY_FIELD", "submission_id is not an identifier");
+    if (!isIdentifier(actor)) return fail3("BODY_FIELD", "actor is not an identifier");
+    if (!isIdentifier(sid)) return fail3("BODY_FIELD", "submission_id is not an identifier");
     for (const k of ["request_hash", "engine_root", "audit_root"]) {
-      if (!isHashText(body.get(k))) return fail("BODY_FIELD", `${k} is not a hash`);
+      if (!isHashText(body.get(k))) return fail3("BODY_FIELD", `${k} is not a hash`);
     }
-    if (!isOutcomeForm(outcome)) return fail("BODY_FIELD", "outcome is not one of the three forms");
+    if (!isOutcomeForm(outcome)) return fail3("BODY_FIELD", "outcome is not one of the three forms");
     const kind = commandKind(command);
-    if (outcome.get("kind") === "records" && kind !== "submit") return fail("BODY_FIELD", 'an outcome "records" on a command that is not submit');
-    if (kind === "submit" && outcome.get("kind") === "value") return fail("BODY_FIELD", 'an outcome "value" on a submit');
+    if (outcome.get("kind") === "records" && kind !== "submit") return fail3("BODY_FIELD", 'an outcome "records" on a command that is not submit');
+    if (kind === "submit" && outcome.get("kind") === "value") return fail3("BODY_FIELD", 'an outcome "value" on a submit');
     if (body.get("request_hash") !== await requestHash(this.adapter, actor, command)) {
-      return fail("REQUEST_HASH_MISMATCH", 'request_hash is not hex(SHA256(JCS(["r2r-audit-request/1", actor, command])))');
+      return fail3("REQUEST_HASH_MISMATCH", 'request_hash is not hex(SHA256(JCS(["r2r-audit-request/1", actor, command])))');
     }
     const pair = jcs([actor, sid]);
-    if (this.pairs.has(pair)) return fail("DUPLICATE_SUBMISSION", "the pair (actor, submission_id) is used by an earlier frame");
+    if (this.pairs.has(pair)) return fail3("DUPLICATE_SUBMISSION", "the pair (actor, submission_id) is used by an earlier frame");
     this.pairs.add(pair);
     if (kind === "batch" && outcome.get("kind") === "value") return batchProblem(command, outcome.get("result"));
     return null;
@@ -1363,6 +1098,559 @@ function batchProblem(command, result) {
   return null;
 }
 
+// src/cdc.ts
+var CDC_WINDOW = 512;
+var CDC_MAX_CHUNK = 2048;
+var MASK64 = (1n << 64n) - 1n;
+var GEAR_HI = new Uint32Array(256);
+var GEAR_LO = new Uint32Array(256);
+(() => {
+  let st = 0x5342474b43444301n;
+  for (let i = 0; i < 256; i++) {
+    st = st + 0x9e3779b97f4a7c15n & MASK64;
+    let z = st;
+    z = (z ^ z >> 30n) * 0xbf58476d1ce4e5b9n & MASK64;
+    z = (z ^ z >> 27n) * 0x94d049bb133111ebn & MASK64;
+    z = z ^ z >> 31n;
+    GEAR_HI[i] = Number(z >> 32n);
+    GEAR_LO[i] = Number(z & 0xffffffffn);
+  }
+})();
+function gearHex(i) {
+  return GEAR_HI[i].toString(16).padStart(8, "0") + GEAR_LO[i].toString(16).padStart(8, "0");
+}
+function cutPoints(bytes, w = CDC_WINDOW) {
+  const n = bytes.length;
+  if (n === 0) return [];
+  const hi = new Uint32Array(n);
+  const lo = new Uint32Array(n);
+  let fh = 0;
+  let fl = 0;
+  for (let p = 0; p < n; p++) {
+    const b = bytes[p];
+    let l = fl * 2 + GEAR_LO[b];
+    const carry = l >= 4294967296 ? l >= 8589934592 ? 2 : 1 : 0;
+    l -= carry * 4294967296;
+    const h = (fh << 1 >>> 0) + GEAR_HI[b] + carry >>> 0;
+    fh = h;
+    fl = l;
+    hi[p] = h;
+    lo[p] = l;
+  }
+  const greater = (a, b) => hi[a] > hi[b] || hi[a] === hi[b] && lo[a] > lo[b];
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  let next = 0;
+  const cuts = [];
+  for (let c = 0; c < n; c++) {
+    const right = Math.min(n - 1, c + w);
+    while (next <= right) {
+      while (tail > head && greater(next, queue[tail - 1])) tail--;
+      queue[tail++] = next;
+      next++;
+    }
+    const left = c - w;
+    while (queue[head] < left) head++;
+    if (queue[head] === c) cuts.push(c + 1);
+  }
+  if (cuts[cuts.length - 1] !== n) cuts.push(n);
+  return cuts;
+}
+function chunksOf(bytes, w = CDC_WINDOW, max = CDC_MAX_CHUNK) {
+  const out = [];
+  let start = 0;
+  for (const t of cutPoints(bytes, w)) {
+    while (t - start > max) {
+      out.push({ start, end: start + max });
+      start += max;
+    }
+    if (t > start) {
+      out.push({ start, end: t });
+      start = t;
+    }
+  }
+  return out;
+}
+var VERSION_PREFIX = utf8("SBGK-DOCVER-v1");
+async function documentChunks(adapter, bytes) {
+  const chunks = chunksOf(bytes);
+  const hashes = [];
+  for (const c of chunks) hashes.push(await adapter.sha256(bytes.subarray(c.start, c.end)));
+  const version = await adapter.sha256(concatBytes([VERSION_PREFIX, ...hashes]));
+  return { chunks, hashes, version };
+}
+function segmentsOf(doc, start, end) {
+  const out = [];
+  doc.chunks.forEach((c, k) => {
+    if (c.start < end && c.end > start) {
+      out.push({ hash: doc.hashes[k], from: Math.max(start, c.start) - c.start, to: Math.min(end, c.end) - c.start });
+    }
+  });
+  return out;
+}
+function u16le(n) {
+  return new Uint8Array([n & 255, n >>> 8 & 255]);
+}
+function u32le(n) {
+  return new Uint8Array([n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255]);
+}
+var AnchorEncodingError = class extends Error {
+};
+async function anchorBytes(adapter, docId, quote, segments) {
+  const id = utf8(docId);
+  if (id.length > 65535) throw new AnchorEncodingError("doc_id longer than 65535 bytes");
+  if (segments.length > 255) throw new AnchorEncodingError("quote crosses more than 255 chunks");
+  if (quote.length > 4294967295) throw new AnchorEncodingError("quote longer than 2^32 - 1 bytes");
+  const parts = [new Uint8Array([1]), u16le(id.length), id, await adapter.sha256(quote), u32le(quote.length), new Uint8Array([segments.length])];
+  for (const s of segments) parts.push(s.hash, u32le(s.from), u32le(s.to));
+  return concatBytes(parts);
+}
+function occurrences(bytes, q, limit) {
+  const out = [];
+  if (q.length === 0 || q.length > bytes.length) return out;
+  const first = q[0];
+  let p = bytes.indexOf(first, 0);
+  while (p >= 0 && p + q.length <= bytes.length) {
+    let k = 1;
+    while (k < q.length && bytes[p + k] === q[k]) k++;
+    if (k === q.length) {
+      out.push(p);
+      if (out.length >= limit) break;
+    }
+    p = bytes.indexOf(first, p + 1);
+  }
+  return out;
+}
+
+// src/j4a.ts
+var PROJECTION_DOMAIN = { status: "R2R-PROJ-STATUS/2", dependencies: "R2R-PROJ-DEPS/2" };
+var LINK_DOMAIN = "R2R-AUDIT-LINK/1";
+var EMPTY_PROJECTIONS = {
+  status: "88f19ee44d285b626e63507ebd361e8ce71ccc967e93d303dad85d908ac5a875",
+  dependencies: "65ec2af34b368787092fa5d7b6e498b243c7b7eaedf11eb45f3033fd5ba49133"
+};
+async function linkId(adapter, from, rel, to) {
+  const domain = utf8(LINK_DOMAIN);
+  return toHex(await adapter.sha256(concatBytes([domain, utf8(jcs([from, rel, to]))])));
+}
+async function projectionHashes(adapter, rows, pairs) {
+  return {
+    status: toHex(await domainHash(adapter, PROJECTION_DOMAIN.status, utf8(jcs(rows)))),
+    dependencies: toHex(await domainHash(adapter, PROJECTION_DOMAIN.dependencies, utf8(jcs(pairs))))
+  };
+}
+var tripleKey = (from, rel, to) => jcs([from, rel, to]);
+var HEX64 = /^[0-9a-fA-F]{64}$/;
+var Cascade = class {
+  constructor(adapter, docs) {
+    this.adapter = adapter;
+    this.docs = docs;
+  }
+  adapter;
+  docs;
+  records = [];
+  byId = /* @__PURE__ */ new Map();
+  byDoc = /* @__PURE__ */ new Map();
+  /** P6-2: the revoked anchor ids, with the reason of the first revocation. */
+  revoked = /* @__PURE__ */ new Map();
+  /** P6-2: per document name, the texts withdrawn from it (key: the text, value: its bytes). */
+  withdrawn = /* @__PURE__ */ new Map();
+  /** P6-2: the links, keyed by the triple. */
+  links = /* @__PURE__ */ new Map();
+  linkIds = /* @__PURE__ */ new Map();
+  /**
+   * Observation report, section 6: frames that record a refused answer (`task-repair:`) or a late one
+   * (`task-conflict:`). Not part of the projections.
+   */
+  rejectedSubmissions = 0;
+  lateSubmissions = 0;
+  get accepted() {
+    return this.records;
+  }
+  record(id) {
+    return this.byId.get(id);
+  }
+  get allLinks() {
+    return [...this.links.values()];
+  }
+  /** P6-2, P6-3: a record accepted by J3; an accepted relation creates its link right away (P6-6). */
+  async addRecord(r) {
+    const rec = { ...r, index: this.records.length };
+    this.records.push(rec);
+    this.byId.set(rec.id, rec);
+    if (rec.obs !== null) {
+      const list = this.byDoc.get(rec.obs.docId);
+      if (list === void 0) this.byDoc.set(rec.obs.docId, [rec]);
+      else list.push(rec);
+    }
+    if (rec.kind === "relation" && rec.ends !== null) await this.createLink(rec.ends.from, rec.ends.rel, rec.ends.to, rec.grounds);
+  }
+  /** P6-3: a command other than submit and put_document that ran (as a frame, or as a batch operation with a result). */
+  async command(command) {
+    if (!isObject(command)) return;
+    switch (command.get("kind")) {
+      case "revoke":
+        return this.revoke(command);
+      case "revoke_text":
+        return this.revokeText(command);
+      case "add_link":
+        return this.addLink(command);
+      case "set_link_status":
+        return this.setLinkStatus(command);
+      default:
+        return;
+    }
+  }
+  /**
+   * Observation report, section 6: a `batch` frame with outcome `value` whose `command.checkpoint.key`
+   * starts with `task-repair:` (a refused answer) or `task-conflict:` (a late one), and whose
+   * `outcome.result.checkpointed` is `true`.
+   */
+  noteFrame(command, outcome) {
+    if (!isObject(command) || command.get("kind") !== "batch" || !isObject(outcome) || outcome.get("kind") !== "value") return;
+    const checkpoint = command.get("checkpoint");
+    const key = isObject(checkpoint) ? checkpoint.get("key") : void 0;
+    const result = outcome.get("result");
+    if (typeof key !== "string" || !isObject(result) || result.get("checkpointed") !== true) return;
+    if (key.startsWith("task-repair:")) this.rejectedSubmissions++;
+    else if (key.startsWith("task-conflict:")) this.lateSubmissions++;
+  }
+  /** P6-5: the re-close step of a put_document, after the new bytes and version are in place. */
+  async reclose(docId) {
+    const texts = this.withdrawn.get(docId);
+    if (texts === void 0) return;
+    for (const t of [...texts.values()]) this.close(docId, t, await this.hits(docId, t));
+  }
+  // -------------------------------------------------------------------------
+  // P6-5: withdrawals
+  // -------------------------------------------------------------------------
+  /** hits(D, T): live observations bound to the current version of D whose span overlaps an occurrence of T. */
+  async hits(docId, t) {
+    if (t.length === 0) return [];
+    const bytes = this.docs.bytes(docId);
+    const candidates = this.byDoc.get(docId);
+    if (bytes === void 0 || candidates === void 0) return [];
+    const found = occurrences(bytes, t, Number.MAX_SAFE_INTEGER);
+    if (found.length === 0) return [];
+    const version = await this.docs.version(docId);
+    const out = [];
+    for (const r of candidates) {
+      const o = r.obs;
+      if (o.version !== version || this.revoked.has(o.anchor)) continue;
+      if (found.some((p) => o.start < p + t.length && p < o.end)) out.push(r);
+    }
+    return out;
+  }
+  revokeAnchor(anchor, reason) {
+    if (!this.revoked.has(anchor)) this.revoked.set(anchor, reason);
+  }
+  /** close(D, T, H). */
+  close(docId, t, hits) {
+    for (const h of hits) this.revokeAnchor(h.obs.anchor, "withdrawn");
+    let texts = this.withdrawn.get(docId);
+    if (texts === void 0) this.withdrawn.set(docId, texts = /* @__PURE__ */ new Map());
+    const key = toHex(t);
+    if (!texts.has(key)) texts.set(key, t);
+  }
+  isWithdrawn(docId, t) {
+    return this.withdrawn.get(docId)?.has(toHex(t)) === true;
+  }
+  async revokeText(command) {
+    const docId = command.get("doc_id");
+    const quote = command.get("exact_quote");
+    if (typeof docId !== "string" || typeof quote !== "string") return;
+    const t = utf8(quote);
+    this.close(docId, t, await this.hits(docId, t));
+  }
+  async revoke(command) {
+    const ref = command.get("record");
+    if (typeof ref !== "string") return;
+    const r = HEX64.test(ref) ? this.byId.get(ref.toLowerCase()) : void 0;
+    if (r === void 0 || r.obs === null) return;
+    const { docId, quoteBytes: t, anchor } = r.obs;
+    const already = this.isWithdrawn(docId, t);
+    const hits = already ? [] : await this.hits(docId, t);
+    this.revokeAnchor(anchor, already ? "revoked" : "withdrawn");
+    if (!already) this.close(docId, t, hits);
+  }
+  // -------------------------------------------------------------------------
+  // P6-6: links
+  // -------------------------------------------------------------------------
+  /** P6-6: a 64-digit hex string names a record id; otherwise "@" and 16 to 64 hex digits of exactly one record. */
+  resolve(ref) {
+    if (HEX64.test(ref)) return ref.toLowerCase();
+    if (!/^@[0-9a-fA-F]{16,64}$/.test(ref)) return null;
+    const prefix = ref.slice(1).toLowerCase();
+    let found = null;
+    for (const r of this.records) {
+      if (r.id.startsWith(prefix)) {
+        if (found !== null) return null;
+        found = r.id;
+      }
+    }
+    return found;
+  }
+  resolveList(v) {
+    if (!Array.isArray(v)) return null;
+    return v.map((x) => typeof x === "string" ? this.resolve(x) : null);
+  }
+  async createLink(from, rel, to, basis) {
+    const key = tripleKey(from, rel, to);
+    if (this.links.has(key)) return;
+    const id = await linkId(this.adapter, from, rel, to);
+    this.links.set(key, { id, from, rel, to, status: "proposed", basis: [...basis], acceptanceBasis: null });
+    this.linkIds.set(id, key);
+  }
+  async addLink(command) {
+    const from = command.get("from");
+    const rel = command.get("rel");
+    const to = command.get("to");
+    const basis = this.resolveList(command.get("basis"));
+    if (typeof from !== "string" || typeof rel !== "string" || typeof to !== "string" || basis === null) return;
+    const f = this.resolve(from);
+    const t = this.resolve(to);
+    if (f === null || t === null) return;
+    await this.createLink(f, rel, t, basis);
+  }
+  async setLinkStatus(command) {
+    const link = command.get("link");
+    const status = command.get("status");
+    if (typeof link !== "string" || typeof status !== "string") return;
+    const key = this.linkIds.get(link.toLowerCase());
+    if (key === void 0) return;
+    const l = this.links.get(key);
+    l.status = status;
+    if (status === "accepted") l.acceptanceBasis = this.resolveList(command.get("basis")) ?? [];
+  }
+  // -------------------------------------------------------------------------
+  // P6-4, P6-7, P6-8: support and projections
+  // -------------------------------------------------------------------------
+  /** P6-4 for every observation; null for other records. */
+  async observationsGrounded() {
+    const versions = /* @__PURE__ */ new Map();
+    const out = [];
+    for (const r of this.records) {
+      if (r.obs === null) {
+        out.push(null);
+        continue;
+      }
+      if (this.revoked.has(r.obs.anchor)) {
+        out.push(false);
+        continue;
+      }
+      if (!versions.has(r.obs.docId)) versions.set(r.obs.docId, await this.docs.version(r.obs.docId));
+      out.push(versions.get(r.obs.docId) === r.obs.version);
+    }
+    return out;
+  }
+  /** P6-7, P6-8: the support values and the two projections over the current state. */
+  async status() {
+    const n = this.records.length;
+    const og = await this.observationsGrounded();
+    const at = (id) => id === null ? -1 : this.byId.get(id)?.index ?? -1;
+    let proof = null;
+    if (this.allLinks.some((l) => l.status === "accepted")) {
+      const structural = new Array(n);
+      proof = new Array(n);
+      for (const r of this.records) {
+        const k = r.index;
+        if (r.kind === "observe") {
+          structural[k] = og[k] === true;
+          proof[k] = structural[k];
+          continue;
+        }
+        const g = r.grounds.map(at);
+        const ends = r.ends !== null ? [at(r.ends.from), at(r.ends.to)] : [];
+        structural[k] = r.kind !== "done" && g.length > 0 && g.every((x) => x >= 0 && structural[x]) && ends.every((x) => x >= 0 && structural[x]);
+        proof[k] = structural[k] && !["hypothesis", "question", "done", "concept", "definition", "same_as"].includes(r.kind) && g.every((x) => proof[x]) && ends.every((x) => proof[x]);
+      }
+    }
+    const effective = (from, rel, to) => {
+      const l = this.links.get(tripleKey(from, rel, to));
+      return l !== void 0 && this.effectiveWith(l, proof);
+    };
+    const grounded = new Array(n);
+    const established = new Array(n);
+    const isG = (x) => x >= 0 && grounded[x];
+    const isE = (x) => x >= 0 && established[x];
+    for (const r of this.records) {
+      const k = r.index;
+      const g = r.grounds.map(at);
+      switch (r.kind) {
+        case "observe":
+          grounded[k] = og[k] === true;
+          established[k] = grounded[k];
+          break;
+        case "claim":
+          grounded[k] = g.length > 0 && g.every(isG);
+          established[k] = grounded[k];
+          break;
+        case "hypothesis":
+          grounded[k] = g.length > 0 && g.every(isG);
+          established[k] = false;
+          break;
+        case "relation": {
+          const f = at(r.ends.from);
+          const t = at(r.ends.to);
+          grounded[k] = g.length > 0 && g.every(isG) && isG(f) && isG(t);
+          established[k] = grounded[k] && effective(r.ends.from, r.ends.rel, r.ends.to) && isE(f) && isE(t);
+          break;
+        }
+        case "done":
+          grounded[k] = g.length > 0 && g.every((x) => isG(x) && isE(x));
+          established[k] = false;
+          break;
+        // Concepts, section 4.2: the three kinds are never established, and change no other record.
+        case "concept":
+          grounded[k] = false;
+          established[k] = false;
+          break;
+        case "definition":
+          grounded[k] = g.length > 0 && g.every(isG);
+          established[k] = false;
+          break;
+        case "same_as":
+          grounded[k] = g.length > 0 && g.every(isG) && isG(at(r.ends.from)) && isG(at(r.ends.to));
+          established[k] = false;
+          break;
+        default:
+          grounded[k] = false;
+          established[k] = false;
+      }
+    }
+    const rows = [];
+    const pairs = [];
+    for (const r of this.records) {
+      const direct = this.directGrounds(r);
+      const fallen = [...new Set(direct.filter((id) => !isG(at(id))))].sort();
+      rows.push([r.id, r.kind, grounded[r.index], established[r.index], r.kind === "observe" || r.kind === "question" ? [] : fallen]);
+      for (const d of direct) pairs.push([r.id, d]);
+    }
+    pairs.sort((a, b) => cmp(a[0] + a[1], b[0] + b[1]));
+    const unique = pairs.filter((p, k) => k === 0 || p[0] !== pairs[k - 1][0] || p[1] !== pairs[k - 1][1]);
+    const hashes = await projectionHashes(this.adapter, rows, unique);
+    return { grounded, established, proof, rows, pairs: unique, ...hashes };
+  }
+  /** P6-7: a link is effective (the observation report calls it usable). */
+  linkEffective(l, st) {
+    return this.effectiveWith(l, st.proof);
+  }
+  effectiveWith(l, proof) {
+    if (l.status !== "accepted" || proof === null) return false;
+    const proofOf = (id) => {
+      const k = id === null ? -1 : this.byId.get(id)?.index ?? -1;
+      return k >= 0 && proof[k];
+    };
+    if (!proofOf(l.from) || !proofOf(l.to)) return false;
+    if (l.basis.length === 0 || !l.basis.every(proofOf)) return false;
+    return l.acceptanceBasis !== null && l.acceptanceBasis.length > 0 && l.acceptanceBasis.every(proofOf);
+  }
+  /** P6-8: a record's direct grounds are its based_on, then, for a relation, from and to. */
+  directGrounds(r) {
+    return r.ends !== null ? [...r.grounds, r.ends.from, r.ends.to] : [...r.grounds];
+  }
+};
+function cmp(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// src/concepts.ts
+var CONCEPT_LINE_KEYS = {
+  concept: ["kind", "local_id", "label", "aliases"],
+  definition: ["kind", "local_id", "concept", "text", "scope", "based_on"],
+  same_as: ["kind", "local_id", "from", "to", "concept", "scope", "grounds"]
+};
+var CONCEPT_LINE_REQUIRED = {
+  concept: ["label"],
+  definition: ["concept", "text", "based_on"],
+  same_as: ["from", "to", "concept", "scope", "grounds"]
+};
+var RELATION_RELS = ["supports", "contradicts", "qualifies", "supersedes", "depends_on"];
+var POLARITIES = ["asserted", "negated", "excluded"];
+var MAX_ALIASES = 32;
+var MAX_GROUNDS = 256;
+var MAX_CONCEPT_REFS = 64;
+var MAX_SCOPE_AXES = 32;
+var isControl = (c) => c <= 31 || c >= 127 && c <= 159;
+function utf8Length2(s) {
+  let n = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4;
+  }
+  return n;
+}
+var isConceptString = isIdentifier;
+function isConceptText(v) {
+  if (!isIdentifier(v)) return false;
+  let count = 0;
+  for (const _ of v) if (++count > 240) return false;
+  return count >= 1;
+}
+function isPolarity(v) {
+  return typeof v === "string" && POLARITIES.includes(v);
+}
+var AXIS_KEY = /^[a-z][a-z0-9_]{0,63}$/;
+function axisValueProblem(v) {
+  if (typeof v !== "string") return "an axis value is not a string";
+  const n = utf8Length2(v);
+  if (n < 1 || n > 256) return "an axis value is not 1 to 256 bytes of UTF-8";
+  const chars = [...v];
+  for (const ch of chars) {
+    const c = ch.codePointAt(0);
+    if (isControl(c)) return "an axis value holds a control character";
+    if (WHITESPACE.has(c) && c !== 32) return "an axis value holds white space other than U+0020";
+  }
+  const first = chars[0].codePointAt(0);
+  const last = chars[chars.length - 1].codePointAt(0);
+  if (WHITESPACE.has(first) || WHITESPACE.has(last)) return "an axis value begins or ends with white space";
+  if (v.includes("  ")) return "an axis value holds two spaces in a row";
+  return null;
+}
+function scopeProblem(v) {
+  if (!isObject(v)) return { code: "SCOPE_INVALID", detail: "the scope is not an object" };
+  if (v.size === 0) return { code: "SCOPE_EMPTY", detail: "the scope is an empty object" };
+  if (v.size > MAX_SCOPE_AXES) return { code: "SCOPE_INVALID", detail: `the scope has ${v.size} axes, more than ${MAX_SCOPE_AXES}` };
+  for (const [k, value] of v) {
+    if (!AXIS_KEY.test(k)) return { code: "SCOPE_INVALID", detail: `the axis key ${JSON.stringify(k)} is not [a-z][a-z0-9_]{0,63}` };
+    const p = axisValueProblem(value);
+    if (p !== null) return { code: "SCOPE_INVALID", detail: `axis ${JSON.stringify(k)}: ${p}` };
+  }
+  return null;
+}
+var isArrayOf = (v, min, max, item) => Array.isArray(v) && v.length >= min && v.length <= max && v.every(item);
+function conceptLineProblem(kind, line) {
+  if (!isConceptString(line.get("local_id"))) return "local_id is not a string of section 2.1";
+  switch (kind) {
+    case "concept":
+      if (!isConceptText(line.get("label"))) return "label is not a text of section 2.1";
+      if (line.has("aliases") && !isArrayOf(line.get("aliases"), 0, MAX_ALIASES, isConceptText)) return `aliases is not an array of 0 to ${MAX_ALIASES} texts`;
+      return null;
+    case "definition":
+      if (!isConceptString(line.get("concept"))) return "concept is not a string of section 2.1";
+      if (!isConceptText(line.get("text"))) return "text is not a text of section 2.1";
+      if (!isArrayOf(line.get("based_on"), 0, MAX_GROUNDS, isConceptString)) return `based_on is not an array of 0 to ${MAX_GROUNDS} strings`;
+      return null;
+    case "same_as":
+      for (const k of ["from", "to", "concept"]) if (!isConceptString(line.get(k))) return `${k} is not a string of section 2.1`;
+      if (!isArrayOf(line.get("grounds"), 0, MAX_GROUNDS, (g) => isObject(g) && hasExactKeys(g, ["polarity", "record"]) && isConceptString(g.get("record")))) {
+        return `grounds is not an array of 0 to ${MAX_GROUNDS} objects with exactly the keys record and polarity, record a string`;
+      }
+      return null;
+    default:
+      return `kind ${JSON.stringify(kind)} is not one of the kinds of section 3`;
+  }
+}
+function conceptRefsProblem(v) {
+  const ok = isArrayOf(v, 1, MAX_CONCEPT_REFS, (e) => isObject(e) && hasExactKeys(e, ["concept", "polarity", "scope"]) && isConceptString(e.get("concept")));
+  return ok ? null : `concept_refs is not an array of 1 to ${MAX_CONCEPT_REFS} objects with exactly the keys concept, polarity, scope, concept a string`;
+}
+function conceptTerms(line) {
+  const raw = [line.get("label"), ...line.get("aliases") ?? []];
+  return raw.filter((t, k) => raw.indexOf(t) === k);
+}
+
 // src/j3.ts
 var LINE_KEYS = {
   observe: ["kind", "local_id", "doc_id", "exact_quote", "terms"],
@@ -1373,6 +1661,7 @@ var LINE_KEYS = {
   done: ["kind", "local_id", "rq_id", "directive_id", "answer_ids", "outcome", "text"]
 };
 var QUESTION_KEYS_RULES_4 = [...LINE_KEYS["question"], "about_record"];
+var CLAIM_KEYS_RULES_4 = [...LINE_KEYS["claim"], "concept_refs"];
 var LINE_REQUIRED = {
   observe: ["doc_id", "exact_quote"],
   claim: ["text", "subject", "stance", "based_on"],
@@ -1510,14 +1799,14 @@ var RecordEngine = class {
   }
   /** J3-1 ... J3-7 for the records of one group. */
   async group(g, leaves) {
-    const fail = (code, detail) => ({ code, detail });
+    const fail3 = (code, detail) => ({ code, detail });
     const directive = g.command.get("directive");
     const scope = g.command.get("scope");
     const lines = g.command.get("lines");
-    if (typeof directive !== "string") return fail("RECORD_FORM", "directive is not a string");
-    if (!isScope(scope)) return fail("RECORD_FORM", "scope is not an object with an array of strings docs and an array of [string, number, number] ranges");
-    if (!Array.isArray(lines)) return fail("RECORD_FORM", "lines is not an array");
-    if (g.accepted.length > lines.length) return fail("RECORD_FORM", "more accepted ids than lines");
+    if (typeof directive !== "string") return fail3("RECORD_FORM", "directive is not a string");
+    if (!isScope(scope)) return fail3("RECORD_FORM", "scope is not an object with an array of strings docs and an array of [string, number, number] ranges");
+    if (!Array.isArray(lines)) return fail3("RECORD_FORM", "lines is not an array");
+    if (g.accepted.length > lines.length) return fail3("RECORD_FORM", "more accepted ids than lines");
     for (let j = 0; j < g.accepted.length; j++) {
       const f = await this.line(g, directive, scope, lines[j], j, leaves);
       if (f !== null) return f;
@@ -1525,50 +1814,107 @@ var RecordEngine = class {
     return null;
   }
   async line(g, directive, scope, line, j, leaves) {
-    const fail = (code, detail) => ({ code, detail: `line ${j}: ${detail}` });
+    const fail3 = (code, detail) => ({ code, detail: `line ${j}: ${detail}`, line: j });
     const form = lineFormProblem(line, this.rules4);
-    if (form !== null) return fail("RECORD_FORM", form);
+    if (form !== null) return fail3("RECORD_FORM", form);
     const l = line;
     const kind = l.get("kind");
     if (this.byName.has(jcs([g.actor, directive, l.get("local_id")]))) {
-      return fail("DUPLICATE_LOCAL_ID", `local_id ${quoted(l.get("local_id"))} already names an accepted record of this actor and directive`);
+      return fail3("DUPLICATE_LOCAL_ID", `local_id ${quoted(l.get("local_id"))} already names an accepted record of this actor and directive`);
+    }
+    if (kind === "definition" && l.get("based_on").length === 0) return fail3("DEFINITION_UNGROUNDED", "based_on is empty");
+    if (kind === "same_as" && l.get("grounds").length === 0) return fail3("SAME_AS_UNGROUNDED", "grounds is empty");
+    const refs = kind === "claim" && l.has("concept_refs") ? l.get("concept_refs") : null;
+    const grounds = kind === "same_as" ? l.get("grounds") : null;
+    const scopeFail = (v, where) => {
+      const p = scopeProblem(v);
+      return p === null ? null : fail3(p.code, `${where}: ${p.detail}`);
+    };
+    if (kind === "definition" && l.has("scope")) {
+      const f = scopeFail(l.get("scope"), "scope");
+      if (f !== null) return f;
+    }
+    if (refs !== null) {
+      for (let k = 0; k < refs.length; k++) {
+        if (!isPolarity(refs[k].get("polarity"))) return fail3("INVALID_POLARITY", `concept_refs[${k}].polarity is not asserted, negated or excluded`);
+        const f = scopeFail(refs[k].get("scope"), `concept_refs[${k}].scope`);
+        if (f !== null) return f;
+      }
+    }
+    if (grounds !== null) {
+      const f = scopeFail(l.get("scope"), "scope");
+      if (f !== null) return f;
+      for (let k = 0; k < grounds.length; k++) {
+        if (!isPolarity(grounds[k].get("polarity"))) return fail3("INVALID_POLARITY", `grounds[${k}].polarity is not asserted, negated or excluded`);
+      }
     }
     const resolve = (name, where) => this.resolve(g.actor, directive, name, where);
     const supports = [];
     let from = null;
     let to = null;
-    if (kind === "claim" || kind === "relation" || kind === "hypothesis") {
-      const arr = l.get("based_on");
-      for (let k = 0; k < arr.length; k++) {
-        const r = resolve(arr[k], (v) => arr[k] = v);
-        if (r === null) return fail("UNRESOLVED_REFERENCE", `based_on ${quoted(arr[k])} does not resolve`);
+    let concept = null;
+    const refConcepts = [];
+    if (kind === "same_as") {
+      from = resolve(l.get("from"), (v) => l.set("from", v));
+      if (from === null) return fail3("UNRESOLVED_REFERENCE", `from ${quoted(l.get("from"))} does not resolve`);
+      to = resolve(l.get("to"), (v) => l.set("to", v));
+      if (to === null) return fail3("UNRESOLVED_REFERENCE", `to ${quoted(l.get("to"))} does not resolve`);
+      concept = resolve(l.get("concept"), (v) => l.set("concept", v));
+      if (concept === null) return fail3("UNRESOLVED_REFERENCE", `concept ${quoted(l.get("concept"))} does not resolve`);
+      for (let k = 0; k < grounds.length; k++) {
+        const gr = grounds[k];
+        const r = resolve(gr.get("record"), (v) => gr.set("record", v));
+        if (r === null) return fail3("UNRESOLVED_REFERENCE", `grounds[${k}].record ${quoted(gr.get("record"))} does not resolve`);
         supports.push(r);
       }
     }
+    if (kind === "claim" || kind === "relation" || kind === "hypothesis" || kind === "definition") {
+      const arr = l.get("based_on");
+      for (let k = 0; k < arr.length; k++) {
+        const r = resolve(arr[k], (v) => arr[k] = v);
+        if (r === null) return fail3("UNRESOLVED_REFERENCE", `based_on ${quoted(arr[k])} does not resolve`);
+        supports.push(r);
+      }
+    }
+    if (refs !== null) {
+      for (let k = 0; k < refs.length; k++) {
+        const e = refs[k];
+        const r = resolve(e.get("concept"), (v) => e.set("concept", v));
+        if (r === null) return fail3("UNRESOLVED_REFERENCE", `concept_refs[${k}].concept ${quoted(e.get("concept"))} does not resolve`);
+        refConcepts.push(r);
+      }
+    }
+    if (kind === "definition") {
+      concept = resolve(l.get("concept"), (v) => l.set("concept", v));
+      if (concept === null) return fail3("UNRESOLVED_REFERENCE", `concept ${quoted(l.get("concept"))} does not resolve`);
+    }
     if (kind === "relation") {
       from = resolve(l.get("from"), (v) => l.set("from", v));
-      if (from === null) return fail("UNRESOLVED_REFERENCE", `from ${quoted(l.get("from"))} does not resolve`);
+      if (from === null) return fail3("UNRESOLVED_REFERENCE", `from ${quoted(l.get("from"))} does not resolve`);
       to = resolve(l.get("to"), (v) => l.set("to", v));
-      if (to === null) return fail("UNRESOLVED_REFERENCE", `to ${quoted(l.get("to"))} does not resolve`);
+      if (to === null) return fail3("UNRESOLVED_REFERENCE", `to ${quoted(l.get("to"))} does not resolve`);
     }
     if (kind === "done") {
       const arr = l.get("answer_ids");
       for (let k = 0; k < arr.length; k++) {
         const r = resolve(arr[k], (v) => arr[k] = v);
-        if (r === null) return fail("UNRESOLVED_REFERENCE", `answer_ids ${quoted(arr[k])} does not resolve`);
+        if (r === null) return fail3("UNRESOLVED_REFERENCE", `answer_ids ${quoted(arr[k])} does not resolve`);
         supports.push(r);
       }
     }
     let about = null;
     if (kind === "question" && l.has("about_record")) {
       about = resolve(l.get("about_record"), (v) => l.set("about_record", v));
-      if (about === null) return fail("UNRESOLVED_REFERENCE", `about_record ${quoted(l.get("about_record"))} does not resolve`);
+      if (about === null) return fail3("UNRESOLVED_REFERENCE", `about_record ${quoted(l.get("about_record"))} does not resolve`);
     }
+    const conceptRefs = refs === null ? null : refs.map((e, k) => ({ concept: refConcepts[k].id, polarity: e.get("polarity"), scope: jcs(e.get("scope")) }));
+    const semantic = this.conceptSemantics(kind, l, supports, from, to, concept, refConcepts, conceptRefs);
+    if (semantic !== null) return fail3(semantic.code, semantic.detail);
     let evidence = null;
     if (kind === "observe") {
       const docId = l.get("doc_id");
       const doc = this.current.get(docId);
-      if (doc === void 0) return fail("UNKNOWN_DOCUMENT", `document ${quoted(docId)} is not among the current documents`);
+      if (doc === void 0) return fail3("UNKNOWN_DOCUMENT", `document ${quoted(docId)} is not among the current documents`);
       const q = utf8(l.get("exact_quote"));
       const found = occurrences(doc.bytes, q, 2);
       let fallback;
@@ -1576,17 +1922,17 @@ var RecordEngine = class {
       if (fallback !== void 0) {
         evidence = fallback;
       } else {
-        if (found.length === 0) return fail("QUOTE_NOT_IN_SOURCE", `the quote has no occurrence in the current bytes of ${quoted(docId)}`);
-        if (found.length > 1) return fail("QUOTE_AMBIGUOUS", `the quote occurs more than once in ${quoted(docId)}`);
+        if (found.length === 0) return fail3("QUOTE_NOT_IN_SOURCE", `the quote has no occurrence in the current bytes of ${quoted(docId)}`);
+        if (found.length > 1) return fail3("QUOTE_AMBIGUOUS", `the quote occurs more than once in ${quoted(docId)}`);
         const start = found[0];
         const end = start + q.length;
-        if (!inScope(scope, docId, start, end, doc.bytes.length)) return fail("QUOTE_OUTSIDE_SCOPE", `the quote [${start}, ${end}) of ${quoted(docId)} is outside the scope of the task`);
+        if (!inScope(scope, docId, start, end, doc.bytes.length)) return fail3("QUOTE_OUTSIDE_SCOPE", `the quote [${start}, ${end}) of ${quoted(docId)} is outside the scope of the task`);
         const chunks = await this.chunksOf(doc);
         let bytes;
         try {
           bytes = await anchorBytes(this.adapter, docId, q, segmentsOf(chunks, start, end));
         } catch (e) {
-          if (e instanceof AnchorEncodingError) return fail("RECORD_ID_MISMATCH", `the evidence anchor cannot be written: ${e.message}`);
+          if (e instanceof AnchorEncodingError) return fail3("RECORD_ID_MISMATCH", `the evidence anchor cannot be written: ${e.message}`);
           throw e;
         }
         evidence = /* @__PURE__ */ new Map([
@@ -1600,11 +1946,24 @@ var RecordEngine = class {
     for (const [k, v] of l) if (k !== "local_id") body.set(k, v);
     const at = (r) => "@" + r.id;
     if (Array.isArray(l.get("based_on")) && l.get("based_on").length > 0 && kind !== "done") body.set("based_on", supports.map(at));
-    if (kind === "relation") {
+    if (kind === "relation" || kind === "same_as") {
       body.set("from", at(from));
       body.set("to", at(to));
     }
     if (kind === "done") body.set("answer_ids", supports.map(at));
+    if (kind === "definition" || kind === "same_as") body.set("concept", at(concept));
+    if (refs !== null) {
+      body.set(
+        "concept_refs",
+        refs.map((e, k) => /* @__PURE__ */ new Map([["concept", at(refConcepts[k])], ["polarity", e.get("polarity")], ["scope", e.get("scope")]]))
+      );
+    }
+    if (grounds !== null) {
+      body.set(
+        "grounds",
+        grounds.map((gr, k) => /* @__PURE__ */ new Map([["record", at(supports[k])], ["polarity", gr.get("polarity")]]))
+      );
+    }
     if (about !== null) body.set("about_record", at(about));
     if (evidence !== null) {
       body.set("evidence_id", evidence.get("id"));
@@ -1615,11 +1974,11 @@ var RecordEngine = class {
     const id = toHex(await this.adapter.sha256(utf8(jcs(["r2r.audit.record.v1", g.actor, directive, ordinal, body]))));
     const named = g.accepted[j];
     if (id !== named) {
-      if (this.rewrite === null) return fail("RECORD_ID_MISMATCH", "the record id computed from the line is not the id in the outcome");
+      if (this.rewrite === null) return fail3("RECORD_ID_MISMATCH", "the record id computed from the line is not the id in the outcome");
       g.accepted[j] = id;
     }
     this.ordinals.set(ordinalKey, ordinal);
-    const record = { id, kind, evidence, originalId: named };
+    const record = { id, kind, evidence, originalId: named, conceptRefs };
     this.records.push(record);
     this.byId.set(id, record);
     this.byName.set(jcs([g.actor, directive, l.get("local_id")]), record);
@@ -1632,7 +1991,7 @@ var RecordEngine = class {
         actor: g.actor,
         frame: this.position,
         grounds: supports.map((r) => r.id),
-        ends: kind === "relation" ? { from: from.id, rel: l.get("rel"), to: to.id } : null,
+        ends: kind === "relation" ? { from: from.id, rel: l.get("rel"), to: to.id } : kind === "same_as" ? { from: from.id, rel: "same_as", to: to.id } : null,
         text: opt("text"),
         subject: kind === "claim" ? opt("subject") : null,
         object: kind === "claim" ? opt("object") : null,
@@ -1652,6 +2011,51 @@ var RecordEngine = class {
     const leaf = await domainHash(this.adapter, DOMAIN.recordLeaf, utf8(jcs(L)));
     leaves.push(leaf);
     this.lastFrameLeaves.push({ L, leaf });
+    return null;
+  }
+  /** Concepts, section 5.2, step 5, in its order; null when every check passes. */
+  conceptSemantics(kind, l, supports, from, to, concept, refConcepts, conceptRefs) {
+    if (kind === "definition") {
+      for (let k = 0; k < supports.length; k++) {
+        if (supports[k].kind !== "observe") return { code: "DEFINITION_UNGROUNDED", detail: `based_on[${k}] is a ${supports[k].kind}, not an observe` };
+      }
+      if (concept.kind !== "concept") return { code: "INVALID_CONCEPT_REF", detail: `concept names a ${concept.kind}, not a concept` };
+    }
+    if (conceptRefs !== null) {
+      for (let k = 0; k < refConcepts.length; k++) {
+        if (refConcepts[k].kind !== "concept") return { code: "INVALID_CONCEPT_REF", detail: `concept_refs[${k}].concept names a ${refConcepts[k].kind}, not a concept` };
+      }
+      const seen = /* @__PURE__ */ new Set();
+      for (let k = 0; k < conceptRefs.length; k++) {
+        const key = jcs([conceptRefs[k].concept, conceptRefs[k].scope]);
+        if (seen.has(key)) return { code: "DUPLICATE_CONCEPT_REF", detail: `concept_refs[${k}] repeats the concept and scope of an earlier entry` };
+        seen.add(key);
+      }
+    }
+    if (kind === "same_as") {
+      if (from.kind !== "claim") return { code: "SAME_AS_ENDPOINT_KIND", detail: `from names a ${from.kind}, not a claim` };
+      if (to.kind !== "claim") return { code: "SAME_AS_ENDPOINT_KIND", detail: `to names a ${to.kind}, not a claim` };
+      if (from.id === to.id) return { code: "SAME_AS_SELF_LINK", detail: "from and to name the same record" };
+      if (concept.kind !== "concept") return { code: "INVALID_CONCEPT_REF", detail: `concept names a ${concept.kind}, not a concept` };
+      for (let k = 0; k < supports.length; k++) {
+        if (supports[k].kind !== "observe" && supports[k].kind !== "definition") return { code: "SAME_AS_GROUND_KIND", detail: `grounds[${k}].record names a ${supports[k].kind}` };
+      }
+      const grounds = l.get("grounds");
+      for (let k = 0; k < grounds.length; k++) {
+        if (grounds[k].get("polarity") !== "asserted") return { code: "SAME_AS_GROUND_POLARITY", detail: `grounds[${k}].polarity is ${String(grounds[k].get("polarity"))}` };
+      }
+      const scope = jcs(l.get("scope"));
+      for (const [name, e] of [
+        ["from", from],
+        ["to", to]
+      ]) {
+        const M = (e.conceptRefs ?? []).filter((r) => r.concept === concept.id);
+        if (M.length === 0) return { code: "SAME_AS_CONCEPT_UNREFERENCED", detail: `the claim of ${name} has no concept_refs entry for the concept` };
+        const match = M.find((r) => r.scope === scope);
+        if (match === void 0) return { code: "SAME_AS_SCOPE_MISMATCH", detail: `no concept_refs entry of the claim of ${name} for the concept has the scope of the same_as` };
+        if (match.polarity !== "asserted") return { code: "SAME_AS_ENDPOINT_POLARITY", detail: `the matching concept_refs entry of the claim of ${name} is ${match.polarity}` };
+      }
+    }
     return null;
   }
   /** P3-7: a reference by local name, else by "@" and 16 to 64 hex digits. */
@@ -1696,8 +2100,9 @@ function inScope(scope, docId, start, end, length) {
 function lineFormProblem(line, rules4 = false) {
   if (!isObject(line)) return "the line is not an object";
   const kind = line.get("kind");
-  if (typeof kind !== "string" || !Object.hasOwn(LINE_KEYS, kind)) return "kind is not one of the six kinds";
-  const allowed = rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : LINE_KEYS[kind];
+  const isNew = rules4 && typeof kind === "string" && Object.hasOwn(CONCEPT_LINE_KEYS, kind);
+  if (typeof kind !== "string" || !Object.hasOwn(LINE_KEYS, kind) && !isNew) return rules4 ? "kind is not one of the nine kinds of the rules 4" : "kind is not one of the six kinds";
+  const allowed = isNew ? CONCEPT_LINE_KEYS[kind] : rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : rules4 && kind === "claim" ? CLAIM_KEYS_RULES_4 : LINE_KEYS[kind];
   for (const k of line.keys()) if (!allowed.includes(k)) return `key ${JSON.stringify(k)} is not allowed for ${kind}`;
   if (typeof line.get("local_id") !== "string") return "local_id is not a string";
   for (const k of STRING_FIELDS) if (line.has(k) && typeof line.get(k) !== "string") return `${k} is not a string`;
@@ -1706,9 +2111,12 @@ function lineFormProblem(line, rules4 = false) {
     const v = line.get(k);
     if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) return `${k} is not an array of strings`;
   }
-  for (const k of LINE_REQUIRED[kind]) if (!line.has(k)) return `${kind} needs ${k}`;
+  for (const k of (isNew ? CONCEPT_LINE_REQUIRED : LINE_REQUIRED)[kind]) if (!line.has(k)) return `${kind} needs ${k}`;
   const quote = line.get("exact_quote");
   if (typeof quote === "string" && utf8(quote).length > MAX_QUOTE_BYTES) return `exact_quote is longer than ${MAX_QUOTE_BYTES} bytes`;
+  if (isNew) return conceptLineProblem(kind, line);
+  if (kind === "claim" && line.has("concept_refs")) return conceptRefsProblem(line.get("concept_refs"));
+  if (kind === "relation" && !RELATION_RELS.includes(line.get("rel"))) return `rel is not one of ${RELATION_RELS.join(", ")}`;
   return null;
 }
 function termsOf(kind, line) {
@@ -1720,13 +2128,14 @@ function termsOf(kind, line) {
   } else if (kind === "hypothesis") {
     if (line.has("subject")) raw.push(line.get("subject"));
   } else if (kind === "question") raw.push(...line.get("about"));
+  else if (kind === "concept") return conceptTerms(line);
   return raw.filter((t, k) => raw.indexOf(t) === k);
 }
 function recordValue(record, seq, actor, directive, line, body, supports, from, to) {
   const kind = record.kind;
   const str = (k) => line.has(k) ? line.get(k) : null;
   let text = null;
-  if (kind === "claim" || kind === "hypothesis" || kind === "question") text = line.get("text");
+  if (kind === "claim" || kind === "hypothesis" || kind === "question" || kind === "definition") text = line.get("text");
   else if (kind === "done") text = str("text");
   let stance = null;
   if (kind === "claim") stance = line.get("stance");
@@ -1743,7 +2152,7 @@ function recordValue(record, seq, actor, directive, line, body, supports, from, 
     ["text", text],
     ["stance", stance],
     ["based_on", supports.map((s) => s.id)],
-    ["ends", kind === "relation" ? [from.id, line.get("rel"), to.id] : null],
+    ["ends", kind === "relation" ? [from.id, line.get("rel"), to.id] : kind === "same_as" ? [from.id, "same_as", to.id] : null],
     ["body", body]
   ]);
   if (record.evidence !== null) L.set("evidence", record.evidence);
@@ -1912,34 +2321,34 @@ var FrameVerifier = class {
   /** One complete line (without its LF) at position this.i. */
   async line(bytes) {
     const i = this.i;
-    const fail = (code, detail) => this.failJ0(i, code, detail);
-    if (depthExceeds(bytes, this.maxDepth)) return fail("LIMIT_EXCEEDED", `nesting deeper than ${this.maxDepth}`);
+    const fail3 = (code, detail) => this.failJ0(i, code, detail);
+    if (depthExceeds(bytes, this.maxDepth)) return fail3("LIMIT_EXCEEDED", `nesting deeper than ${this.maxDepth}`);
     let text;
     try {
       text = this.decoder.decode(bytes);
     } catch {
-      return fail("INVALID_UTF8", "the line is not valid UTF-8");
+      return fail3("INVALID_UTF8", "the line is not valid UTF-8");
     }
     const parsed = parseJson(text);
-    if (!parsed.ok) return fail("INVALID_JSON", parsed.error);
+    if (!parsed.ok) return fail3("INVALID_JSON", parsed.error);
     const frame = parsed.value;
-    if (!isObject(frame)) return fail("INVALID_JSON", "the line is not a JSON object");
-    if (parsed.badNumber) return fail("BAD_NUMBER", "a number that is not an integer from 0 to 2^53-1 in plain digits");
+    if (!isObject(frame)) return fail3("INVALID_JSON", "the line is not a JSON object");
+    if (parsed.badNumber) return fail3("BAD_NUMBER", "a number that is not an integer from 0 to 2^53-1 in plain digits");
     const canonical = jcs(frame);
     if (canonical !== text) {
-      return fail("NOT_CANONICAL", `the line differs from its canonical form at character ${firstDifference(canonical, text)}`);
+      return fail3("NOT_CANONICAL", `the line differs from its canonical form at character ${firstDifference(canonical, text)}`);
     }
     const header = frame.get("header");
     if (isObject(header)) {
       const fmt = header.get("format");
       if (i === 0 && typeof fmt === "string") this.format = fmt;
       if (typeof fmt === "string" && fmt !== JOURNAL_FORMAT) {
-        return i === 0 ? fail("UNSUPPORTED_FORMAT", `header.format is ${quoted2(fmt)}`) : fail("MIXED_FORMAT", `header.format is ${quoted2(fmt)}, frame 0 is ${quoted2(this.format)}`);
+        return i === 0 ? fail3("UNSUPPORTED_FORMAT", `header.format is ${quoted2(fmt)}`) : fail3("MIXED_FORMAT", `header.format is ${quoted2(fmt)}, frame 0 is ${quoted2(this.format)}`);
       }
     }
-    if (!hasExactKeys(frame, OUTER_KEYS)) return fail("OUTER_KEYS", "the frame must have exactly the keys body, hash, header");
+    if (!hasExactKeys(frame, OUTER_KEYS)) return fail3("OUTER_KEYS", "the frame must have exactly the keys body, hash, header");
     if (!isObject(header) || !hasExactKeys(header, HEADER_KEYS)) {
-      return fail("HEADER_KEYS", "header must be an object with exactly the keys body_hash, format, previous, records_root, seq, wal_op");
+      return fail3("HEADER_KEYS", "header must be an object with exactly the keys body_hash, format, previous, records_root, seq, wal_op");
     }
     const hash = frame.get("hash");
     const body = frame.get("body");
@@ -1947,28 +2356,28 @@ var FrameVerifier = class {
     const walOp = header.get("wal_op");
     const previous = header.get("previous");
     const bodyHash = header.get("body_hash");
-    if (!isHashText(hash)) return fail("BAD_TYPE", "hash is not 64 lowercase hex characters");
+    if (!isHashText(hash)) return fail3("BAD_TYPE", "hash is not 64 lowercase hex characters");
     for (const k of ["body_hash", "previous", "records_root"]) {
-      if (!isHashText(header.get(k))) return fail("BAD_TYPE", `header.${k} is not 64 lowercase hex characters`);
+      if (!isHashText(header.get(k))) return fail3("BAD_TYPE", `header.${k} is not 64 lowercase hex characters`);
     }
-    if (typeof seq !== "number") return fail("BAD_TYPE", "header.seq is not a number");
-    if (typeof header.get("format") !== "string") return fail("BAD_TYPE", "header.format is not a string");
-    if (typeof walOp !== "string") return fail("BAD_TYPE", "header.wal_op is not a string");
-    if (!isObject(body)) return fail("BAD_TYPE", "body is not an object");
-    if (seq !== i) return fail("SEQ_MISMATCH", `header.seq is ${seq}, expected ${i}`);
+    if (typeof seq !== "number") return fail3("BAD_TYPE", "header.seq is not a number");
+    if (typeof header.get("format") !== "string") return fail3("BAD_TYPE", "header.format is not a string");
+    if (typeof walOp !== "string") return fail3("BAD_TYPE", "header.wal_op is not a string");
+    if (!isObject(body)) return fail3("BAD_TYPE", "body is not an object");
+    if (seq !== i) return fail3("SEQ_MISMATCH", `header.seq is ${seq}, expected ${i}`);
     const expectedOp = i === 0 ? "genesis" : "audit";
-    if (walOp !== expectedOp) return fail("WAL_OP_MISMATCH", `header.wal_op is ${quoted2(walOp)}, expected "${expectedOp}"`);
+    if (walOp !== expectedOp) return fail3("WAL_OP_MISMATCH", `header.wal_op is ${quoted2(walOp)}, expected "${expectedOp}"`);
     const expectedPrevious = i === 0 ? ZERO_HASH : this.prevHash;
     if (previous !== expectedPrevious) {
-      return fail(
+      return fail3(
         "PREVIOUS_MISMATCH",
         i === 0 ? "header.previous of frame 0 is not 64 zeros" : `header.previous is not the hash of frame ${i - 1}`
       );
     }
     const computedBodyHash = toHex(await domainHash(this.adapter, DOMAIN.frameBody, utf8(jcs(body))));
-    if (bodyHash !== computedBodyHash) return fail("BODY_HASH_MISMATCH", `header.body_hash is not H("${DOMAIN.frameBody}", JCS(body))`);
+    if (bodyHash !== computedBodyHash) return fail3("BODY_HASH_MISMATCH", `header.body_hash is not H("${DOMAIN.frameBody}", JCS(body))`);
     const computedHash = toHex(await domainHash(this.adapter, DOMAIN.frameHeader, utf8(jcs(header))));
-    if (hash !== computedHash) return fail("FRAME_HASH_MISMATCH", `hash is not H("${DOMAIN.frameHeader}", JCS(header))`);
+    if (hash !== computedHash) return fail3("FRAME_HASH_MISMATCH", `hash is not H("${DOMAIN.frameHeader}", JCS(header))`);
     if (this.j1Failure === null) await this.j1Frame(i, body, hash, this.prevHash);
     if (this.j1Failure === null && this.j2Failure === null) {
       const f = i === 0 ? await this.j2.frame0(header, body) : await this.j2.frame(body);
@@ -2042,11 +2451,11 @@ var FrameVerifier = class {
   }
   /** SPEC 6.3, J1-1 ... J1-9. Returns false after recording a failure. */
   async checkSeal(i, body, command, prevHash) {
-    const fail = (code, detail) => {
+    const fail3 = (code, detail) => {
       this.failJ1(i, code, detail);
       return false;
     };
-    const form = (detail) => fail("SEAL_FORM", detail);
+    const form = (detail) => fail3("SEAL_FORM", detail);
     const outcome = body.get("outcome");
     const problem = sealFormProblem(command, outcome);
     if (problem !== null) return form(problem);
@@ -2055,22 +2464,22 @@ var FrameVerifier = class {
     const sealHash = result.get("seal_hash");
     const sealJcs = jcs(seal);
     if (jcs(result.get("seal")) !== sealJcs) return form("outcome.result.seal differs from command.seal");
-    if (seal.get("format") !== SEAL_FORMAT_ID) return fail("SEAL_FORMAT", `seal.format is not "${SEAL_FORMAT_ID}"`);
+    if (seal.get("format") !== SEAL_FORMAT_ID) return fail3("SEAL_FORMAT", `seal.format is not "${SEAL_FORMAT_ID}"`);
     if (i < 1 || seal.get("log_size") !== i || body.get("submission_id") !== `seal-${i}`) {
-      return fail("SEAL_LOG_SIZE", `a seal at position ${i} must have log_size ${i} and submission_id "seal-${i}"`);
+      return fail3("SEAL_LOG_SIZE", `a seal at position ${i} must have log_size ${i} and submission_id "seal-${i}"`);
     }
-    if (seal.get("wal_head") !== prevHash) return fail("SEAL_WAL_HEAD", `seal.wal_head is not the hash of frame ${i - 1}`);
+    if (seal.get("wal_head") !== prevHash) return fail3("SEAL_WAL_HEAD", `seal.wal_head is not the hash of frame ${i - 1}`);
     const root = await this.tree.root();
     if (root === null || seal.get("log_root") !== toHex(root)) {
-      return fail("SEAL_LOG_ROOT", `seal.log_root is not the log root over frames 0..${i - 1}`);
+      return fail3("SEAL_LOG_ROOT", `seal.log_root is not the log root over frames 0..${i - 1}`);
     }
     if (seal.get("audit_root") !== this.prevBodyAuditRoot || seal.get("engine_root") !== this.prevBodyEngineRoot) {
-      return fail("SEAL_ROOT_CONTINUITY", `seal.audit_root and seal.engine_root must equal those of the body of frame ${i - 1}`);
+      return fail3("SEAL_ROOT_CONTINUITY", `seal.audit_root and seal.engine_root must equal those of the body of frame ${i - 1}`);
     }
     const computed = toHex(await domainHash(this.adapter, DOMAIN.seal, utf8(sealJcs)));
-    if (sealHash !== computed) return fail("SEAL_HASH_MISMATCH", `outcome.result.seal_hash is not H("${DOMAIN.seal}", JCS(seal))`);
-    if (this.genesisRunId === null) return fail("SEAL_RUN_ID", "the body of frame 0 has no string run_id");
-    if (seal.get("run_id") !== this.genesisRunId) return fail("SEAL_RUN_ID", "seal.run_id differs from body.run_id of frame 0");
+    if (sealHash !== computed) return fail3("SEAL_HASH_MISMATCH", `outcome.result.seal_hash is not H("${DOMAIN.seal}", JCS(seal))`);
+    if (this.genesisRunId === null) return fail3("SEAL_RUN_ID", "the body of frame 0 has no string run_id");
+    if (seal.get("run_id") !== this.genesisRunId) return fail3("SEAL_RUN_ID", "seal.run_id differs from body.run_id of frame 0");
     this.seals.push({ n: i, seal_hash: computed });
     this.lastSealPos = i;
     return true;
@@ -2263,6 +2672,349 @@ function firstDifference(a, b) {
   return m;
 }
 
+// src/consistency.ts
+var CONSISTENCY_FORMAT = "yuce-consistency/1";
+var CONSISTENCY_REPORT_FORMAT = "yuce-consistency-report/1";
+var CONSISTENCY_DOMAIN = "YUCE-CONSISTENCY/1";
+var CONSISTENCY_NOT_VERIFIED = ["withdrawal_cascade", "signatures"];
+var PROOF_KEYS = ["first", "format", "origin", "proof", "second"];
+var ENDPOINT_KEYS = ["seal", "seal_frame", "seal_hash", "tree_root", "tree_size"];
+var SEAL_EVIDENCE_KEYS = ["body", "header", "path"];
+var HEADER_KEYS2 = ["body_hash", "format", "previous", "records_root", "seq", "wal_op"];
+var BODY_KEYS2 = ["actor", "audit_root", "command", "engine_root", "outcome", "request_hash", "submission_id"];
+var SEAL_KEYS2 = ["audit_root", "engine_root", "format", "log_root", "log_size", "projections", "run_id", "wal_head"];
+var SEAL_HEX_KEYS = ["audit_root", "engine_root", "log_root", "wal_head"];
+var MAX_INT = Number.MAX_SAFE_INTEGER;
+var Failed = class extends Error {
+  constructor(code, detail) {
+    super(detail);
+    this.code = code;
+    this.detail = detail;
+  }
+  code;
+  detail;
+};
+var fail = (code, detail) => {
+  throw new Failed(code, detail);
+};
+var isInt = (v, min, max) => typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= max;
+var isHashList = (v) => Array.isArray(v) && v.every((h) => isHashText(h));
+function isOrigin(v) {
+  if (typeof v !== "string" || !v.startsWith("yuce/") || v.length <= 5) return false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c < 32 || c === 127) return false;
+  }
+  return true;
+}
+function parseConsistencyProof(bytes) {
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return "the file is not UTF-8";
+  }
+  const parsed = parseJson(text);
+  if (!parsed.ok) return `the file is not one JSON value: ${parsed.error}`;
+  if (parsed.badNumber) return "a number that is not an integer from 0 to 2^53-1";
+  if (parsed.duplicateKey) return "a key is repeated in an object";
+  const v = parsed.value;
+  if (!isObject(v) || !hasExactKeys(v, PROOF_KEYS)) return `the proof is not an object with exactly the keys ${PROOF_KEYS.join(", ")}`;
+  if (v.get("format") !== CONSISTENCY_FORMAT) return `format is not "${CONSISTENCY_FORMAT}"`;
+  const origin = v.get("origin");
+  if (!isOrigin(origin)) return 'origin is not "yuce/" and a run id without LF or control characters';
+  const proof = v.get("proof");
+  if (!isHashList(proof)) return "proof is not a list of 64-digit hashes";
+  const first = endpointForm(v.get("first"), "first");
+  if (typeof first === "string") return first;
+  const second = endpointForm(v.get("second"), "second");
+  if (typeof second === "string") return second;
+  return { origin, first, second, proof };
+}
+function endpointForm(e, name) {
+  if (!isObject(e) || !hasExactKeys(e, ENDPOINT_KEYS)) return `${name} is not an object with exactly the keys ${ENDPOINT_KEYS.join(", ")}`;
+  const sealFrame = e.get("seal_frame");
+  if (!isInt(sealFrame, 1, MAX_INT - 1)) return `${name}.seal_frame is not an integer from 1 to 2^53-2`;
+  const treeSize = e.get("tree_size");
+  if (treeSize !== sealFrame + 1) return `${name}.tree_size is not seal_frame + 1`;
+  const sealHash = e.get("seal_hash");
+  if (!isHashText(sealHash)) return `${name}.seal_hash is not a 64-digit hash`;
+  const treeRoot = e.get("tree_root");
+  if (!isHashText(treeRoot)) return `${name}.tree_root is not a 64-digit hash`;
+  const seal = e.get("seal");
+  if (!isObject(seal) || !hasExactKeys(seal, SEAL_EVIDENCE_KEYS)) return `${name}.seal is not an object with exactly the keys body, header, path`;
+  const header = seal.get("header");
+  if (!isObject(header) || !hasExactKeys(header, HEADER_KEYS2)) return `${name}.seal.header is not an object with exactly the six keys of a header`;
+  for (const k of ["body_hash", "previous", "records_root"]) {
+    if (!isHashText(header.get(k))) return `${name}.seal.header.${k} is not a 64-digit hash`;
+  }
+  if (typeof header.get("format") !== "string" || typeof header.get("wal_op") !== "string") return `${name}.seal.header.format or wal_op is not a string`;
+  if (!isInt(header.get("seq"), 0, MAX_INT)) return `${name}.seal.header.seq is not an integer from 0 to 2^53-1`;
+  const body = seal.get("body");
+  if (!isObject(body) || !hasExactKeys(body, BODY_KEYS2)) return `${name}.seal.body is not an object with exactly the seven keys of a body`;
+  const path = seal.get("path");
+  if (!isHashList(path)) return `${name}.seal.path is not a list of 64-digit hashes`;
+  return { sealFrame, treeSize, treeRoot, sealHash, header, body, path };
+}
+var half = (n) => Math.floor(n / 2);
+var odd = (n) => n % 2 === 1;
+var sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+async function verifyLogPath(adapter, frameHash, index, size, path, root) {
+  if (!(index >= 0 && index < size)) return false;
+  let fn = index;
+  let sn = size - 1;
+  let r = await logLeaf(adapter, frameHash);
+  for (const p of path) {
+    if (sn === 0) return false;
+    if (odd(fn) || fn === sn) {
+      r = await logNode(adapter, p, r);
+      if (!odd(fn)) {
+        while (!odd(fn) && fn !== 0) {
+          fn = half(fn);
+          sn = half(sn);
+        }
+      }
+    } else {
+      r = await logNode(adapter, r, p);
+    }
+    fn = half(fn);
+    sn = half(sn);
+  }
+  return sn === 0 && sameBytes(r, root);
+}
+async function logPrefixRoot(adapter, path) {
+  if (path.length === 0) return null;
+  let acc = path[0];
+  for (let i = 1; i < path.length; i++) acc = await logNode(adapter, path[i], acc);
+  return acc;
+}
+async function verifyConsistencyPath(adapter, m, n, firstHash, secondHash, proof) {
+  if (m === n) return proof.length === 0 && sameBytes(firstHash, secondHash);
+  if (proof.length === 0) return false;
+  let fn = m - 1;
+  let sn = n - 1;
+  while (odd(fn)) {
+    fn = half(fn);
+    sn = half(sn);
+  }
+  let fr;
+  let sr;
+  let idx;
+  if (fn === 0) {
+    fr = firstHash;
+    sr = firstHash;
+    idx = 0;
+  } else {
+    fr = proof[0];
+    sr = proof[0];
+    idx = 1;
+  }
+  for (let i = idx; i < proof.length; i++) {
+    const c = proof[i];
+    if (sn === 0) return false;
+    if (odd(fn) || fn === sn) {
+      fr = await logNode(adapter, c, fr);
+      sr = await logNode(adapter, c, sr);
+      while (!odd(fn) && fn !== 0) {
+        fn = half(fn);
+        sn = half(sn);
+      }
+    } else {
+      sr = await logNode(adapter, sr, c);
+    }
+    fn = half(fn);
+    sn = half(sn);
+  }
+  return sn === 0 && sameBytes(fr, firstHash) && sameBytes(sr, secondHash);
+}
+async function checkEndpoint(adapter, e, origin, name) {
+  const s = e.sealFrame;
+  const H = e.header;
+  const B = e.body;
+  const invalid = (detail) => fail("CONSISTENCY_SEAL_INVALID", `${name}: ${detail}`);
+  if (H.get("format") !== JOURNAL_FORMAT) invalid(`seal.header.format is not "${JOURNAL_FORMAT}"`);
+  if (H.get("seq") !== s) invalid("seal.header.seq is not seal_frame");
+  if (H.get("wal_op") !== "audit") invalid('seal.header.wal_op is not "audit"');
+  const bodyHash = toHex(await domainHash(adapter, DOMAIN.frameBody, utf8(jcs(B))));
+  if (bodyHash !== H.get("body_hash")) invalid(`seal.header.body_hash is not H("${DOMAIN.frameBody}", JCS(seal.body))`);
+  const command = B.get("command");
+  if (B.get("actor") !== "kernel") fail("CONSISTENCY_NOT_A_SEAL", `${name}: seal.body.actor is not "kernel"`);
+  if (!isObject(command) || !hasExactKeys(command, ["kind", "seal"]) || command.get("kind") !== "seal") {
+    fail("CONSISTENCY_NOT_A_SEAL", `${name}: seal.body.command is not a seal command`);
+  }
+  if (B.get("submission_id") !== `seal-${s}`) fail("CONSISTENCY_NOT_A_SEAL", `${name}: seal.body.submission_id is not "seal-${s}"`);
+  const P2 = command.get("seal");
+  if (!isObject(P2) || !hasExactKeys(P2, SEAL_KEYS2)) invalid("the seal object does not have exactly the eight keys of r2r-seal/2");
+  const seal = P2;
+  const projections = seal.get("projections");
+  if (!isObject(projections) || !hasExactKeys(projections, ["dependencies", "status"])) invalid("seal.projections does not have exactly the keys dependencies, status");
+  for (const k of SEAL_HEX_KEYS) if (!isHashText(seal.get(k))) invalid(`seal.${k} is not a 64-digit hash`);
+  const proj = projections;
+  if (!isHashText(proj.get("dependencies")) || !isHashText(proj.get("status"))) invalid("seal.projections.dependencies or status is not a 64-digit hash");
+  if (seal.get("format") !== SEAL_FORMAT_ID) invalid(`seal.format is not "${SEAL_FORMAT_ID}"`);
+  if (seal.get("log_size") !== s) invalid("seal.log_size is not seal_frame");
+  if (seal.get("wal_head") !== H.get("previous")) invalid("seal.wal_head is not seal.header.previous");
+  const runId = seal.get("run_id");
+  if (typeof runId !== "string") invalid("seal.run_id is not a string");
+  if (`yuce/${runId}` !== origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `${name}: "yuce/" and seal.run_id is not the proof's origin`);
+  const computed = toHex(await domainHash(adapter, DOMAIN.seal, utf8(jcs(seal))));
+  const outcome = B.get("outcome");
+  if (!isObject(outcome) || !hasExactKeys(outcome, ["kind", "result"]) || outcome.get("kind") !== "value") invalid('seal.body.outcome is not {kind: "value", result}');
+  const result = outcome.get("result");
+  if (!isObject(result) || !hasExactKeys(result, ["seal", "seal_hash"])) invalid("seal.body.outcome.result does not have exactly the keys seal, seal_hash");
+  const res = result;
+  if (jcs(res.get("seal")) !== jcs(seal)) invalid("outcome.result.seal is not the command's seal");
+  if (res.get("seal_hash") !== computed) invalid('outcome.result.seal_hash is not H("R2R-SEAL/2", JCS(seal))');
+  if (computed !== e.sealHash) invalid('the declared seal_hash is not H("R2R-SEAL/2", JCS(seal))');
+  const frameHash = await domainHash(adapter, DOMAIN.frameHeader, utf8(jcs(H)));
+  const path = e.path.map(fromHex);
+  const onPath = await verifyLogPath(adapter, frameHash, s, e.treeSize, path, fromHex(e.treeRoot));
+  if (!onPath) fail("CONSISTENCY_SEAL_PATH_MISMATCH", `${name}: seal.path does not lead the seal frame at index ${s} of ${e.treeSize} leaves to tree_root`);
+  const prefix = await logPrefixRoot(adapter, path);
+  if (prefix === null || toHex(prefix) !== seal.get("log_root")) {
+    fail("CONSISTENCY_SEAL_PATH_MISMATCH", `${name}: the fold of seal.path is not seal.log_root`);
+  }
+}
+function checkpointOf(bytes) {
+  let body = bytes;
+  if (indexOfBlankLine(bytes) >= 0) {
+    const note = openSignedNote(bytes);
+    if (!note.ok) fail(note.code, `checkpoint: ${note.detail}`);
+    else body = note.body;
+  }
+  const cp = parseCheckpointBody(body);
+  if (cp === null) fail("CHECKPOINT_FORM", "the checkpoint body is not three lines of section 2.3");
+  return cp;
+}
+function indexOfBlankLine(bytes) {
+  for (let i = 0; i + 1 < bytes.length; i++) if (bytes[i] === 10 && bytes[i + 1] === 10) return i;
+  return -1;
+}
+async function journalFrames(adapter, wal) {
+  const report = await verifyJournal([wal], {}, adapter);
+  if (report.levels.J0.result !== "PASS" || report.levels.J1.result !== "PASS") return null;
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(wal);
+  const lines = text.split("\n");
+  lines.pop();
+  return lines.map((line) => {
+    const p = parseJson(line);
+    const frame = p.value;
+    return { header: frame.get("header"), body: frame.get("body") };
+  });
+}
+function isKernelSeal(f, s) {
+  if (f === void 0 || s < 1) return false;
+  const command = f.body.get("command");
+  const outcome = f.body.get("outcome");
+  return f.body.get("actor") === "kernel" && isObject(command) && command.get("kind") === "seal" && isObject(outcome) && outcome.get("kind") === "value";
+}
+function summary(e) {
+  return { seal_frame: e.sealFrame, tree_size: e.treeSize, tree_root: e.treeRoot, seal_hash: e.sealHash };
+}
+async function verifyConsistency(input, adapter) {
+  const report = {
+    format: CONSISTENCY_REPORT_FORMAT,
+    verdict: "PASS",
+    failure: null,
+    origin: null,
+    first: null,
+    second: null,
+    proof_len: null,
+    checked_against: {
+      first_checkpoint: input.firstCheckpoint !== void 0,
+      second_checkpoint: input.secondCheckpoint !== void 0,
+      wal: input.wal !== void 0
+    },
+    not_verified: [...CONSISTENCY_NOT_VERIFIED]
+  };
+  try {
+    const p = parseConsistencyProof(input.proof);
+    if (typeof p === "string") fail("CONSISTENCY_FORM", p);
+    const proof = p;
+    report.origin = proof.origin;
+    report.first = summary(proof.first);
+    report.second = summary(proof.second);
+    report.proof_len = proof.proof.length;
+    if (proof.first.treeSize > proof.second.treeSize) fail("CONSISTENCY_ORDER", "first.tree_size is greater than second.tree_size");
+    await checkEndpoint(adapter, proof.first, proof.origin, "first");
+    await checkEndpoint(adapter, proof.second, proof.origin, "second");
+    const firstHash = fromHex(proof.first.treeRoot);
+    const secondHash = fromHex(proof.second.treeRoot);
+    const consistent = await verifyConsistencyPath(adapter, proof.first.treeSize, proof.second.treeSize, firstHash, secondHash, proof.proof.map(fromHex));
+    if (!consistent) fail("CONSISTENCY_PROOF_MISMATCH", `the proof does not show the tree of ${proof.first.treeSize} leaves inside the tree of ${proof.second.treeSize}`);
+    for (const [bytes, e, name] of [
+      [input.firstCheckpoint, proof.first, "first"],
+      [input.secondCheckpoint, proof.second, "second"]
+    ]) {
+      if (bytes === void 0) continue;
+      const cp = checkpointOf(bytes);
+      if (cp.origin !== proof.origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `the ${name} checkpoint's origin is not the proof's origin`);
+      if (cp.size !== e.treeSize || toHex(cp.root) !== e.treeRoot) {
+        fail("CONSISTENCY_CHECKPOINT_MISMATCH", `the ${name} checkpoint does not have ${name}.tree_size and ${name}.tree_root`);
+      }
+    }
+    if (input.wal !== void 0) await bindJournal(adapter, input.wal, proof);
+  } catch (e) {
+    if (!(e instanceof Failed)) throw e;
+    report.verdict = "FAIL";
+    report.failure = { code: e.code, detail: e.detail };
+    if (e.code === "CONSISTENCY_FORM") {
+      report.origin = null;
+      report.first = null;
+      report.second = null;
+      report.proof_len = null;
+    }
+  }
+  return report;
+}
+async function bindJournal(adapter, wal, proof) {
+  const frames = await journalFrames(adapter, wal);
+  if (frames === null) fail("CONSISTENCY_JOURNAL_FAILED", "the journal does not pass J0-J1");
+  const fs = frames;
+  const runId = fs[0]?.body.get("run_id");
+  if (typeof runId !== "string" || `yuce/${runId}` !== proof.origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `the proof's origin is not "yuce/" and the journal's run_id`);
+  const N = fs.length;
+  for (const [e, name] of [
+    [proof.first, "first"],
+    [proof.second, "second"]
+  ]) {
+    if (e.treeSize > N) fail("CONSISTENCY_SIZE_EXCEEDS_JOURNAL", `${name}.tree_size ${e.treeSize} exceeds the ${N} frames of the journal`);
+  }
+  for (const [e, name] of [
+    [proof.first, "first"],
+    [proof.second, "second"]
+  ]) {
+    if (!isKernelSeal(fs[e.sealFrame], e.sealFrame)) fail("CONSISTENCY_NOT_A_SEAL", `frame ${e.sealFrame} of the journal (${name}) is not a kernel seal frame with outcome value`);
+  }
+  const heads = [];
+  for (const f of fs) heads.push(await domainHash(adapter, DOMAIN.frameHeader, utf8(jcs(f.header))));
+  for (const [e, name] of [
+    [proof.first, "first"],
+    [proof.second, "second"]
+  ]) {
+    const f = fs[e.sealFrame];
+    const sealHash = toHex(await domainHash(adapter, DOMAIN.seal, utf8(jcs(f.body.get("command").get("seal")))));
+    const root = toHex(await logRootRecursive(adapter, heads.slice(0, e.treeSize)));
+    const same = sealHash === e.sealHash && root === e.treeRoot && jcs(f.header) === jcs(e.header) && jcs(f.body) === jcs(e.body);
+    if (!same) fail("CONSISTENCY_JOURNAL_MISMATCH", `the ${name} seal (frame ${e.sealFrame}) differs from the journal's frame`);
+  }
+}
+async function consistencyProofHash(adapter, proof) {
+  return toHex(await domainHash(adapter, CONSISTENCY_DOMAIN, utf8(jcs(proof))));
+}
+function consistencyHumanLine(r) {
+  const against = [
+    r.checked_against.first_checkpoint ? "first checkpoint" : null,
+    r.checked_against.second_checkpoint ? "second checkpoint" : null,
+    r.checked_against.wal ? "journal" : null
+  ].filter((x) => x !== null);
+  const notVerified = `Not verified: ${r.not_verified.map((s) => s.replaceAll("_", " ")).join(", ")}.`;
+  if (r.verdict === "FAIL") return `Consistency FAIL: ${r.failure.code}. ${notVerified}`;
+  const head = `Consistency PASS: the seal at frame ${r.first.seal_frame} (tree size ${r.first.tree_size}) is extended by the seal at frame ${r.second.seal_frame} (tree size ${r.second.tree_size}); proof of ${r.proof_len} hashes.`;
+  const checked = against.length === 0 ? "Checked offline only." : `Checked against: ${against.join(", ")}.`;
+  return `${head} ${checked} ${notVerified}`;
+}
+
 // src/cut.ts
 var CUT_FORMAT = "yuce-cut/1";
 var CUT_REPORT_FORMAT = "yuce-cut-report/1";
@@ -2332,7 +3084,7 @@ function parseManifest(bytes) {
   const p = parseJson(text);
   return p.ok ? { value: p.value, badNumber: p.badNumber, duplicateKey: p.duplicateKey } : null;
 }
-var isInt = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+var isInt2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 function checkManifest(m) {
   if (!isObject(m) || !hasExactKeys(m, MANIFEST_KEYS)) return null;
   if (m.get("format") !== CUT_FORMAT || m.get("mode") !== "observe") return null;
@@ -2353,7 +3105,7 @@ function checkManifest(m) {
     const head = j.get("wal_head");
     const closed = j.get("closed");
     if (typeof name !== "string" || !NAME.test(name) || typeof runId !== "string" || typeof rules !== "string") return null;
-    if (!isHashText(seal) || !isInt(size) || !isHashText(head) || typeof closed !== "boolean") return null;
+    if (!isHashText(seal) || !isInt2(size) || !isHashText(head) || typeof closed !== "boolean") return null;
     journals.push({ name, run_id: runId, rules_version: rules, seal_hash: seal, log_size: size, wal_head: head, closed });
   }
   const exports = [];
@@ -2365,7 +3117,7 @@ function checkManifest(m) {
     const sha = e.get("sha256");
     const records = e.get("records");
     if (typeof name !== "string" || !NAME.test(name) || typeof journal !== "string" || !NAME.test(journal)) return null;
-    if (!isHashText(seal) || !isHashText(sha) || !isInt(records)) return null;
+    if (!isHashText(seal) || !isHashText(sha) || !isInt2(records)) return null;
     exports.push({ name, journal, seal_hash: seal, sha256: sha, records });
   }
   const deliveries = [];
@@ -2376,7 +3128,7 @@ function checkManifest(m) {
     const docId = d.get("doc_id");
     const frame = d.get("frame");
     if (typeof exp !== "string" || !NAME.test(exp) || typeof journal !== "string" || !NAME.test(journal)) return null;
-    if (typeof docId !== "string" || !isInt(frame)) return null;
+    if (typeof docId !== "string" || !isInt2(frame)) return null;
     deliveries.push({ export: exp, journal, doc_id: docId, frame });
   }
   for (let k = 1; k < journals.length; k++) if (cmp(journals[k - 1].name, journals[k].name) >= 0) return null;
@@ -2522,7 +3274,7 @@ async function verifyCut(bundle, adapter) {
     const state = states.get(e.journal);
     const j = journalOf.get(e.journal);
     let mismatch = false;
-    const fail = (code, extra = {}) => {
+    const fail3 = (code, extra = {}) => {
       if (code === "EXPORT_MISMATCH") {
         if (mismatch) return;
         mismatch = true;
@@ -2536,29 +3288,29 @@ async function verifyCut(bundle, adapter) {
 `;
     const headerBytes = utf8(header);
     const headerOk = file.length >= headerBytes.length && headerBytes.every((b, k) => file[k] === b);
-    if (sha !== e.sha256 || !headerOk) fail("EXPORT_MISMATCH");
+    if (sha !== e.sha256 || !headerOk) fail3("EXPORT_MISMATCH");
     if (state !== void 0) {
       const seals = state.report.levels.J1.result === "PASS" ? state.report.levels.J1.seals : [];
       const seal = seals.find((s) => s.seal_hash === e.seal_hash);
-      if (seal === void 0) fail("EXPORT_SEAL_UNKNOWN");
+      if (seal === void 0) fail3("EXPORT_SEAL_UNKNOWN");
       else {
         const grounded = sealGrounded.get(e.journal).get(seal.n);
         const named = [];
-        if (paragraphs === null) fail("EXPORT_MISMATCH");
+        if (paragraphs === null) fail3("EXPORT_MISMATCH");
         else {
           for (const p of paragraphs) {
             const r = p.record === null ? void 0 : state.cascade.record(p.record);
             if (r === void 0 || r.kind !== "claim" || r.frame >= seal.n || named.includes(r)) {
-              fail("EXPORT_MISMATCH");
+              fail3("EXPORT_MISMATCH");
               continue;
             }
             named.push(r);
           }
-          for (const r of named) if (grounded[r.index] !== true) fail("EXPORT_NOT_STANDING", { record: r.id });
+          for (const r of named) if (grounded[r.index] !== true) fail3("EXPORT_NOT_STANDING", { record: r.id });
           const ordered = [...named].sort((a, b) => a.index - b.index);
           const canonical = exportText(j.run_id, e.seal_hash, ordered.map((r) => exportParagraph(r, (id) => state.cascade.record(id))));
           const cb = utf8(canonical);
-          if (cb.length !== file.length || !cb.every((b, k) => file[k] === b)) fail("EXPORT_MISMATCH");
+          if (cb.length !== file.length || !cb.every((b, k) => file[k] === b)) fail3("EXPORT_MISMATCH");
           fallen = named.filter((r) => state.status.grounded[r.index] !== true).length;
         }
       }
@@ -2687,6 +3439,126 @@ function cutHumanLine(r) {
   return `Cut FAIL: ${first.code}${fields === "" ? "" : ` (${fields})`}${more}. ${nv}`;
 }
 
+// src/ed25519.ts
+var ED25519_P = (1n << 255n) - 19n;
+var ED25519_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+var P = ED25519_P;
+var mod = (a) => {
+  const r = a % P;
+  return r < 0n ? r + P : r;
+};
+function pow(base, exp) {
+  let result = 1n;
+  let b = mod(base);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = result * b % P;
+    b = b * b % P;
+    e >>= 1n;
+  }
+  return result;
+}
+var inv = (a) => pow(a, P - 2n);
+var D = mod(-121665n * inv(121666n));
+var SQRT_M1 = pow(2n, (P - 1n) / 4n);
+function littleEndian(bytes) {
+  let n = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) n = n << 8n | BigInt(bytes[i]);
+  return n;
+}
+function decompress(bytes) {
+  if (bytes.length !== 32) return null;
+  const x0 = bytes[31] >> 7;
+  const copy = Uint8Array.from(bytes);
+  copy[31] = copy[31] & 127;
+  const y = littleEndian(copy);
+  if (y >= P) return null;
+  const y2 = y * y % P;
+  const u = mod(y2 - 1n);
+  const v = mod(D * y2 + 1n);
+  const x2 = u * inv(v) % P;
+  if (x2 === 0n) return x0 === 1 ? null : { x: 0n, y };
+  let x = pow(x2, (P + 3n) / 8n);
+  if (mod(x * x - x2) !== 0n) x = x * SQRT_M1 % P;
+  if (mod(x * x - x2) !== 0n) return null;
+  if (Number(x & 1n) !== x0) x = P - x;
+  return { x, y };
+}
+function double(p) {
+  const A = p.X * p.X % P;
+  const B = p.Y * p.Y % P;
+  const C = 2n * p.Z * p.Z % P;
+  const H = (A + B) % P;
+  const xy = (p.X + p.Y) % P;
+  const E = mod(H - xy * xy);
+  const G = mod(A - B);
+  const F = mod(C + G);
+  return { X: E * F % P, Y: G * H % P, Z: F * G % P, T: E * H % P };
+}
+function hasSmallOrder(pt) {
+  let q = { X: pt.x, Y: pt.y, Z: 1n, T: pt.x * pt.y % P };
+  for (let i = 0; i < 3; i++) q = double(q);
+  return mod(q.X) === 0n && mod(q.Y - q.Z) === 0n;
+}
+function publicKeyProblem(key) {
+  if (key.length !== 32) return "an Ed25519 public key is 32 bytes";
+  const copy = Uint8Array.from(key);
+  copy[31] = copy[31] & 127;
+  if (littleEndian(copy) >= P) return "the y coordinate is not below 2^255 - 19";
+  const pt = decompress(key);
+  if (pt === null) return "the bytes do not decompress to a point of the curve";
+  if (hasSmallOrder(pt)) return "the key is a point of small order (a weak key)";
+  return null;
+}
+var B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+function base64url(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = bytes[i] << 16 | (bytes[i + 1] ?? 0) << 8 | (bytes[i + 2] ?? 0);
+    const chars = Math.min(4, Math.ceil((bytes.length - i) * 8 / 6));
+    for (let k = 0; k < chars; k++) s += B64URL[n >> 18 - 6 * k & 63];
+  }
+  return s;
+}
+async function nodeEd25519Adapter() {
+  const crypto = await import("node:crypto");
+  return {
+    async verify(publicKey, message, signature) {
+      try {
+        const key = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: base64url(publicKey) }, format: "jwk" });
+        return crypto.verify(null, message, key, signature);
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+function subtleEd25519Adapter(subtle) {
+  const s = subtle ?? globalThis.crypto.subtle;
+  return {
+    async verify(publicKey, message, signature) {
+      try {
+        const key = await s.importKey("raw", publicKey, { name: "Ed25519" }, false, ["verify"]);
+        return await s.verify({ name: "Ed25519" }, key, signature, message);
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+async function defaultEd25519Adapter() {
+  const g = globalThis;
+  if (g.process?.versions?.node !== void 0) return nodeEd25519Adapter();
+  return subtleEd25519Adapter();
+}
+async function verifyStrict(ed, publicKey, message, signature) {
+  if (signature.length !== 64 || publicKeyProblem(publicKey) !== null) return false;
+  const r = decompress(signature.subarray(0, 32));
+  if (r === null || hasSmallOrder(r)) return false;
+  if (littleEndian(signature.subarray(32, 64)) >= ED25519_L) return false;
+  return ed.verify(publicKey, message, signature);
+}
+
 // src/obs.ts
 var OBS_REPORT_FORMAT = "yuce-observation-report/1";
 var OBS_REPORT_DOMAIN = "YUCE-OBS-REPORT/1";
@@ -2732,6 +3604,29 @@ async function observationReport(input, adapter) {
       usable: cascade.linkEffective(l, status)
     });
     const declared = new Set(records.filter((r) => r.kind === "relation" && r.ends !== null).map((r) => jcs([r.ends.from, r.ends.rel, r.ends.to])));
+    const push = (m, k, v) => {
+      const list = m.get(k);
+      if (list === void 0) m.set(k, [v]);
+      else list.push(v);
+    };
+    const questionsAbout = /* @__PURE__ */ new Map();
+    const supersedingRelations = /* @__PURE__ */ new Map();
+    for (const r of records) {
+      if (r.kind === "question" && r.about !== null) push(questionsAbout, r.about, r.id);
+      if (r.kind === "relation" && r.ends !== null && r.ends.rel === "supersedes") push(supersedingRelations, r.ends.to, r);
+    }
+    const contradictsAt = /* @__PURE__ */ new Map();
+    const supersedesTo = /* @__PURE__ */ new Map();
+    const linkByTriple = /* @__PURE__ */ new Map();
+    for (const l of links) {
+      if (l.rel === "contradicts") {
+        push(contradictsAt, l.from, l);
+        if (l.to !== l.from) push(contradictsAt, l.to, l);
+      }
+      if (l.rel === "supersedes") push(supersedesTo, l.to, l);
+      const key = jcs([l.from, l.rel, l.to]);
+      if (!linkByTriple.has(key)) linkByTriple.set(key, l);
+    }
     for (const c of records) {
       if (c.kind !== "claim") continue;
       const grounds = c.grounds.map((id) => cascade.record(id)).filter((g) => g !== void 0);
@@ -2752,14 +3647,14 @@ async function observationReport(input, adapter) {
         }
       }
       const restsOnAcross = uniqueBy(across, (a) => jcs([a.journal, a.record])).sort((a, b) => cmp(a.journal, b.journal) || cmp(a.record, b.record));
-      const questions = [...new Set(records.filter((q) => q.kind === "question" && q.about === c.id).map((q) => q.id))].sort(cmp);
+      const questions = [...new Set(questionsAbout.get(c.id) ?? [])].sort(cmp);
       const isGrounded = status.grounded[c.index] === true;
       const causes = [];
       if (!isGrounded) {
         const visited = /* @__PURE__ */ new Set();
         const stack = [...fallenBy(c)];
-        while (stack.length > 0) {
-          const id = stack.shift();
+        for (let at = 0; at < stack.length; at++) {
+          const id = stack[at];
           if (visited.has(id)) continue;
           visited.add(id);
           const r = cascade.record(id);
@@ -2771,14 +3666,14 @@ async function observationReport(input, adapter) {
         causes.sort((a, b) => a.index - b.index);
       }
       const rootCauses = causes.map((r) => ({ record: r.id, reason: cascade.revoked.get(r.obs.anchor) ?? "version_replaced" }));
-      const K = links.filter((l) => l.rel === "contradicts" && (l.from === c.id || l.to === c.id));
+      const K = contradictsAt.get(c.id) ?? [];
       const other = (l) => l.from === c.id ? l.to : l.from;
       let dispute;
       if (K.some((l) => l.status === "accepted" && grounded(other(l)))) dispute = "contested";
       else if (K.some((l) => l.status === "proposed" || l.status === "accepted" && !grounded(other(l)))) dispute = "unknown";
       else dispute = "uncontested";
       const disputeLinks = K.map((l) => entryOf(l, other(l))).sort((a, b) => cmp(a.link, b.link));
-      const supersedes = links.filter((l) => l.rel === "supersedes" && l.to === c.id);
+      const supersedes = supersedesTo.get(c.id) ?? [];
       const R = supersedes.filter((l) => l.status !== "rejected");
       let time;
       if (R.some((l) => grounded(l.from) && (l.status === "accepted" || declared.has(jcs([l.from, l.rel, l.to]))))) time = "stale";
@@ -2802,9 +3697,9 @@ async function observationReport(input, adapter) {
         time_links: timeLinks
       });
     }
-    const supersededByKey = (c) => records.some((r) => {
-      if (r.kind !== "relation" || r.ends === null || r.ends.rel !== "supersedes" || r.ends.to !== c.id || status.grounded[r.index] !== true) return false;
-      const l = links.find((x) => x.from === r.ends.from && x.rel === r.ends.rel && x.to === r.ends.to);
+    const supersededByKey = (c) => (supersedingRelations.get(c.id) ?? []).some((r) => {
+      if (status.grounded[r.index] !== true) return false;
+      const l = linkByTriple.get(jcs([r.ends.from, r.ends.rel, r.ends.to]));
       return l !== void 0 && l.status !== "rejected";
     });
     const byKey = /* @__PURE__ */ new Map();
@@ -2838,7 +3733,7 @@ async function observationReport(input, adapter) {
   const total = zeroDebt();
   for (const d of debtBy.values()) for (const k of Object.keys(total)) total[k] += d[k];
   keyConflicts.sort((a, b) => cmp(a.journal, b.journal) || cmp(a.subject, b.subject));
-  const body = fromPlain({
+  const body = {
     format: OBS_REPORT_FORMAT,
     mode: "observe",
     cut_hash: input.cut_hash,
@@ -2846,15 +3741,52 @@ async function observationReport(input, adapter) {
     claims,
     key_conflicts: keyConflicts,
     debt: { total, by_journal: Object.fromEntries([...debtBy.entries()]) }
-  });
-  body.set("report_hash", await reportHash(adapter, body));
-  return { value: body, text: jcs(body) };
+  };
+  if (Object.keys(body).some((k) => cmp(k, "report_hash") >= 0)) throw new Error("report_hash must be the last key");
+  const h = adapter.createSha256();
+  h.update(utf8(OBS_REPORT_DOMAIN + "\0"));
+  const pieces = jcsPlainChunks(body, (p) => h.update(utf8(p)));
+  const hash = toHex(await h.digest());
+  const last = pieces.length - 1;
+  pieces[last] = `${pieces[last].slice(0, -1)},${jcsString("report_hash")}:${jcsString(hash)}}`;
+  return reportOfText(pieces.join(""));
+}
+var encoder2 = new TextEncoder();
+function sameUtf8(text, bytes) {
+  const window = new Uint8Array(65536);
+  let read2 = 0;
+  let at = 0;
+  while (read2 < text.length) {
+    let end = Math.min(read2 + 16384, text.length);
+    const c = text.charCodeAt(end - 1);
+    if (end < text.length && c >= 55296 && c <= 56319) end--;
+    const r = encoder2.encodeInto(text.slice(read2, end), window);
+    if (at + r.written > bytes.length) return false;
+    for (let k = 0; k < r.written; k++) if (window[k] !== bytes[at + k]) return false;
+    at += r.written;
+    read2 += r.read;
+  }
+  return at === bytes.length;
+}
+function reportOfText(text) {
+  let value = null;
+  return {
+    text,
+    get value() {
+      if (value === null) value = parseJson(text).value;
+      return value;
+    }
+  };
 }
 async function reportHash(adapter, report) {
   const without = new Map([...report].filter(([k]) => k !== "report_hash"));
   return toHex(await domainHash(adapter, OBS_REPORT_DOMAIN, utf8(jcs(without))));
 }
 async function checkReport(given, computed, adapter) {
+  return checkReportText(given, jcs(computed), () => computed, adapter);
+}
+async function checkReportText(given, computedText, computedValue, adapter) {
+  if (sameUtf8(computedText, given)) return { verdict: "PASS", code: null, path: null };
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(given);
@@ -2862,15 +3794,16 @@ async function checkReport(given, computed, adapter) {
     return { verdict: "FAIL", code: "REPORT_FORM", path: null };
   }
   const parsed = parseJson(text);
-  if (!parsed.ok || parsed.badNumber || !isObject(parsed.value) || !sameBytes(utf8(jcs(parsed.value)), given) || !isHashText(parsed.value.get("report_hash"))) {
+  if (!parsed.ok || parsed.badNumber || !isObject(parsed.value) || !sameBytes2(utf8(jcs(parsed.value)), given) || !isHashText(parsed.value.get("report_hash"))) {
     return { verdict: "FAIL", code: "REPORT_FORM", path: null };
   }
   if (parsed.value.get("report_hash") !== await reportHash(adapter, parsed.value)) return { verdict: "FAIL", code: "REPORT_HASH_MISMATCH", path: null };
-  if (sameBytes(utf8(jcs(computed)), given)) return { verdict: "PASS", code: null, path: null };
-  return { verdict: "FAIL", code: "REPORT_MISMATCH", path: firstDifference2(parsed.value, computed, "") };
+  return { verdict: "FAIL", code: "REPORT_MISMATCH", path: firstDifference2(parsed.value, computedValue(), "") };
 }
-function sameBytes(a, b) {
-  return a.length === b.length && a.every((x, k) => x === b[k]);
+function sameBytes2(a, b) {
+  if (a.length !== b.length) return false;
+  for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false;
+  return true;
 }
 function firstDifference2(a, b, path) {
   if (a === void 0 || b === void 0) return path;
@@ -2903,7 +3836,13 @@ function partThroughSeal(journal, n) {
 async function observationReportForJournal(journal, documents, sealFrame, adapter) {
   const part = partThroughSeal(journal, sealFrame);
   if (part === null) return { ok: false, reason: `the journal has no frame ${sealFrame}` };
-  const { report, cascade } = await verifyJournalDetailed([part], { documents }, adapter);
+  const pieces = [];
+  for (let at = 0; at < part.length; at += 65536) pieces.push(part.subarray(at, at + 65536));
+  let sealStatus = null;
+  const onSeal = (n, st) => {
+    if (n === sealFrame) sealStatus = st;
+  };
+  const { report, cascade } = await verifyJournalDetailed(pieces, { documents, onSeal }, adapter);
   if (report.verdict !== "PASS" || report.levels.J4a.result !== "PASS" || cascade === null) {
     const f = report.first_failure;
     return { ok: false, reason: f !== null ? `the part fails at ${f.level}${f.frame === null ? "" : `, frame ${f.frame}`}: ${f.code}` : `the part is not verified through J4a (${report.verdict})` };
@@ -2914,12 +3853,12 @@ async function observationReportForJournal(journal, documents, sealFrame, adapte
   const genesis = parseJson(new TextDecoder().decode(part.subarray(0, firstLf)));
   const body = genesis.ok && isObject(genesis.value) ? genesis.value.get("body") : void 0;
   const runId = isObject(body) ? body.get("run_id") : void 0;
-  const status = await cascade.status();
+  const status = sealStatus ?? await cascade.status();
   const r = await observationReport(
     { cut_hash: null, journals: [{ name: typeof runId === "string" ? runId : "", seal_hash: seal.seal_hash, log_size: sealFrame, cascade, status }], deliveries: [] },
     adapter
   );
-  return { ok: true, ...r };
+  return okOutcome(r);
 }
 async function observationReportForCut(bundle, adapter) {
   const cut = await verifyCut(bundle, adapter);
@@ -2939,7 +3878,91 @@ async function observationReportForCut(bundle, adapter) {
     source: sourceOf.get(d.delivery.export),
     paragraphs: d.paragraphs
   }));
-  return { ok: true, ...await observationReport({ cut_hash: cut.report.cut_hash, journals, deliveries }, adapter) };
+  return okOutcome(await observationReport({ cut_hash: cut.report.cut_hash, journals, deliveries }, adapter));
+}
+function okOutcome(r) {
+  return {
+    ok: true,
+    text: r.text,
+    get value() {
+      return r.value;
+    }
+  };
+}
+
+// src/concept-vectors.ts
+var CONCEPT_VECTORS_FORMAT = "yuce-concepts-vectors/1";
+async function runConceptTrace(vector, adapter) {
+  const out = {
+    verdict: "PASS",
+    code: null,
+    frame: null,
+    line_index: null,
+    detail: null,
+    j3_frame_roots: [],
+    j4a_status_rows: [],
+    j4a_status_hash: null,
+    j4a_dependencies: [],
+    j4a_dependencies_hash: null
+  };
+  const rules = vector.get("rules_version");
+  if (typeof rules !== "string" || !RULES_VERSIONS.includes(rules)) throw new Error("rules_version is not one of the rules 3 and 4");
+  const documents = vector.get("documents");
+  const frames = vector.get("frames");
+  if (!isObject(documents) || !Array.isArray(frames)) throw new Error("a vector needs documents and frames");
+  const files = /* @__PURE__ */ new Map();
+  const sources = /* @__PURE__ */ new Map();
+  for (const [docId, text] of documents) {
+    if (typeof text !== "string") throw new Error(`document ${docId} is not text`);
+    const bytes = utf8(text);
+    const sha = toHex(await adapter.sha256(bytes));
+    files.set(sha, bytes);
+    sources.set(docId, /* @__PURE__ */ new Map([["doc_id", docId], ["kind", "opaque"], ["raw_sha256", sha]]));
+  }
+  const engine = new RecordEngine(adapter, files, null, true);
+  const g = await engine.genesis(/* @__PURE__ */ new Map([["rules_version", rules], ["source_documents", sources]]));
+  if (g !== null) throw new Error("the genesis record of the trace is not usable");
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!isObject(f)) throw new Error(`frame ${i + 1} is not an object`);
+    const op = f.get("op");
+    const root = f.get("records_root");
+    let command;
+    let outcome;
+    if (op === "submit") {
+      command = /* @__PURE__ */ new Map([["kind", "submit"], ["directive", f.get("directive")], ["scope", f.get("scope")], ["lines", f.get("lines")]]);
+      outcome = /* @__PURE__ */ new Map([["kind", "records"], ["result", /* @__PURE__ */ new Map([["accepted", f.get("accepted")]])]]);
+    } else {
+      command = /* @__PURE__ */ new Map([["kind", op]]);
+      for (const [k, v] of f) if (k !== "op" && k !== "records_root") command.set(k, v);
+      outcome = /* @__PURE__ */ new Map([["kind", "value"], ["result", /* @__PURE__ */ new Map()]]);
+    }
+    const actor = typeof f.get("actor") === "string" ? f.get("actor") : "operator";
+    const header = /* @__PURE__ */ new Map([["records_root", root ?? null]]);
+    const body = /* @__PURE__ */ new Map([["actor", actor], ["command", command], ["outcome", outcome]]);
+    const failure = await engine.frame(header, body, i + 1);
+    if (failure !== null) {
+      return { ...out, verdict: "FAIL", code: failure.code, frame: i + 1, line_index: failure.line ?? null, detail: failure.detail };
+    }
+    out.j3_frame_roots.push(root);
+  }
+  const st = await engine.cascade.status();
+  out.j4a_status_rows = st.rows;
+  out.j4a_status_hash = st.status;
+  out.j4a_dependencies = st.pairs;
+  out.j4a_dependencies_hash = st.dependencies;
+  return out;
+}
+var EXPECTED_KEYS = ["verdict", "code", "frame", "line_index", "j3_frame_roots", "j4a_status_rows", "j4a_status_hash", "j4a_dependencies", "j4a_dependencies_hash"];
+function conceptTraceDifferences(got, expected) {
+  const diffs = [];
+  for (const k of EXPECTED_KEYS) {
+    if (!expected.has(k)) continue;
+    const want = jcs(expected.get(k));
+    const have = jcs(got[k] ?? null);
+    if (want !== have) diffs.push(k);
+  }
+  return diffs;
 }
 
 // src/vectors.ts
@@ -2975,6 +3998,7 @@ var INPUTS = /* @__PURE__ */ new Set([
 ]);
 async function checkVectors(file, adapter) {
   if (!isObject(file)) throw new Error("the vectors file is not a JSON object");
+  if (file.get("format") === CONCEPT_VECTORS_FORMAT) return checkConceptVectors(file, adapter);
   const vectors = file.get("vectors");
   if (!isObject(vectors)) throw new Error('the vectors file has no "vectors" object');
   const out = [];
@@ -3307,11 +4331,11 @@ async function loadV9(adapter, str, get2) {
   const seal = await loadFrame(adapter, str("V9_line_seal_frame_n"), "V9_line_seal_frame_n");
   const command = seal.body.get("command");
   const outcome = seal.body.get("outcome");
-  const P = isObject(command) ? command.get("seal") : void 0;
+  const P2 = isObject(command) ? command.get("seal") : void 0;
   const result = isObject(outcome) ? outcome.get("result") : void 0;
-  if (!isObject(P) || !isObject(result)) throw new VectorShapeError("the seal frame has no command.seal or outcome.result");
-  const sealHash = toHex(await domainHash(adapter, DOMAIN.seal, utf8(jcs(P))));
-  return { n, before, seal, P, result, sealHash };
+  if (!isObject(P2) || !isObject(result)) throw new VectorShapeError("the seal frame has no command.seal or outcome.result");
+  const sealHash = toHex(await domainHash(adapter, DOMAIN.seal, utf8(jcs(P2))));
+  return { n, before, seal, P: P2, result, sealHash };
 }
 function frameProblem(f, position, wantHash) {
   if (f.header.get("seq") !== position) return `seq is not ${position}`;
@@ -3337,6 +4361,158 @@ var V9_CHECKS = {
     return p.P.get("log_root") === toHex(await tree.root());
   }
 };
+async function checkConceptVectors(file, adapter) {
+  const vectors = file.get("vectors");
+  if (!Array.isArray(vectors)) throw new Error('the concepts vectors file has no "vectors" array');
+  const out = [];
+  for (const v of vectors) {
+    if (!isObject(v) || typeof v.get("id") !== "string" || !isObject(v.get("expected"))) throw new Error("a concepts vector needs an id and an expected object");
+    const got = await runConceptTrace(v, adapter);
+    const diffs = conceptTraceDifferences(got, v.get("expected"));
+    const what = got.verdict === "PASS" ? "PASS" : `FAIL ${got.code} at frame ${got.frame}${got.line_index === null ? "" : `, line ${got.line_index}`}`;
+    out.push({ name: v.get("id"), status: diffs.length === 0 ? "PASS" : "FAIL", detail: diffs.length === 0 ? what : `${what}; differs in ${diffs.join(", ")}` });
+  }
+  return out;
+}
+
+// src/witness.ts
+var WITNESS_REPORT_FORMAT = "yuce-witness-report/1";
+var WITNESS_NOT_VERIFIED = ["withdrawal_cascade", "consistency"];
+var COSIGNATURE_ALG = 4;
+var Failed2 = class extends Error {
+  constructor(code, detail) {
+    super(detail);
+    this.code = code;
+    this.detail = detail;
+  }
+  code;
+  detail;
+};
+var fail2 = (code, detail) => {
+  throw new Failed2(code, detail);
+};
+async function witnessKeyId(adapter, name, publicKey) {
+  const digest = await adapter.sha256(concatBytes([utf8(name), new Uint8Array([10, COSIGNATURE_ALG]), publicKey]));
+  return digest.subarray(0, 4);
+}
+async function parseWitnessKey(adapter, vkey) {
+  const a = vkey.indexOf("+");
+  const b = a < 0 ? -1 : vkey.indexOf("+", a + 1);
+  if (a < 0 || b < 0) return "a verifier key is <name>+<key_id>+<base64(0x04 || key)>";
+  const name = vkey.slice(0, a);
+  const idText = vkey.slice(a + 1, b);
+  const keyText = vkey.slice(b + 1);
+  if (!isKeyName(name)) return "the name is empty or has whitespace, a control character or '+'";
+  if (!/^[0-9a-fA-F]{8}$/.test(idText)) return "the key id is not 8 hex digits";
+  const decoded = keyText.length === 44 ? decodeCanonicalBase64(keyText) : null;
+  if (decoded === null || decoded.length !== 33) return "the key is not 44 characters of canonical Base64 of 33 bytes";
+  if (decoded[0] !== COSIGNATURE_ALG) return "the algorithm byte is not 0x04";
+  const publicKey = decoded.slice(1);
+  const problem = publicKeyProblem(publicKey);
+  if (problem !== null) return problem;
+  const keyId = await witnessKeyId(adapter, name, publicKey);
+  if (toHex(keyId) !== idText.toLowerCase()) return "the key id is not SHA-256(name || LF || 0x04 || key)[0..4]";
+  return { name, keyId, publicKey };
+}
+var mapKey = (name, id) => `${name}
+${toHex(id)}`;
+var sameBytes3 = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+var TWO_53 = 2n ** 53n;
+function bigEndian64(bytes) {
+  let n = 0n;
+  for (const b of bytes) n = n << 8n | BigInt(b);
+  return n;
+}
+async function verifyWitness(input, adapter, ed) {
+  const quorum = input.quorum ?? 1;
+  const report = {
+    format: WITNESS_REPORT_FORMAT,
+    verdict: "PASS",
+    failure: null,
+    origin: null,
+    tree_size: null,
+    tree_root: null,
+    quorum,
+    verified_witnesses: [],
+    timestamp_bound: input.now === void 0 ? "not_checked" : "checked",
+    not_verified: [...WITNESS_NOT_VERIFIED, ...input.now === void 0 ? ["witness_timestamp_not_bounded"] : []]
+  };
+  if (input.witnesses.length === 0) return { usage: "no trusted witness key given" };
+  if (!Number.isSafeInteger(quorum) || quorum < 1) return { usage: "the quorum must be at least 1" };
+  if (quorum > input.witnesses.length) return { usage: `the quorum ${quorum} is greater than the ${input.witnesses.length} witness keys given` };
+  const trusted = /* @__PURE__ */ new Map();
+  try {
+    const keys = [];
+    for (let k = 0; k < input.witnesses.length; k++) {
+      const key = await parseWitnessKey(adapter, input.witnesses[k]);
+      if (typeof key === "string") fail2("WITNESS_KEY_INVALID", `witness key ${k + 1}: ${key}`);
+      keys.push(key);
+    }
+    for (const key of keys) {
+      const id = mapKey(key.name, key.keyId);
+      const known = trusted.get(id);
+      if (known === void 0) trusted.set(id, key);
+      else if (!sameBytes3(known.publicKey, key.publicKey)) fail2("WITNESS_KEY_AMBIGUOUS", `two different witness keys share the name and key id ${toHex(key.keyId)}`);
+    }
+  } catch (e) {
+    if (!(e instanceof Failed2)) throw e;
+    report.verdict = "FAIL";
+    report.failure = { code: e.code, detail: e.detail };
+    return { report };
+  }
+  if (quorum > trusted.size) return { usage: `the quorum ${quorum} is greater than the ${trusted.size} distinct witness keys` };
+  try {
+    const note = openSignedNote(input.note);
+    if (!note.ok) fail2(note.code, note.detail);
+    const { body, lines } = note;
+    const cp = parseCheckpointBody(body);
+    if (cp === null) fail2("CHECKPOINT_FORM", "the note's body is not three lines of section 2.3");
+    const { origin, size, root } = cp;
+    report.origin = origin;
+    report.tree_size = size;
+    report.tree_root = toHex(root);
+    const expect = input.expect ?? {};
+    if (expect.origin !== void 0 && origin !== expect.origin) fail2("CHECKPOINT_ORIGIN_MISMATCH", "the checkpoint's origin is not the expected origin");
+    if (expect.size !== void 0 && size !== expect.size) fail2("CHECKPOINT_SIZE_MISMATCH", `the checkpoint's size ${size} is not the expected ${expect.size}`);
+    if (expect.root !== void 0 && toHex(root) !== expect.root) fail2("CHECKPOINT_ROOT_MISMATCH", "the checkpoint's root is not the expected root");
+    const seen = /* @__PURE__ */ new Set();
+    for (let k = 0; k < lines.length; k++) {
+      const line = lines[k];
+      const id = mapKey(line.name, line.id);
+      const key = trusted.get(id);
+      if (key === void 0 || seen.has(id)) continue;
+      seen.add(id);
+      if (line.payload.length !== 72) fail2("WITNESS_SIGNATURE_INVALID", `line ${k + 1}: a cosignature is a timestamp of 8 bytes and a signature of 64, not ${line.payload.length} bytes`);
+      const timestamp = bigEndian64(line.payload.subarray(0, 8));
+      const message = concatBytes([utf8(`cosignature/v1
+time ${timestamp.toString()}
+`), body]);
+      if (!await verifyStrict(ed, key.publicKey, message, line.payload.subarray(8, 72))) {
+        fail2("WITNESS_SIGNATURE_INVALID", `line ${k + 1}: the cosignature of key id ${toHex(line.id)} does not verify`);
+      }
+      if (timestamp >= TWO_53) fail2("WITNESS_TIMESTAMP_FUTURE", `line ${k + 1}: the timestamp is not below 2^53`);
+      if (input.now !== void 0 && timestamp > BigInt(input.now) + BigInt(input.maxSkew ?? 0)) {
+        fail2("WITNESS_TIMESTAMP_FUTURE", `line ${k + 1}: the timestamp ${timestamp} is later than now + max_skew`);
+      }
+      report.verified_witnesses.push({ name: line.name, key_id: toHex(line.id), timestamp: Number(timestamp) });
+    }
+    if (report.verified_witnesses.length < quorum) {
+      fail2("WITNESS_SIGNATURE_MISSING", `${report.verified_witnesses.length} trusted witnesses signed, the quorum is ${quorum}`);
+    }
+  } catch (e) {
+    if (!(e instanceof Failed2)) throw e;
+    report.verdict = "FAIL";
+    report.failure = { code: e.code, detail: e.detail };
+  }
+  return { report };
+}
+function witnessHumanLine(r) {
+  const notVerified = `Not verified: ${r.not_verified.map((s) => s.replaceAll("_", " ")).join(", ")}.`;
+  if (r.verdict === "FAIL") return `Witness FAIL: ${r.failure.code}. ${notVerified}`;
+  const ids = r.verified_witnesses.map((w) => `${w.key_id} at ${w.timestamp}`).join(", ");
+  const bound = r.timestamp_bound === "checked" ? "Timestamps checked against now." : "Timestamps not bounded.";
+  return `Witness PASS: ${r.verified_witnesses.length} of quorum ${r.quorum} trusted witnesses cosigned the checkpoint of tree size ${r.tree_size} (key ids ${ids}). ${bound} ${notVerified}`;
+}
 
 // src/cli.ts
 var USAGE = [
@@ -3347,20 +4523,29 @@ var USAGE = [
   "  yuce-verify cut <folder> [--json] [--quiet]",
   "  yuce-verify report <journal> --seal-frame <n> [--docs <folder>] [--check <report>] [--json] [--quiet]",
   "  yuce-verify report <cut folder> [--check <report>] [--json] [--quiet]",
-  "  yuce-verify vectors <file.json> [--json] [--quiet]"
+  "  yuce-verify vectors <file.json> [--json] [--quiet]",
+  "  yuce-verify consistency <proof.json> [--first-checkpoint <file>] [--second-checkpoint <file>]",
+  "                                       [--wal <file>] [--json] [--quiet]",
+  "  yuce-verify witness <checkpoint.txt> [--witness-key <vkey>]... [--witness-keys <file>]",
+  "                                       [--quorum <k>] [--expect-origin <origin>] [--expect-size <n>]",
+  "                                       [--expect-root <hex>] [--now <unix_sec>] [--max-skew <sec>]",
+  "                                       [--json] [--quiet]"
 ].join("\n");
 var UsageError = class extends Error {
 };
+var COMMANDS = ["journal", "vectors", "cut", "report", "consistency", "witness"];
 var VALUE_FLAGS = {
   journal: /* @__PURE__ */ new Set(["--docs", "--expect-seal", "--expect-head", "--max-line-bytes", "--max-depth", "--quittance", "--dump-projections"]),
   vectors: /* @__PURE__ */ new Set(),
   cut: /* @__PURE__ */ new Set(),
-  report: /* @__PURE__ */ new Set(["--docs", "--seal-frame", "--check"])
+  report: /* @__PURE__ */ new Set(["--docs", "--seal-frame", "--check"]),
+  consistency: /* @__PURE__ */ new Set(["--first-checkpoint", "--second-checkpoint", "--wal"]),
+  witness: /* @__PURE__ */ new Set(["--witness-key", "--witness-keys", "--quorum", "--expect-origin", "--expect-size", "--expect-root", "--now", "--max-skew"])
 };
-var REPEATABLE = /* @__PURE__ */ new Set(["--quittance"]);
+var REPEATABLE = /* @__PURE__ */ new Set(["--quittance", "--witness-key"]);
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (command !== "journal" && command !== "vectors" && command !== "cut" && command !== "report") {
+  if (command === void 0 || !COMMANDS.includes(command)) {
     throw new UsageError(command === void 0 ? "missing command" : `unknown command ${JSON.stringify(command)}`);
   }
   const values = /* @__PURE__ */ new Map();
@@ -3393,7 +4578,14 @@ function parseArgs(argv) {
   }
   if (positional.length !== 1) throw new UsageError(`expected exactly one ${command === "cut" ? "folder" : "file"}, got ${positional.length}`);
   const one = (name) => values.get(name)?.[0];
-  const parsed = { command, file: positional[0], quittances: values.get("--quittance") ?? [], json: switches.has("--json"), quiet: switches.has("--quiet") };
+  const parsed = {
+    command,
+    file: positional[0],
+    quittances: values.get("--quittance") ?? [],
+    witnessKeys: values.get("--witness-key") ?? [],
+    json: switches.has("--json"),
+    quiet: switches.has("--quiet")
+  };
   const docs = one("--docs");
   if (docs !== void 0) {
     if (docs === "") throw new UsageError("--docs needs a folder");
@@ -3420,7 +4612,36 @@ function parseArgs(argv) {
     if (check === "") throw new UsageError("--check needs a file");
     parsed.check = check;
   }
+  for (const [flag, key] of [
+    ["--first-checkpoint", "firstCheckpoint"],
+    ["--second-checkpoint", "secondCheckpoint"],
+    ["--wal", "wal"],
+    ["--witness-keys", "witnessKeysFile"]
+  ]) {
+    const v = one(flag);
+    if (v === void 0) continue;
+    if (v === "") throw new UsageError(`${flag} needs a file`);
+    parsed[key] = v;
+  }
+  const quorum = one("--quorum");
+  if (quorum !== void 0) parsed.quorum = nonNegativeInt("--quorum", quorum);
+  const origin = one("--expect-origin");
+  if (origin !== void 0) parsed.expectOrigin = origin;
+  const size = one("--expect-size");
+  if (size !== void 0) parsed.expectSize = nonNegativeInt("--expect-size", size);
+  const root = one("--expect-root");
+  if (root !== void 0) parsed.expectRoot = hashArg("--expect-root", root);
+  const now = one("--now");
+  if (now !== void 0) parsed.now = nonNegativeInt("--now", now);
+  const skew = one("--max-skew");
+  if (skew !== void 0) parsed.maxSkew = nonNegativeInt("--max-skew", skew);
   return parsed;
+}
+function nonNegativeInt(name, value) {
+  if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new UsageError(`${name} must be an integer from 0 to 2^53-1`);
+  }
+  return Number(value);
 }
 function hashArg(name, value) {
   const v = value.toLowerCase();
@@ -3435,7 +4656,7 @@ function positiveInt(name, value) {
 }
 var InputError = class extends Error {
 };
-async function runCli(argv, io, adapter) {
+async function runCli(argv, io, adapter, ed) {
   const quiet = argv.includes("--quiet");
   const say = (text) => {
     if (!quiet) io.stdout(text + "\n");
@@ -3461,6 +4682,8 @@ ${USAGE}`);
     if (args.command === "vectors") return await runVectors(args, io, adapter, say, complain);
     if (args.command === "cut") return await runCut(args, io, adapter, say);
     if (args.command === "report") return await runReport(args, io, adapter, say, complain, quiet);
+    if (args.command === "consistency") return await runConsistency(args, io, adapter, say);
+    if (args.command === "witness") return await runWitness(args, io, adapter, ed ?? await defaultEd25519Adapter(), say, complain);
     return await runJournal(args, io, adapter, say);
   } catch (e) {
     if (e instanceof InputError) {
@@ -3572,11 +4795,47 @@ async function runReport(args, io, adapter, say, complain, quiet) {
     if (!quiet) io.stdout(out.text);
     return EXIT.pass;
   }
-  const check = await checkReport(given, out.value, adapter);
+  const computed = out;
+  const check = await checkReportText(given, computed.text, () => computed.value, adapter);
   if (args.json) say(jcs(fromPlain(check)));
   else if (check.verdict === "PASS") say("Report PASS: the given report equals the report recomputed from the journals.");
   else say(`Report FAIL: ${check.code}${check.path === null ? "" : ` at ${check.path}`}.`);
   return check.verdict === "PASS" ? EXIT.pass : EXIT.fail;
+}
+async function runConsistency(args, io, adapter, say) {
+  const proof = await read(io, args.file);
+  const firstCheckpoint = args.firstCheckpoint === void 0 ? void 0 : await read(io, args.firstCheckpoint);
+  const secondCheckpoint = args.secondCheckpoint === void 0 ? void 0 : await read(io, args.secondCheckpoint);
+  const wal = args.wal === void 0 ? void 0 : await read(io, args.wal);
+  const report = await verifyConsistency({ proof, firstCheckpoint, secondCheckpoint, wal }, adapter);
+  say(args.json ? jcs(fromPlain(report)) : consistencyHumanLine(report));
+  return report.verdict === "PASS" ? EXIT.pass : EXIT.fail;
+}
+function witnessKeysOf(text) {
+  return text.split("\n").map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, "")).filter((l) => l !== "" && !l.startsWith("#"));
+}
+async function runWitness(args, io, adapter, ed, say, complain) {
+  const note = await read(io, args.file);
+  const witnesses = [...args.witnessKeys];
+  if (args.witnessKeysFile !== void 0) {
+    const bytes = await read(io, args.witnessKeysFile);
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new InputError(`${args.witnessKeysFile} is not UTF-8`);
+    }
+    witnesses.push(...witnessKeysOf(text));
+  }
+  const expect = { origin: args.expectOrigin, size: args.expectSize, root: args.expectRoot };
+  const out = await verifyWitness({ note, witnesses, quorum: args.quorum, expect, now: args.now, maxSkew: args.maxSkew }, adapter, ed);
+  if ("usage" in out) {
+    complain(`${out.usage}
+${USAGE}`);
+    return EXIT.usage;
+  }
+  say(args.json ? jcs(fromPlain(out.report)) : witnessHumanLine(out.report));
+  return out.report.verdict === "PASS" ? EXIT.pass : EXIT.fail;
 }
 async function runVectors(args, io, adapter, say, complain) {
   let text;
@@ -3676,6 +4935,15 @@ if (proc?.versions?.node !== void 0 && proc.argv[1] !== void 0) {
 export {
   CDC_MAX_CHUNK,
   CDC_WINDOW,
+  CLAIM_KEYS_RULES_4,
+  CONCEPT_LINE_KEYS,
+  CONCEPT_LINE_REQUIRED,
+  CONCEPT_VECTORS_FORMAT,
+  CONSISTENCY_DOMAIN,
+  CONSISTENCY_FORMAT,
+  CONSISTENCY_NOT_VERIFIED,
+  CONSISTENCY_REPORT_FORMAT,
+  COSIGNATURE_ALG,
   CUT_DOMAIN,
   CUT_FORMAT,
   CUT_NOT_VERIFIED,
@@ -3684,6 +4952,8 @@ export {
   DEFAULT_MAX_DEPTH,
   DEFAULT_MAX_LINE_BYTES,
   DOMAIN,
+  ED25519_L,
+  ED25519_P,
   EMPTY_PROJECTIONS,
   EMPTY_RECORDS_ROOT,
   EXIT,
@@ -3695,15 +4965,22 @@ export {
   LINE_REQUIRED,
   LINK_DOMAIN,
   LogTree,
+  MAX_ALIASES,
+  MAX_CONCEPT_REFS,
+  MAX_GROUNDS,
   MAX_QUOTE_BYTES,
+  MAX_SCOPE_AXES,
+  MAX_SIGNATURE_LINES,
   NOT_VERIFIED,
   NOT_VERIFIED_AFTER_J3,
   OBS_REPORT_DOMAIN,
   OBS_REPORT_FORMAT,
+  POLARITIES,
   PROJECTION_DOMAIN,
   PROJECTION_KEYS,
   QUESTION_KEYS_RULES_4,
   QUITTANCE_FORMAT,
+  RELATION_RELS,
   RULES_VERSIONS,
   RULES_VERSION_4,
   ReadError,
@@ -3714,21 +4991,34 @@ export {
   SPEC_ID,
   USAGE,
   VERIFIER_VERSION,
+  WITNESS_NOT_VERIFIED,
+  WITNESS_REPORT_FORMAT,
   ZERO_HASH,
   anchorBytes,
   checkManifest,
   checkQuittance,
   checkReport,
+  checkReportText,
   checkVectors,
+  checkpointBodyText,
   chunksOf,
   commandKind,
+  conceptLineProblem,
+  conceptRefsProblem,
+  conceptTraceDifferences,
+  consistencyHumanLine,
+  consistencyProofHash,
   cutHash,
   cutHumanLine,
   cutPoints,
+  decodeCanonicalBase64,
+  decompress,
+  defaultEd25519Adapter,
   defaultHashAdapter,
   depthExceeds,
   documentChunks,
   domainHash,
+  encodeBase64,
   exitCodeFor,
   exportEscape,
   exportParagraph,
@@ -3742,38 +5032,64 @@ export {
   hasExactKeys,
   humanLine,
   indexDocuments,
+  isConceptString,
+  isConceptText,
   isHashText,
   isIdentifier,
+  isKeyName,
   isObject,
+  isOrigin,
+  isPolarity,
   isSubmitResult,
   jcs,
+  jcsPlain,
+  jcsPlainChunks,
   jcsString,
   lineFormProblem,
   linkId,
+  logPrefixRoot,
   logRootRecursive,
+  nodeEd25519Adapter,
   nodeHashAdapter,
   nodeMain,
+  noteText,
   observationReport,
   observationReportForCut,
   observationReportForJournal,
   occurrences,
+  openSignedNote,
+  parseCheckpointBody,
+  parseConsistencyProof,
   parseJson,
   parseManifest,
   parseQuittance,
+  parseWitnessKey,
   partThroughSeal,
   projectionHashes,
+  publicKeyProblem,
   recordLeaf,
   recordsRoot,
   reportHash,
   reportToJcs,
   requestHash,
   runCli,
+  runConceptTrace,
+  scopeProblem,
   sealFormProblem,
   segmentsOf,
+  subtleEd25519Adapter,
   subtleHashAdapter,
   toHex,
   uniqueByPrefix,
   utf8,
+  verifyConsistency,
+  verifyConsistencyPath,
   verifyCut,
-  verifyJournal
+  verifyJournal,
+  verifyLogPath,
+  verifyStrict,
+  verifyWitness,
+  witnessHumanLine,
+  witnessKeyId,
+  witnessKeysOf
 };

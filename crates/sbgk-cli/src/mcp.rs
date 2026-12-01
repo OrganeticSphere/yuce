@@ -22,8 +22,10 @@ use sbgk_core::cdc::CdcParams;
 use sbgk_core::container::build_container;
 use sbgk_core::journal;
 use sbgk_core::{Ontology, Session, SwarmSession, Targets};
+use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -392,6 +394,35 @@ pub(crate) fn request(line: &str) -> Result<Option<(Value, String, Value)>, Valu
     let params = obj.get("params").cloned().unwrap_or(json!({}));
     // no id: a notification (notifications/initialized, notifications/cancelled, ...)
     Ok(obj.get("id").cloned().map(|id| (id, method, params)))
+}
+
+/// The original lines argument of an audit submission. Read only the named fields of the JSON-RPC envelope.
+pub(crate) fn raw_submit_lines(request: &str) -> Option<&RawValue> {
+    let mut object = serde_json::from_str::<BTreeMap<String, &RawValue>>(request).ok()?;
+    for field in ["params", "arguments"] {
+        object = serde_json::from_str(object.get(field)?.get()).ok()?;
+    }
+    object.get("lines").copied()
+}
+
+/// Serialize a forwarded request without collapsing keys inside its original audit records.
+pub(crate) fn forward_json(message: &Value, lines: Option<&RawValue>) -> String {
+    fn replace(object: &Value, field: &str, raw: Box<RawValue>) -> Box<RawValue> {
+        let mut fields: BTreeMap<&str, Box<RawValue>> = object
+            .as_object()
+            .expect("the forwarded request has the original lines field")
+            .iter()
+            .filter(|(key, _)| key.as_str() != field)
+            .map(|(key, val)| (key.as_str(), to_raw_value(val).expect("JSON value")))
+            .collect();
+        fields.insert(field, raw);
+        to_raw_value(&fields).expect("JSON object")
+    }
+    let Some(lines) = lines else { return message.to_string() };
+    let params = &message["params"];
+    let arguments = replace(&params["arguments"], "lines", lines.to_owned());
+    let params = replace(params, "arguments", arguments);
+    replace(message, "params", params).get().to_string()
 }
 
 pub(crate) fn rpc_ok(id: &Value, result: Value) -> Value {

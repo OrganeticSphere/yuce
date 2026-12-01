@@ -10,30 +10,158 @@
 //! report from the same files and compares it byte for byte.
 
 use super::cut::{utf16_order, Cut, Part};
-use super::read::{first_causes, Row, Snapshot};
+use super::read::{first_causes, Row};
 use super::state::RecordState;
 use super::{AuditStore, LinkId, LinkStatus, LinkView, RecordId, RecordKind};
-use crate::hash::{from_hex, sha256_parts, to_hex, Hash};
-use crate::jcs::to_jcs;
-use serde_json::{json, Map, Value};
+use crate::hash::{from_hex, to_hex, Hash};
+use crate::jcs::{to_jcs, write_jcs, write_jcs_str};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Write};
+use std::sync::Arc;
 
 /// The format a report names.
 pub const REPORT_FORMAT: &str = "yuce-observation-report/1";
 
-/// The debt counters of a journal, in the order the specification lists them (section 6). The last two count frames of the
-/// journal's part, not claims: the answers the kernel refused, wholly or in part, and the answers sent to a task that was
-/// already closed.
-const DEBT: [&str; 8] =
-    ["affected", "contested", "resting_on_contested", "stale", "questions_about_claims", "key_conflicts", "rejected_submissions", "late_submissions"];
+/// Debt counter keys in exact RFC 8785 / UTF-16 sorted order for streaming canonical JSON.
+const DEBT_JCS_ORDER: [&str; 8] =
+    ["affected", "contested", "key_conflicts", "late_submissions", "questions_about_claims", "rejected_submissions", "resting_on_contested", "stale"];
 
-/// What the report reads of one journal's part.
+/// Summary metadata produced while streaming a `yuce-observation-report/1` without building a full JSON DOM.
+pub struct ReportSummary {
+    pub report_hash: Hash,
+    pub cut_hash: Option<Hash>,
+    pub journals: Vec<Value>,
+    pub claims: usize,
+    pub debt_total: Value,
+    pub bytes: u64,
+}
+
+/// Debt counters for one journal (stack-allocated, zero heap allocations).
+#[derive(Clone, Copy, Default)]
+struct DebtCounts {
+    affected: usize,
+    contested: usize,
+    key_conflicts: usize,
+    late_submissions: usize,
+    questions_about_claims: usize,
+    rejected_submissions: usize,
+    resting_on_contested: usize,
+    stale: usize,
+}
+
+impl DebtCounts {
+    fn get(&self, key: &str) -> usize {
+        match key {
+            "affected" => self.affected,
+            "contested" => self.contested,
+            "key_conflicts" => self.key_conflicts,
+            "late_submissions" => self.late_submissions,
+            "questions_about_claims" => self.questions_about_claims,
+            "rejected_submissions" => self.rejected_submissions,
+            "resting_on_contested" => self.resting_on_contested,
+            "stale" => self.stale,
+            _ => 0,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        json!({
+            "affected": self.affected,
+            "contested": self.contested,
+            "key_conflicts": self.key_conflicts,
+            "late_submissions": self.late_submissions,
+            "questions_about_claims": self.questions_about_claims,
+            "rejected_submissions": self.rejected_submissions,
+            "resting_on_contested": self.resting_on_contested,
+            "stale": self.stale,
+        })
+    }
+
+    fn write_jcs<W: Write + ?Sized>(&self, w: &mut W) -> io::Result<()> {
+        w.write_all(b"{")?;
+        for (i, key) in DEBT_JCS_ORDER.iter().enumerate() {
+            if i > 0 {
+                w.write_all(b",")?;
+            }
+            w.write_all(b"\"")?;
+            w.write_all(key.as_bytes())?;
+            write!(w, "\":{}", self.get(key))?;
+        }
+        w.write_all(b"}")
+    }
+}
+
+/// Writer that streams canonical report bytes to `out` while feeding the pre-`report_hash` bytes into `Sha256`.
+struct HashingWriter<'a, W: Write + ?Sized> {
+    out: &'a mut W,
+    hasher: Sha256,
+    bytes: u64,
+}
+
+impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
+    fn new(out: &'a mut W) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"YUCE-OBS-REPORT/1\0");
+        Self { out, hasher, bytes: 0 }
+    }
+
+    /// Finish hashing the body without `"report_hash"` (by feeding the closing `}` to SHA-256),
+    /// then emit `,"report_hash":"<hex>"}` to the underlying writer.
+    fn finish_with_report_hash(mut self) -> io::Result<(Hash, u64)> {
+        self.hasher.update(b"}");
+        let hash: Hash = self.hasher.finalize().into();
+        let out = self.out;
+        let mut bytes = self.bytes;
+        out.write_all(b",\"report_hash\":\"")?;
+        write_hex_raw(out, &hash)?;
+        out.write_all(b"\"}")?;
+        bytes += (b",\"report_hash\":\"".len() + 64 + b"\"}".len()) as u64;
+        Ok((hash, bytes))
+    }
+}
+
+impl<W: Write + ?Sized> Write for HashingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.out.write_all(buf)?;
+        self.hasher.update(buf);
+        self.bytes += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Write lowercase hex of a 32-byte hash without heap allocation.
+fn write_hex_raw<W: Write + ?Sized>(w: &mut W, hash: &[u8; 32]) -> io::Result<()> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 64];
+    for (i, &b) in hash.iter().enumerate() {
+        buf[2 * i] = HEX[(b >> 4) as usize];
+        buf[2 * i + 1] = HEX[(b & 0x0f) as usize];
+    }
+    w.write_all(&buf)
+}
+
+fn write_hex_json<W: Write + ?Sized>(w: &mut W, hash: &[u8; 32]) -> io::Result<()> {
+    w.write_all(b"\"")?;
+    write_hex_raw(w, hash)?;
+    w.write_all(b"\"")
+}
+
+/// What the report reads of one journal's part, without materializing `Snapshot::of` (`s.projections()`).
 struct View<'a> {
     name: &'a str,
     part: &'a Part,
-    rows: Vec<Row>,
-    index: HashMap<RecordId, usize>,
+    standing: Arc<Vec<bool>>,
+    ungrounded: Vec<Row>,
+    ungrounded_index: HashMap<RecordId, usize>,
     links: Vec<LinkView>,
+    contradicts_by_claim: HashMap<RecordId, Vec<usize>>,
+    supersedes_to_claim: HashMap<RecordId, Vec<usize>>,
     usable: BTreeSet<LinkId>,
     /// The ends of every relation record: a link of such ends is declared by the journal itself (section 5).
     declared: BTreeSet<(RecordId, String, RecordId)>,
@@ -41,230 +169,535 @@ struct View<'a> {
 
 impl<'a> View<'a> {
     fn of(name: &'a str, part: &'a Part) -> Self {
-        let rows = Snapshot::of(&part.state, part.log_size).rows;
-        let index = rows.iter().enumerate().map(|(i, row)| (row.id, i)).collect();
+        let standing = part.state.standing_flags();
+        let ungrounded = part.state.ungrounded_rows();
+        let ungrounded_index = ungrounded.iter().enumerate().map(|(i, row)| (row.id, i)).collect();
         let mut links = AuditStore::links(&part.state);
         links.sort_by_key(|link| link.id);
+        let mut contradicts_by_claim: HashMap<RecordId, Vec<usize>> = HashMap::new();
+        let mut supersedes_to_claim: HashMap<RecordId, Vec<usize>> = HashMap::new();
+        for (idx, link) in links.iter().enumerate() {
+            if link.rel == "contradicts" {
+                contradicts_by_claim.entry(link.from).or_default().push(idx);
+                if link.to != link.from {
+                    contradicts_by_claim.entry(link.to).or_default().push(idx);
+                }
+            } else if link.rel == "supersedes" {
+                supersedes_to_claim.entry(link.to).or_default().push(idx);
+            }
+        }
         let declared = part.state.records_of_kind(RecordKind::Relation).into_iter().filter_map(|r| r.ends).collect();
-        View { name, part, rows, index, links, usable: part.state.usable_links(), declared }
+        View {
+            name,
+            part,
+            standing,
+            ungrounded,
+            ungrounded_index,
+            links,
+            contradicts_by_claim,
+            supersedes_to_claim,
+            usable: part.state.usable_links(),
+            declared,
+        }
     }
 
     fn stands(&self, id: &RecordId) -> bool {
-        self.index.get(id).is_some_and(|i| self.rows[*i].grounded)
+        self.part.position(id).is_some_and(|p| self.standing[p])
     }
 
-    fn kind(&self, id: &RecordId) -> Option<&str> {
-        self.index.get(id).map(|i| self.rows[*i].kind.as_str())
+    fn kind(&self, id: &RecordId) -> Option<RecordKind> {
+        self.part.position(id).map(|p| self.part.state.record_at(p).kind)
     }
 
-    /// A link as an axis lists it; `other` is the end the axis reads.
-    fn link(&self, link: &LinkView, other: &RecordId) -> Value {
-        json!({"link": to_hex(&link.id.0), "rel": link.rel, "from": to_hex(&link.from.0), "to": to_hex(&link.to.0), "status": link.status.name(),
-               "other_grounded": self.stands(other), "usable": self.usable.contains(&link.id)})
+    /// Write a link object in exact JCS key order: `from`, `link`, `other_grounded`, `rel`, `status`, `to`, `usable`.
+    fn write_link<W: Write + ?Sized>(&self, w: &mut W, link: &LinkView, other: &RecordId) -> io::Result<()> {
+        w.write_all(b"{\"from\":")?;
+        write_hex_json(w, &link.from.0)?;
+        w.write_all(b",\"link\":")?;
+        write_hex_json(w, &link.id.0)?;
+        w.write_all(if self.stands(other) { b",\"other_grounded\":true,\"rel\":" } else { b",\"other_grounded\":false,\"rel\":" })?;
+        write_jcs_str(&link.rel, w)?;
+        w.write_all(b",\"status\":")?;
+        write_jcs_str(link.status.name(), w)?;
+        w.write_all(b",\"to\":")?;
+        write_hex_json(w, &link.to.0)?;
+        w.write_all(if self.usable.contains(&link.id) { b",\"usable\":true}" } else { b",\"usable\":false}" })
     }
 
-    /// The root causes of a claim that does not stand (section 3): the observations that do not stand under it, in record order,
-    /// each with the reason the first command that revoked its anchor fixed, or `version_replaced` when none did.
-    fn root_causes(&self, claim: RecordId) -> Vec<Value> {
-        first_causes(&self.rows, &self.index, claim)
-            .into_iter()
-            .map(|cause| {
-                let fate = self.part.state.quote_fate(&cause).unwrap_or(Value::Null);
-                json!({"record": to_hex(&cause.0), "reason": fate["cause"]})
-            })
-            .collect()
-    }
-
-    /// The dispute axis of a claim (section 4) and every `contradicts` link the claim is an end of, by link id.
-    fn dispute(&self, claim: &RecordId) -> (&'static str, Vec<Value>) {
-        let links: Vec<(&LinkView, RecordId)> = self
-            .links
-            .iter()
-            .filter(|link| link.rel == "contradicts" && (link.from == *claim || link.to == *claim))
-            .map(|link| (link, if link.from == *claim { link.to } else { link.from }))
-            .collect();
+    /// The dispute axis of a claim (section 4) and its `contradicts` link indices, already in link id order.
+    fn dispute(&self, claim: &RecordId) -> (&'static str, &[usize]) {
+        let indices = self.contradicts_by_claim.get(claim).map(Vec::as_slice).unwrap_or(&[]);
         let accepted = |status: LinkStatus| status == LinkStatus::Accepted;
-        let axis = if links.iter().any(|(link, other)| accepted(link.status) && self.stands(other)) {
+        let other_of = |link: &LinkView| if link.from == *claim { link.to } else { link.from };
+        let axis = if indices.iter().any(|&i| {
+            let link = &self.links[i];
+            accepted(link.status) && self.stands(&other_of(link))
+        }) {
             "contested"
-        } else if links.iter().any(|(link, other)| link.status == LinkStatus::Proposed || (accepted(link.status) && !self.stands(other))) {
+        } else if indices.iter().any(|&i| {
+            let link = &self.links[i];
+            link.status == LinkStatus::Proposed || (accepted(link.status) && !self.stands(&other_of(link)))
+        }) {
             "unknown"
         } else {
             "uncontested"
         };
-        (axis, links.iter().map(|(link, other)| self.link(link, other)).collect())
+        (axis, indices)
     }
 
-    /// The time axis of a claim (section 5) and every `supersedes` link to the claim, by link id.
-    fn time(&self, claim: &RecordId) -> (&'static str, Vec<Value>) {
-        let to_claim: Vec<&LinkView> = self.links.iter().filter(|link| link.rel == "supersedes" && link.to == *claim).collect();
-        let kept: Vec<&&LinkView> = to_claim.iter().filter(|link| link.status != LinkStatus::Rejected).collect();
-        let declared = |link: &LinkView| self.declared.contains(&(link.from, link.rel.clone(), link.to));
-        let axis = if kept.iter().any(|link| self.stands(&link.from) && (link.status == LinkStatus::Accepted || declared(link))) {
+    /// The time axis of a claim (section 5) and its `supersedes` link indices, already in link id order.
+    fn time(&self, claim: &RecordId) -> (&'static str, &[usize]) {
+        let indices = self.supersedes_to_claim.get(claim).map(Vec::as_slice).unwrap_or(&[]);
+        let mut any_kept = false;
+        let mut stale = false;
+        for &i in indices {
+            let link = &self.links[i];
+            if link.status == LinkStatus::Rejected {
+                continue;
+            }
+            any_kept = true;
+            if self.stands(&link.from) && (link.status == LinkStatus::Accepted || self.declared.contains(&(link.from, link.rel.clone(), link.to))) {
+                stale = true;
+                break;
+            }
+        }
+        let axis = if stale {
             "stale"
-        } else if !kept.is_empty() {
+        } else if any_kept {
             "unknown"
         } else {
             "current"
         };
-        (axis, to_claim.iter().map(|link| self.link(link, &link.from)).collect())
+        (axis, indices)
     }
 
     /// The record a question is about (`about_record`, rules 4), when it names one.
-    fn about(&self, question: &RecordId) -> Option<RecordId> {
-        let position = self.part.position(question)?;
+    fn about(&self, position: usize) -> Option<RecordId> {
         let about = self.part.state.record_at(position).body["about_record"].as_str()?;
         from_hex(about.trim_start_matches('@')).map(RecordId)
     }
 
-    /// The conflicting values of exact keys (section 6), as the kernel's exact-key reads find them: a key is the `subject` of a
-    /// claim, its value the `object` (`null` without one), and a key is in conflict while its active claims say two values or more.
-    fn key_conflicts(&self) -> Vec<Value> {
-        let mut values: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (claim, state) in self.part.state.claims_with_states() {
-            if let (RecordState::Active, Some(subject)) = (state, claim.body["subject"].as_str()) {
-                values.entry(subject.to_string()).or_default().insert(to_jcs(claim.body.get("object").unwrap_or(&Value::Null)));
+    /// The conflicting values of exact keys (section 6), borrowing subjects from `AuditState` without cloning every claim.
+    fn key_conflicts(&self) -> Vec<(&'a str, &'a str, Vec<String>)> {
+        enum Seen {
+            One(String),
+            Many(BTreeSet<String>),
+        }
+        let mut by_subject: HashMap<&'a str, Seen> = HashMap::new();
+        for pos in 0..self.part.state.record_count() {
+            let claim = self.part.state.record_at(pos);
+            if claim.kind != RecordKind::Claim || self.part.state.claim_state_at(pos, &self.standing) != RecordState::Active {
+                continue;
+            }
+            let Some(subject) = claim.body["subject"].as_str() else { continue };
+            let val = to_jcs(claim.body.get("object").unwrap_or(&Value::Null));
+            match by_subject.get_mut(subject) {
+                None => {
+                    by_subject.insert(subject, Seen::One(val));
+                }
+                Some(Seen::One(first)) => {
+                    if *first != val {
+                        let mut set = BTreeSet::new();
+                        set.insert(std::mem::take(first));
+                        set.insert(val);
+                        *by_subject.get_mut(subject).expect("present") = Seen::Many(set);
+                    }
+                }
+                Some(Seen::Many(set)) => {
+                    set.insert(val);
+                }
             }
         }
-        let mut conflicts: Vec<(String, Vec<String>)> = values.into_iter().filter(|(_, v)| v.len() > 1).map(|(k, v)| (k, v.into_iter().collect())).collect();
-        conflicts.sort_by(|a, b| utf16_order(&a.0, &b.0));
-        conflicts
+        let mut conflicts: Vec<(&'a str, &'a str, Vec<String>)> = by_subject
             .into_iter()
-            .map(|(subject, mut values)| {
-                values.sort_by(|a, b| utf16_order(a, b));
-                let values: Vec<Value> = values.iter().map(|v| serde_json::from_str(v).expect("canonical JSON")).collect();
-                json!({"journal": self.name, "subject": subject, "values": values})
+            .filter_map(|(subject, seen)| match seen {
+                Seen::One(_) => None,
+                Seen::Many(set) => {
+                    let mut values: Vec<String> = set.into_iter().collect();
+                    values.sort_by(|a, b| utf16_order(a, b));
+                    Some((self.name, subject, values))
+                }
             })
-            .collect()
+            .collect();
+        conflicts.sort_by(|a, b| utf16_order(a.1, b.1));
+        conflicts
     }
 }
 
-/// The report of one sealed journal alone: its name in the report is its run id, and `cut_hash` is null.
-pub fn of_journal(part: &Part) -> Value {
-    report(&[(part.state.run_id(), part)], None, &BTreeMap::new())
+/// Stream the canonical `yuce-observation-report/1` of one sealed journal directly to `out`.
+pub fn write_journal<W: Write + ?Sized>(part: &Part, out: &mut W) -> io::Result<ReportSummary> {
+    write_report(&[(part.state.run_id(), part)], None, &BTreeMap::new(), out)
 }
 
-/// The report of the journals of a cut: `rests_on_across` names, for a claim that rests on a quote of a delivered export, the
-/// journal the export was made from and the record of the paragraph quoted.
-pub fn of_cut(cut: &Cut) -> Value {
+/// Stream the canonical `yuce-observation-report/1` of a cut directly to `out`.
+pub fn write_cut<W: Write + ?Sized>(cut: &Cut, out: &mut W) -> io::Result<ReportSummary> {
     let mut across: BTreeMap<(usize, RecordId), BTreeSet<(usize, RecordId)>> = BTreeMap::new();
     for hit in cut.across() {
         let delivery = &cut.deliveries[hit.delivery];
         across.entry((delivery.journal, hit.observation)).or_default().insert((cut.exports[delivery.export].journal, hit.record));
     }
     let parts: Vec<(&str, &Part)> = cut.parts.iter().map(|(name, part)| (name.as_str(), part)).collect();
-    report(&parts, Some(cut.cut_hash), &across)
+    write_report(&parts, Some(cut.cut_hash), &across, out)
+}
+
+/// The report of one sealed journal alone: its name in the report is its run id, and `cut_hash` is null.
+pub fn of_journal(part: &Part) -> Value {
+    let mut bytes = Vec::new();
+    write_journal(part, &mut bytes).expect("writing to Vec cannot fail");
+    serde_json::from_slice(&bytes).expect("streamed report is valid JSON")
+}
+
+/// The report of the journals of a cut: `rests_on_across` names, for a claim that rests on a quote of a delivered export, the
+/// journal the export was made from and the record of the paragraph quoted.
+pub fn of_cut(cut: &Cut) -> Value {
+    let mut bytes = Vec::new();
+    write_cut(cut, &mut bytes).expect("writing to Vec cannot fail");
+    serde_json::from_slice(&bytes).expect("streamed report is valid JSON")
 }
 
 /// `report_hash = H("YUCE-OBS-REPORT/1", JCS(report without "report_hash"))` (section 7).
 pub fn report_hash(body: &Value) -> Hash {
-    sha256_parts(&[b"YUCE-OBS-REPORT/1\0", to_jcs(body).as_bytes()])
+    struct HashOnly(Sha256);
+    impl Write for HashOnly {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut h = Sha256::new();
+    h.update(b"YUCE-OBS-REPORT/1\0");
+    let mut w = HashOnly(h);
+    write_jcs(body, &mut w).expect("hashing cannot fail");
+    w.0.finalize().into()
 }
 
 /// The bytes of a report file: canonical JSON, without a line feed after it.
 pub fn report_bytes(report: &Value) -> Vec<u8> {
-    to_jcs(report).into_bytes()
+    let mut out = Vec::new();
+    write_jcs(report, &mut out).expect("writing to Vec cannot fail");
+    out
 }
 
-/// `across`: for a quote of a journal (its place in `parts`, the observation), the journals and records it quotes across.
-fn report(parts: &[(&str, &Part)], cut_hash: Option<Hash>, across: &BTreeMap<(usize, RecordId), BTreeSet<(usize, RecordId)>>) -> Value {
+/// Stream canonical JSON of the report in exact RFC 8785 top-level key order:
+/// `claims`, `cut_hash`, `debt`, `format`, `journals`, `key_conflicts`, `mode`, `report_hash`.
+fn write_report<W: Write + ?Sized>(
+    parts: &[(&str, &Part)],
+    cut_hash: Option<Hash>,
+    across: &BTreeMap<(usize, RecordId), BTreeSet<(usize, RecordId)>>,
+    out: &mut W,
+) -> io::Result<ReportSummary> {
     let views: Vec<View> = parts.iter().map(|(name, part)| View::of(name, part)).collect();
-    let mut claims = Vec::new();
-    // per journal, the claims with their dispute axis, and the claim grounds of each claim: within the journal and across
+    let mut w = HashingWriter::new(out);
+
     let mut contested: BTreeSet<(usize, RecordId)> = BTreeSet::new();
-    let mut claim_grounds: Vec<Vec<Vec<(usize, RecordId)>>> = Vec::new();
-    let mut counters: Vec<BTreeMap<&str, usize>> = Vec::new();
+    // Only non-empty claim ground lists are stored (zero memory for claims resting only on quotes).
+    let mut claim_grounds: Vec<Vec<Vec<(usize, RecordId)>>> = Vec::with_capacity(views.len());
+    let mut counters: Vec<DebtCounts> = Vec::with_capacity(views.len());
+    let mut total_claims: usize = 0;
+
+    // 1. "claims": [...]
+    w.write_all(b"{\"claims\":[")?;
+    let mut first_claim = true;
+
     for (j, view) in views.iter().enumerate() {
-        let mut debt: BTreeMap<&str, usize> = DEBT.iter().map(|name| (*name, 0)).collect();
-        let mut grounds_of_claims = Vec::new();
-        let mut questions: BTreeMap<RecordId, BTreeSet<String>> = BTreeMap::new();
-        for row in view.rows.iter().filter(|row| row.kind == "question") {
-            let Some(about) = view.about(&row.id) else { continue };
-            if view.kind(&about) == Some("claim") {
-                debt.entry("questions_about_claims").and_modify(|n| *n += 1);
-                questions.entry(about).or_default().insert(to_hex(&row.id.0));
+        let mut debt = DebtCounts::default();
+        let mut grounds_of_claims: Vec<Vec<(usize, RecordId)>> = Vec::new();
+        let mut questions: BTreeMap<RecordId, BTreeSet<RecordId>> = BTreeMap::new();
+        let record_count = view.part.state.record_count();
+
+        for pos in 0..record_count {
+            let rec = view.part.state.record_at(pos);
+            if rec.kind != RecordKind::Question {
+                continue;
+            }
+            let Some(about) = view.about(pos) else { continue };
+            if view.kind(&about) == Some(RecordKind::Claim) {
+                debt.questions_about_claims += 1;
+                questions.entry(about).or_default().insert(rec.id);
             }
         }
-        for (position, row) in view.rows.iter().enumerate().filter(|(_, row)| row.kind == "claim") {
+
+        // Reusable per-claim scratch buffers to avoid repeated heap churn across 50k+ claims.
+        let mut seen: BTreeSet<RecordId> = BTreeSet::new();
+        let mut based_on: Vec<RecordId> = Vec::new();
+        let mut quoted: BTreeSet<(Option<&str>, Hash, usize, usize)> = BTreeSet::new();
+        let mut rests_on: Vec<RecordId> = Vec::new();
+        let mut far: Vec<(usize, RecordId)> = Vec::new();
+
+        for position in 0..record_count {
             let record = view.part.state.record_at(position);
+            if record.kind != RecordKind::Claim {
+                continue;
+            }
+            total_claims += 1;
+            let grounded = view.standing[position];
             let (frame, author) = view.part.accepted_by(position);
-            let mut seen = BTreeSet::new();
-            let based_on: Vec<RecordId> = record.based_on.iter().filter(|g| seen.insert(**g)).copied().collect();
-            // two observations of the same bytes of the same version are two grounds and one entry: no array of the report holds
-            // a duplicate (section 6)
-            let mut quoted = BTreeSet::new();
-            let quotes: Vec<Value> = based_on
-                .iter()
-                .filter(|g| view.kind(g) == Some("observe"))
-                .filter_map(|g| view.part.state.evidence_binding(g).map(|b| (g, b)))
-                .filter_map(|(g, (_, version, start, end))| {
-                    let doc_id = view.part.position(g).and_then(|p| view.part.state.record_at(p).doc_id.clone());
-                    quoted
-                        .insert((doc_id.clone(), version, start, end))
-                        .then(|| json!({"doc_id": doc_id, "version": to_hex(&version), "start": start, "end": end}))
-                })
-                .collect();
-            let rests_on: Vec<RecordId> = based_on.iter().filter(|g| view.kind(g) == Some("claim")).copied().collect();
-            let mut far: Vec<(usize, RecordId)> = based_on.iter().filter_map(|g| across.get(&(j, *g))).flatten().copied().collect();
-            far.sort_by(|a, b| utf16_order(views[a.0].name, views[b.0].name).then(a.1.cmp(&b.1)));
-            far.dedup();
-            let (dispute, dispute_links) = view.dispute(&row.id);
-            let (time, time_links) = view.time(&row.id);
-            let root_causes = if row.grounded { Vec::new() } else { view.root_causes(row.id) };
-            if !row.grounded {
-                debt.entry("affected").and_modify(|n| *n += 1);
+
+            seen.clear();
+            based_on.clear();
+            for g in &record.based_on {
+                if seen.insert(*g) {
+                    based_on.push(*g);
+                }
+            }
+
+            rests_on.clear();
+            for g in &based_on {
+                if view.kind(g) == Some(RecordKind::Claim) {
+                    rests_on.push(*g);
+                }
+            }
+
+            far.clear();
+            if !across.is_empty() {
+                for g in &based_on {
+                    if let Some(targets) = across.get(&(j, *g)) {
+                        far.extend(targets.iter().copied());
+                    }
+                }
+                far.sort_by(|a, b| utf16_order(views[a.0].name, views[b.0].name).then(a.1.cmp(&b.1)));
+                far.dedup();
+            }
+
+            let (dispute, dispute_indices) = view.dispute(&record.id);
+            let (time, time_indices) = view.time(&record.id);
+
+            if !grounded {
+                debt.affected += 1;
             }
             if dispute == "contested" {
-                debt.entry("contested").and_modify(|n| *n += 1);
-                contested.insert((j, row.id));
+                debt.contested += 1;
+                contested.insert((j, record.id));
             }
             if time == "stale" {
-                debt.entry("stale").and_modify(|n| *n += 1);
+                debt.stale += 1;
             }
-            claims.push(json!({
-                "journal": view.name,
-                "id": to_hex(&row.id.0),
-                "author": author,
-                "frame": frame,
-                "quotes": quotes,
-                "rests_on": rests_on.iter().map(|g| to_hex(&g.0)).collect::<Vec<_>>(),
-                "rests_on_across": far.iter().map(|(source, record)| json!({"journal": views[*source].name, "record": to_hex(&record.0)})).collect::<Vec<_>>(),
-                "questions": questions.get(&row.id).map(|q| q.iter().cloned().collect::<Vec<_>>()).unwrap_or_default(),
-                "support": if row.grounded { "grounded" } else { "affected" },
-                "root_causes": root_causes,
-                "dispute": dispute,
-                "dispute_links": dispute_links,
-                "time": time,
-                "time_links": time_links,
-            }));
-            grounds_of_claims.push(rests_on.into_iter().map(|g| (j, g)).chain(far).collect::<Vec<_>>());
+
+            if !first_claim {
+                w.write_all(b",")?;
+            }
+            first_claim = false;
+
+            // Claim keys in exact RFC 8785 / UTF-16 order:
+            // author, dispute, dispute_links, frame, id, journal, questions, quotes,
+            // rests_on, rests_on_across, root_causes, support, time, time_links
+            w.write_all(b"{\"author\":")?;
+            write_jcs_str(author, &mut w)?;
+
+            w.write_all(b",\"dispute\":")?;
+            write_jcs_str(dispute, &mut w)?;
+
+            w.write_all(b",\"dispute_links\":[")?;
+            for (k, &idx) in dispute_indices.iter().enumerate() {
+                if k > 0 {
+                    w.write_all(b",")?;
+                }
+                let link = &view.links[idx];
+                let other = if link.from == record.id { &link.to } else { &link.from };
+                view.write_link(&mut w, link, other)?;
+            }
+
+            write!(w, "],\"frame\":{frame},\"id\":")?;
+            write_hex_json(&mut w, &record.id.0)?;
+
+            w.write_all(b",\"journal\":")?;
+            write_jcs_str(view.name, &mut w)?;
+
+            w.write_all(b",\"questions\":[")?;
+            if let Some(qset) = questions.get(&record.id) {
+                for (k, qid) in qset.iter().enumerate() {
+                    if k > 0 {
+                        w.write_all(b",")?;
+                    }
+                    write_hex_json(&mut w, &qid.0)?;
+                }
+            }
+
+            w.write_all(b"],\"quotes\":[")?;
+            quoted.clear();
+            let mut first_quote = true;
+            for g in &based_on {
+                if view.kind(g) != Some(RecordKind::Observe) {
+                    continue;
+                }
+                let Some((_, version, start, end)) = view.part.state.evidence_binding(g) else { continue };
+                let doc_id = view.part.position(g).and_then(|p| view.part.state.record_at(p).doc_id.as_deref());
+                if quoted.insert((doc_id, version, start, end)) {
+                    if !first_quote {
+                        w.write_all(b",")?;
+                    }
+                    first_quote = false;
+                    // Quote keys in exact JCS order: doc_id, end, start, version
+                    w.write_all(b"{\"doc_id\":")?;
+                    match doc_id {
+                        Some(d) => write_jcs_str(d, &mut w)?,
+                        None => w.write_all(b"null")?,
+                    }
+                    write!(w, ",\"end\":{end},\"start\":{start},\"version\":")?;
+                    write_hex_json(&mut w, &version)?;
+                    w.write_all(b"}")?;
+                }
+            }
+
+            w.write_all(b"],\"rests_on\":[")?;
+            for (k, g) in rests_on.iter().enumerate() {
+                if k > 0 {
+                    w.write_all(b",")?;
+                }
+                write_hex_json(&mut w, &g.0)?;
+            }
+
+            w.write_all(b"],\"rests_on_across\":[")?;
+            for (k, &(source, rec_id)) in far.iter().enumerate() {
+                if k > 0 {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"{\"journal\":")?;
+                write_jcs_str(views[source].name, &mut w)?;
+                w.write_all(b",\"record\":")?;
+                write_hex_json(&mut w, &rec_id.0)?;
+                w.write_all(b"}")?;
+            }
+
+            w.write_all(b"],\"root_causes\":[")?;
+            if !grounded {
+                let causes = first_causes(&view.ungrounded, &view.ungrounded_index, record.id);
+                for (k, cause) in causes.into_iter().enumerate() {
+                    if k > 0 {
+                        w.write_all(b",")?;
+                    }
+                    let fate = view.part.state.quote_fate(&cause).unwrap_or(Value::Null);
+                    // Root cause keys in exact JCS order: reason, record
+                    w.write_all(b"{\"reason\":")?;
+                    write_jcs(&fate["cause"], &mut w)?;
+                    w.write_all(b",\"record\":")?;
+                    write_hex_json(&mut w, &cause.0)?;
+                    w.write_all(b"}")?;
+                }
+            }
+
+            w.write_all(if grounded { b"],\"support\":\"grounded\",\"time\":" } else { b"],\"support\":\"affected\",\"time\":" })?;
+            write_jcs_str(time, &mut w)?;
+
+            w.write_all(b",\"time_links\":[")?;
+            for (k, &idx) in time_indices.iter().enumerate() {
+                if k > 0 {
+                    w.write_all(b",")?;
+                }
+                let link = &view.links[idx];
+                view.write_link(&mut w, link, &link.from)?;
+            }
+            w.write_all(b"]}")?;
+
+            if !rests_on.is_empty() || !far.is_empty() {
+                let mut g = Vec::with_capacity(rests_on.len() + far.len());
+                g.extend(rests_on.iter().map(|id| (j, *id)));
+                g.extend(far.iter().copied());
+                grounds_of_claims.push(g);
+            }
         }
         claim_grounds.push(grounds_of_claims);
         counters.push(debt);
     }
-    let mut key_conflicts = Vec::new();
+    w.write_all(b"]")?;
+
+    // Compute key_conflicts and remaining debt counters before emitting cut_hash, debt, format, journals, key_conflicts, mode.
+    let mut key_conflicts: Vec<(&str, &str, Vec<String>)> = Vec::new();
     for (j, view) in views.iter().enumerate() {
         let found = view.key_conflicts();
-        counters[j].insert("key_conflicts", found.len());
-        counters[j].insert("rejected_submissions", view.part.rejected_submissions);
-        counters[j].insert("late_submissions", view.part.late_submissions);
-        counters[j].insert("resting_on_contested", claim_grounds[j].iter().filter(|grounds| grounds.iter().any(|g| contested.contains(g))).count());
+        counters[j].key_conflicts = found.len();
+        counters[j].rejected_submissions = view.part.rejected_submissions;
+        counters[j].late_submissions = view.part.late_submissions;
+        counters[j].resting_on_contested = claim_grounds[j].iter().filter(|grounds| grounds.iter().any(|g| contested.contains(g))).count();
         key_conflicts.extend(found);
     }
-    key_conflicts.sort_by(|a, b| {
-        let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
-        utf16_order(&text(a, "journal"), &text(b, "journal")).then(utf16_order(&text(a, "subject"), &text(b, "subject")))
-    });
-    let total: Map<String, Value> = DEBT.iter().map(|name| (name.to_string(), json!(counters.iter().map(|c| c[name]).sum::<usize>()))).collect();
-    let by_journal: Map<String, Value> = views.iter().zip(&counters).map(|(view, debt)| (view.name.to_string(), json!(debt))).collect();
-    let mut body = json!({
-        "format": REPORT_FORMAT,
-        "mode": "observe",
-        "cut_hash": cut_hash.map(|hash| to_hex(&hash)),
-        "journals": views.iter().map(|v| json!({"name": v.name, "seal_hash": to_hex(&v.part.seal_hash), "log_size": v.part.log_size})).collect::<Vec<_>>(),
-        "claims": claims,
-        "key_conflicts": key_conflicts,
-        "debt": {"total": total, "by_journal": by_journal},
-    });
-    body["report_hash"] = json!(to_hex(&report_hash(&body)));
-    body
+    key_conflicts.sort_by(|a, b| utf16_order(a.0, b.0).then(utf16_order(a.1, b.1)));
+
+    let mut total = DebtCounts::default();
+    for c in &counters {
+        total.affected += c.affected;
+        total.contested += c.contested;
+        total.key_conflicts += c.key_conflicts;
+        total.late_submissions += c.late_submissions;
+        total.questions_about_claims += c.questions_about_claims;
+        total.rejected_submissions += c.rejected_submissions;
+        total.resting_on_contested += c.resting_on_contested;
+        total.stale += c.stale;
+    }
+
+    // 2. "cut_hash"
+    w.write_all(b",\"cut_hash\":")?;
+    match cut_hash {
+        Some(h) => write_hex_json(&mut w, &h)?,
+        None => w.write_all(b"null")?,
+    }
+
+    // 3. "debt": {"by_journal": {...}, "total": {...}}
+    w.write_all(b",\"debt\":{\"by_journal\":{")?;
+    let mut journal_order: Vec<usize> = (0..views.len()).collect();
+    journal_order.sort_by(|&a, &b| utf16_order(views[a].name, views[b].name));
+    for (k, &j) in journal_order.iter().enumerate() {
+        if k > 0 {
+            w.write_all(b",")?;
+        }
+        write_jcs_str(views[j].name, &mut w)?;
+        w.write_all(b":")?;
+        counters[j].write_jcs(&mut w)?;
+    }
+    w.write_all(b"},\"total\":")?;
+    total.write_jcs(&mut w)?;
+    w.write_all(b"}")?;
+
+    // 4. "format"
+    w.write_all(b",\"format\":")?;
+    write_jcs_str(REPORT_FORMAT, &mut w)?;
+
+    // 5. "journals"
+    w.write_all(b",\"journals\":[")?;
+    let mut journals_json = Vec::with_capacity(views.len());
+    for (k, view) in views.iter().enumerate() {
+        if k > 0 {
+            w.write_all(b",")?;
+        }
+        // Journal entry keys in exact JCS order: log_size, name, seal_hash
+        write!(w, "{{\"log_size\":{},\"name\":", view.part.log_size)?;
+        write_jcs_str(view.name, &mut w)?;
+        w.write_all(b",\"seal_hash\":")?;
+        write_hex_json(&mut w, &view.part.seal_hash)?;
+        w.write_all(b"}")?;
+        journals_json.push(json!({"name": view.name, "seal_hash": to_hex(&view.part.seal_hash), "log_size": view.part.log_size}));
+    }
+    w.write_all(b"]")?;
+
+    // 6. "key_conflicts"
+    w.write_all(b",\"key_conflicts\":[")?;
+    for (k, (journal, subject, values)) in key_conflicts.iter().enumerate() {
+        if k > 0 {
+            w.write_all(b",")?;
+        }
+        w.write_all(b"{\"journal\":")?;
+        write_jcs_str(journal, &mut w)?;
+        w.write_all(b",\"subject\":")?;
+        write_jcs_str(subject, &mut w)?;
+        w.write_all(b",\"values\":[")?;
+        for (vi, val_jcs) in values.iter().enumerate() {
+            if vi > 0 {
+                w.write_all(b",")?;
+            }
+            w.write_all(val_jcs.as_bytes())?;
+        }
+        w.write_all(b"]}")?;
+    }
+    w.write_all(b"]")?;
+
+    // 7. "mode"
+    w.write_all(b",\"mode\":\"observe\"")?;
+
+    // 8. Finalize SHA-256 over the body without "report_hash" and write ,"report_hash":"<hex>"}
+    let (hash, bytes) = w.finish_with_report_hash()?;
+
+    Ok(ReportSummary { report_hash: hash, cut_hash, journals: journals_json, claims: total_claims, debt_total: total.to_json(), bytes })
 }

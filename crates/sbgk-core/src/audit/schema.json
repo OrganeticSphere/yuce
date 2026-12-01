@@ -9,7 +9,17 @@
     "strings": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/string"}},
     "basis": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/string"}},
     "stance": {"enum": ["reported", "confirmed", "refuted", "qualified", "superseded", "open", "unknown"]},
-    "date": {"type": ["integer", "null"], "minimum": 10101, "maximum": 99991231, "x-calendar": "YYYYMMDD", "x-integerRepresentation": true}
+    "date": {"type": ["integer", "null"], "minimum": 10101, "maximum": 99991231, "x-calendar": "YYYYMMDD", "x-integerRepresentation": true},
+    "conceptString": {"type": "string", "minLength": 1, "maxLength": 1024, "x-maxUtf8Bytes": 1024, "x-noControlCharacters": true, "$comment": "rules 4, 0.3.2: no control character, and a character that is no white space"},
+    "conceptText": {"type": "string", "minLength": 1, "maxLength": 240, "x-maxUtf8Bytes": 1024, "x-noControlCharacters": true},
+    "polarity": {"enum": ["asserted", "negated", "excluded"]},
+    "scope": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 32,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,63}$"},
+      "additionalProperties": {"type": "string", "minLength": 1, "x-maxUtf8Bytes": 256, "x-noControlCharacters": true, "$comment": "no white space at either end, single spaces only inside; compared byte for byte, nothing normalized"}
+    }
   },
   "oneOf": [
     {
@@ -37,7 +47,19 @@
         "object": {"$ref": "#/$defs/string"},
         "stance": {"$ref": "#/$defs/stance"},
         "as_of": {"$ref": "#/$defs/date"},
-        "based_on": {"$ref": "#/$defs/basis"}
+        "based_on": {"$ref": "#/$defs/basis"},
+        "concept_refs": {
+          "$comment": "rules 4, 0.3.2",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["concept", "polarity", "scope"],
+            "properties": {"concept": {"$ref": "#/$defs/conceptString"}, "polarity": {"$ref": "#/$defs/polarity"}, "scope": {"$ref": "#/$defs/scope"}}
+          }
+        }
       }
     },
     {
@@ -92,6 +114,57 @@
         "answer_ids": {"$ref": "#/$defs/strings"},
         "outcome": {"enum": ["answered", "unknown", "unresolved_conflict"]},
         "text": {"$ref": "#/$defs/text"}
+      }
+    },
+    {
+      "$comment": "rules 4, 0.3.2",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "local_id", "label"],
+      "properties": {
+        "kind": {"const": "concept"},
+        "local_id": {"$ref": "#/$defs/conceptString"},
+        "label": {"$ref": "#/$defs/conceptText"},
+        "aliases": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/conceptText"}}
+      }
+    },
+    {
+      "$comment": "rules 4, 0.3.2",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "local_id", "concept", "text", "based_on"],
+      "properties": {
+        "kind": {"const": "definition"},
+        "local_id": {"$ref": "#/$defs/conceptString"},
+        "concept": {"$ref": "#/$defs/conceptString"},
+        "text": {"$ref": "#/$defs/conceptText"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "based_on": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/conceptString"}}
+      }
+    },
+    {
+      "$comment": "rules 4, 0.3.2",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "local_id", "from", "to", "concept", "scope", "grounds"],
+      "properties": {
+        "kind": {"const": "same_as"},
+        "local_id": {"$ref": "#/$defs/conceptString"},
+        "from": {"$ref": "#/$defs/conceptString"},
+        "to": {"$ref": "#/$defs/conceptString"},
+        "concept": {"$ref": "#/$defs/conceptString"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "grounds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["record", "polarity"],
+            "properties": {"record": {"$ref": "#/$defs/conceptString"}, "polarity": {"const": "asserted"}}
+          }
+        }
       }
     }
   ]

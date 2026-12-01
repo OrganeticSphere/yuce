@@ -114,7 +114,9 @@ fn route(line: &str, o: &Opts) -> Route {
             }
         }
     }
-    Route::Forward(msg.to_string())
+    let is_submit = method == "tools/call" && msg["params"]["name"] == "audit_submit";
+    let lines = if is_submit { super::mcp::raw_submit_lines(line) } else { None };
+    Route::Forward(super::mcp::forward_json(&msg, lines))
 }
 
 fn emit(text: &str) {
@@ -234,6 +236,18 @@ mod tests {
         let raw = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
         assert!(matches!(route(raw, &opts(None, None)), Route::Forward(t) if t == raw));
         assert!(matches!(route("not json", &o), Route::Forward(t) if t == "not json"));
+    }
+
+    #[test]
+    fn the_bridge_passes_original_audit_lines_to_the_server() {
+        let raw = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"audit_submit","arguments":{"lines":[{"kind":"definition","local_id":"d","scope":{"area":"north","ar\u0065a":"south"}}]}}}"#;
+        let Route::Forward(forwarded) = route(raw, &opts(Some("test-token"), Some("agent"))) else { panic!("forward") };
+        let original = super::super::mcp::raw_submit_lines(raw).unwrap();
+        let carried = super::super::mcp::raw_submit_lines(&forwarded).unwrap();
+        assert_eq!(carried.get(), original.get());
+        let value: Value = serde_json::from_str(&forwarded).unwrap();
+        assert_eq!(value["params"]["arguments"]["agent_id"], "agent");
+        assert_eq!(value["params"]["_meta"]["auth_token"], "test-token");
     }
 
     #[test]

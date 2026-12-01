@@ -15,6 +15,7 @@
 
 mod answer_guidance;
 pub mod builder;
+pub mod consistency;
 pub mod cut;
 pub mod directives;
 pub mod follow;
@@ -66,9 +67,21 @@ pub enum RecordKind {
     Hypothesis,
     Question,
     Done,
+    /// Rules 4, 0.3.2 (`SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1`): a declared concept, named by its record id and never by its label.
+    Concept,
+    /// A definition of a declared concept, resting on quotes only.
+    Definition,
+    /// Two claims said to speak of one concept in one scope. It is a record of its own and makes no link.
+    SameAs,
 }
 
 impl RecordKind {
+    /// The kinds of 0.3.2. None of them is ever established or a proof: they stand or fall on their grounds and decide nothing
+    /// about a claim, an answer or a link (the specification, section 4.2).
+    pub fn is_concept_kind(self) -> bool {
+        matches!(self, RecordKind::Concept | RecordKind::Definition | RecordKind::SameAs)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             RecordKind::Observe => "observe",
@@ -77,6 +90,9 @@ impl RecordKind {
             RecordKind::Hypothesis => "hypothesis",
             RecordKind::Question => "question",
             RecordKind::Done => "done",
+            RecordKind::Concept => "concept",
+            RecordKind::Definition => "definition",
+            RecordKind::SameAs => "same_as",
         }
     }
 
@@ -88,6 +104,9 @@ impl RecordKind {
             "hypothesis" => RecordKind::Hypothesis,
             "question" => RecordKind::Question,
             "done" => RecordKind::Done,
+            "concept" => RecordKind::Concept,
+            "definition" => RecordKind::Definition,
+            "same_as" => RecordKind::SameAs,
             _ => return None,
         })
     }
@@ -204,6 +223,11 @@ pub enum Prior {
 pub trait AuditStore {
     /// Documents known to the session (`doc_id`s, in load order).
     fn docs(&self) -> Vec<String>;
+    /// 0.3.2: the store takes the concept records (`concept`, `definition`, `same_as`, `claim.concept_refs`), as the rules 4 of
+    /// the kernel do. The dispatcher reads the lines of those forms only then; under the rules 3 it reads every line as 0.3.1.
+    fn concept_records(&self) -> bool {
+        false
+    }
     fn document_label(&self, id: &str) -> String {
         id.to_string()
     }
@@ -275,6 +299,20 @@ pub trait AuditStore {
     fn submit_scoped_records_id(&mut self, id: &str, agent: &str, directive: &str, scope: &Scope, _issued: &[RecordId], lines: &[Value]) -> SubmitReport {
         self.submit_records_id(id, agent, directive, scope, lines)
     }
+    /// Dry-run of `submit_scoped_records_id` without mutating `self` or writing to a journal: judges `lines` by every rule of the
+    /// store so the dispatcher can drop lines the store would refuse before any `submit` frame is written. `None` falls back to
+    /// committing directly (for minimal compatibility test stores).
+    fn preview_scoped_records_id(
+        &self,
+        _id: &str,
+        _agent: &str,
+        _directive: &str,
+        _scope: &Scope,
+        _issued: &[RecordId],
+        _lines: &[Value],
+    ) -> Option<SubmitReport> {
+        None
+    }
     /// Records with `seq > cursor`, in order.
     fn records_since(&self, cursor: u64) -> Vec<RecordView>;
     /// The records from `cursor` on, in order, shared: what `records_since` gives, without a copy of each record where the store
@@ -304,7 +342,7 @@ pub trait AuditStore {
         self.record(id).is_some()
     }
     fn is_answer_support(&self, id: &RecordId) -> bool {
-        self.record(id).is_some_and(|r| !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done))
+        self.record(id).is_some_and(|r| !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done) && !r.kind.is_concept_kind())
     }
     /// The last record seq (0 when empty).
     fn head(&self) -> u64;

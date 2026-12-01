@@ -144,6 +144,82 @@ pub fn log_prefix_root(last_path: &[Hash]) -> Option<Hash> {
     Some(rest.iter().fold(*first, |right, left| sha256_parts(&[&[0x01], left, &right])))
 }
 
+fn log_head(leaves: &[Hash]) -> Hash {
+    match leaves {
+        [] => sha256(&[]),
+        [leaf] => *leaf,
+        _ => {
+            let k = split(leaves.len());
+            sha256_parts(&[&[0x01], &log_head(&leaves[..k]), &log_head(&leaves[k..])])
+        }
+    }
+}
+
+/// The RFC 6962 section 2.1.2 / RFC 9162 section 2.1.4.1 consistency proof that the log tree of `second_size` frames is an
+/// append-only extension of the log tree of `first_size` frames (`1 <= first_size <= second_size <= frame_hashes.len()`).
+pub fn log_consistency_proof(frame_hashes: &[Hash], first_size: usize, second_size: usize) -> Vec<Hash> {
+    assert!(first_size >= 1 && first_size <= second_size && second_size <= frame_hashes.len());
+    fn subproof(m: usize, leaves: &[Hash], complete: bool, out: &mut Vec<Hash>) {
+        let len = leaves.len();
+        if m == len {
+            if !complete {
+                out.push(log_head(leaves));
+            }
+            return;
+        }
+        let k = split(len);
+        if m <= k {
+            subproof(m, &leaves[..k], complete, out);
+            out.push(log_head(&leaves[k..]));
+        } else {
+            subproof(m - k, &leaves[k..], false, out);
+            out.push(log_head(&leaves[..k]));
+        }
+    }
+    let leaves: Vec<Hash> = frame_hashes[..second_size].iter().map(log_leaf).collect();
+    let mut out = Vec::new();
+    subproof(first_size, &leaves, true, &mut out);
+    out
+}
+
+/// Whether `proof` proves that the RFC 6962 log tree `(second_size, second_root)` is an append-only extension of
+/// `(first_size, first_root)` (RFC 9162 section 2.1.4.2).
+pub fn verify_log_consistency(first_size: usize, second_size: usize, first_root: &Hash, second_root: &Hash, proof: &[Hash]) -> bool {
+    if first_size == 0 || first_size > second_size {
+        return false;
+    }
+    if first_size == second_size {
+        return proof.is_empty() && first_root == second_root;
+    }
+    if proof.is_empty() {
+        return false;
+    }
+    let (mut fn_, mut sn) = (first_size - 1, second_size - 1);
+    while fn_ & 1 == 1 {
+        fn_ >>= 1;
+        sn >>= 1;
+    }
+    let (mut fr, mut sr, start) = if fn_ == 0 { (*first_root, *first_root, 0) } else { (proof[0], proof[0], 1) };
+    for c in &proof[start..] {
+        if sn == 0 {
+            return false;
+        }
+        if (fn_ & 1 == 1) || fn_ == sn {
+            fr = sha256_parts(&[&[0x01], c, &fr]);
+            sr = sha256_parts(&[&[0x01], c, &sr]);
+            while (fn_ & 1 == 0) && fn_ != 0 {
+                fn_ >>= 1;
+                sn >>= 1;
+            }
+        } else {
+            sr = sha256_parts(&[&[0x01], &sr, c]);
+        }
+        fn_ >>= 1;
+        sn >>= 1;
+    }
+    sn == 0 && fr == *first_root && sr == *second_root
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +234,36 @@ mod tests {
             assert_eq!(log_prefix_root(&path), Some(log_root(&l[..n - 1])), "{n} frames");
             assert!(verify_log_path(&l[n - 1], n - 1, n, &path, &log_root(&l[..n])));
         }
+    }
+
+    #[test]
+    fn consistency_proofs_verify_for_all_pairs_up_to_33_and_refuse_every_tamper() {
+        let l = leaves(33);
+        for n in 1..=33 {
+            let rn = log_root(&l[..n]);
+            for m in 1..=n {
+                let rm = log_root(&l[..m]);
+                let p = log_consistency_proof(&l, m, n);
+                assert!(verify_log_consistency(m, n, &rm, &rn, &p), "m={m} n={n}");
+                if m == n {
+                    assert!(p.is_empty());
+                    assert!(!verify_log_consistency(m, n, &rm, &rn, &[rm]));
+                } else {
+                    assert!(!verify_log_consistency(m, n, &rm, &rn, &[]));
+                    for i in 0..p.len() {
+                        let mut bad = p.clone();
+                        bad[i][0] ^= 0x80;
+                        assert!(!verify_log_consistency(m, n, &rm, &rn, &bad), "tamper m={m} n={n} i={i}");
+                    }
+                    assert!(!verify_log_consistency(m, n, &rm, &rn, &p[..p.len() - 1]), "truncated m={m} n={n}");
+                    let mut extra = p.clone();
+                    extra.push(rm);
+                    assert!(!verify_log_consistency(m, n, &rm, &rn, &extra), "extra m={m} n={n}");
+                }
+            }
+        }
+        assert!(!verify_log_consistency(0, 3, &log_root(&[]), &log_root(&l[..3]), &[]));
+        assert!(!verify_log_consistency(5, 3, &log_root(&l[..5]), &log_root(&l[..3]), &[]));
     }
 
     fn leaves(n: usize) -> Vec<Hash> {

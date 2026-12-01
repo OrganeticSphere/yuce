@@ -44,6 +44,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Name the build
         shell: bash
         # a manual run from a branch such as claude/x has a slash in its ref name: not valid in file or artifact names
@@ -55,8 +59,18 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for t in ${{ matrix.targets }}; do
-            cargo build --release --locked -p sbgk-cli --target "$t"
+            if [[ "$t" == "aarch64-apple-darwin" ]]; then
+              MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p sbgk-cli --target "$t"
+            elif [[ "$t" == "x86_64-apple-darwin" ]]; then
+              MACOSX_DEPLOYMENT_TARGET=10.12 cargo build --release --locked -p sbgk-cli --target "$t"
+            else
+              cargo build --release --locked -p sbgk-cli --target "$t"
+            fi
             ext=""; [[ "$t" == *windows* ]] && ext=".exe"
+            if [[ "$t" == "x86_64-unknown-linux-gnu" ]]; then
+              echo "Required GLIBC versions in target/$t/release/yuce:"
+              readelf --version-info "target/$t/release/yuce" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -uV
+            fi
             name="yuce-${BUILD_NAME}-${t}"
             mkdir -p "dist/$name"
             cp "target/$t/release/sbgk$ext" "target/$t/release/yuce$ext" LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md "dist/$name/"
@@ -71,6 +85,8 @@ jobs:
               tar -C dist -czf "dist/$name.tar.gz" "$name"
             fi
             rm -rf "dist/$name"
+            # package the matching PEP 427 Python wheel bundling the native `yuce` server/CLI
+            python -I scripts/build_python_wheel.py --target "$t" --binary "target/$t/release/yuce$ext" --out dist
           done
           # the sums are written outside dist first, so the file does not list itself
           (cd dist && for f in *; do sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; done) > "$RUNNER_TEMP/sums.txt"

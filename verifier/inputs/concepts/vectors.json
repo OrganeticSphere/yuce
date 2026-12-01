@@ -1,0 +1,5496 @@
+{
+  "format": "yuce-concepts-vectors/1",
+  "spec": "SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1 (draft 2)",
+  "generated_at": "2026-12-01",
+  "vector_count": 46,
+  "vectors": [
+    {
+      "id": "V-CON-01",
+      "category": "positive",
+      "description": "Happy path: observe (2 docs), concept with aliases, byte-bound definition with scope, two claims with matching asserted concept_refs, same_as grounded on observe + definition",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T1",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa1",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "def_baicalin",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+            "1a0d883d3590e1f39870a9adf4da8b0e7e50b5574e117d7e09e391f728b45b26",
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1"
+          ],
+          "records_root": "64d2e06d0d06ea01c3fcbaffd23bec7cc4202f5996c338a6ac21a73643a9881f"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "64d2e06d0d06ea01c3fcbaffd23bec7cc4202f5996c338a6ac21a73643a9881f"
+        ],
+        "j4a_status_rows": [
+          [
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "1a0d883d3590e1f39870a9adf4da8b0e7e50b5574e117d7e09e391f728b45b26",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "definition",
+            true,
+            false,
+            []
+          ],
+          [
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1",
+            "same_as",
+            true,
+            false,
+            []
+          ]
+        ],
+        "j4a_status_hash": "4472f69ffe082cfd0a4a3c78ef3d94a875d929169da09df4fcc1cb552a1920b1",
+        "j4a_dependencies": [
+          [
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f"
+          ],
+          [
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1",
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093"
+          ],
+          [
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7"
+          ],
+          [
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1",
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0"
+          ],
+          [
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1",
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa"
+          ],
+          [
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff"
+          ],
+          [
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7"
+          ]
+        ],
+        "j4a_dependencies_hash": "99c1f2524b6c7003e2823dca719e28452f540df1bfb8481a3e752c12bc2bb549"
+      }
+    },
+    {
+      "id": "V-CON-02",
+      "category": "positive",
+      "description": "Domain-neutral non-biomedical profile using axes {fiscal_year, jurisdiction}",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "filing.txt": "Filing 2026-Q1 (EU): Consolidated Tier-1 capital ratio under EU CRR3 reached 14.8% in fiscal year 2026. Filing 2026-Q2 (EU): Under EU CRR3 rules for fiscal year 2026, Tier-1 capital ratio stood at 14.8%."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "auditor_eu",
+          "directive": "T_FIN",
+          "scope": {
+            "docs": [
+              "filing.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "filing.txt",
+              "exact_quote": "Consolidated Tier-1 capital ratio under EU CRR3 reached 14.8% in fiscal year 2026."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "filing.txt",
+              "exact_quote": "Under EU CRR3 rules for fiscal year 2026, Tier-1 capital ratio stood at 14.8%."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_t1",
+              "label": "Tier-1 capital ratio"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Q1 Tier-1 capital ratio under EU CRR3 was 14.8%.",
+              "subject": "Tier-1 capital ratio",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_t1",
+                  "polarity": "asserted",
+                  "scope": {
+                    "fiscal_year": "2026",
+                    "jurisdiction": "EU"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Q2 Tier-1 capital ratio under EU CRR3 was 14.8%.",
+              "subject": "Tier-1 capital ratio",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_t1",
+                  "polarity": "asserted",
+                  "scope": {
+                    "fiscal_year": "2026",
+                    "jurisdiction": "EU"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa1",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_t1",
+              "scope": {
+                "fiscal_year": "2026",
+                "jurisdiction": "EU"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "a9a7a8aa271b5780f9acf8f481f799a43d664a374501a79b6fb6c9ad8db5f064",
+            "0f4327642be8a8c1fd8670ff0e5c3956385a461586d44d1669e5bfce0dd6732a",
+            "64c31dad5a0d0f73ce32d51e0929d30c544da5d6eae14645b06553884a358b62",
+            "52dabe64eba3bcdff91aec504383234e06fa258cf76316ecaa039e1ba6b56e83",
+            "2736a2c90a10bde448ffe8c2af994927687db5806524b277d19aa673cb1e4019",
+            "471fda0baf4d565647fed2b95dabfc276dea0a384f82aa4625b20866a857f856"
+          ],
+          "records_root": "88f379fc35bcf0e45d837c00bc0ec4784da69ff6377dc5330f34c61dcc222537"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "88f379fc35bcf0e45d837c00bc0ec4784da69ff6377dc5330f34c61dcc222537"
+        ],
+        "j4a_status_rows": [
+          [
+            "a9a7a8aa271b5780f9acf8f481f799a43d664a374501a79b6fb6c9ad8db5f064",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "0f4327642be8a8c1fd8670ff0e5c3956385a461586d44d1669e5bfce0dd6732a",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "64c31dad5a0d0f73ce32d51e0929d30c544da5d6eae14645b06553884a358b62",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "52dabe64eba3bcdff91aec504383234e06fa258cf76316ecaa039e1ba6b56e83",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "2736a2c90a10bde448ffe8c2af994927687db5806524b277d19aa673cb1e4019",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "471fda0baf4d565647fed2b95dabfc276dea0a384f82aa4625b20866a857f856",
+            "same_as",
+            true,
+            false,
+            []
+          ]
+        ],
+        "j4a_status_hash": "a55f49608d7ead2b137eb8bbcf863940ed5025cb16a32e60c4a2bdf3a129db53",
+        "j4a_dependencies": [
+          [
+            "2736a2c90a10bde448ffe8c2af994927687db5806524b277d19aa673cb1e4019",
+            "0f4327642be8a8c1fd8670ff0e5c3956385a461586d44d1669e5bfce0dd6732a"
+          ],
+          [
+            "471fda0baf4d565647fed2b95dabfc276dea0a384f82aa4625b20866a857f856",
+            "0f4327642be8a8c1fd8670ff0e5c3956385a461586d44d1669e5bfce0dd6732a"
+          ],
+          [
+            "471fda0baf4d565647fed2b95dabfc276dea0a384f82aa4625b20866a857f856",
+            "2736a2c90a10bde448ffe8c2af994927687db5806524b277d19aa673cb1e4019"
+          ],
+          [
+            "471fda0baf4d565647fed2b95dabfc276dea0a384f82aa4625b20866a857f856",
+            "52dabe64eba3bcdff91aec504383234e06fa258cf76316ecaa039e1ba6b56e83"
+          ],
+          [
+            "471fda0baf4d565647fed2b95dabfc276dea0a384f82aa4625b20866a857f856",
+            "a9a7a8aa271b5780f9acf8f481f799a43d664a374501a79b6fb6c9ad8db5f064"
+          ],
+          [
+            "52dabe64eba3bcdff91aec504383234e06fa258cf76316ecaa039e1ba6b56e83",
+            "a9a7a8aa271b5780f9acf8f481f799a43d664a374501a79b6fb6c9ad8db5f064"
+          ]
+        ],
+        "j4a_dependencies_hash": "5f6469180c3ac3ffb99d7dfc6be6edc27551a33eddd6626ab6e34e05cda57e2e"
+      }
+    },
+    {
+      "id": "V-CON-03",
+      "category": "positive",
+      "description": "Multi-scope contrast claim holding excluded heart scope and asserted brain scope for same concept; same_as on asserted brain scope passes",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "brain_a.txt": "Study C (Brain BMECs OGD, G2 H15): In brain microvascular endothelial cells (BMECs) subjected to oxygen-glucose deprivation (OGD), baicalin reduced hypoxic endothelial injury.",
+        "brain_b.txt": "Replication: In brain BMECs under OGD, baicalin reduced injury, unlike heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_b",
+          "directive": "T_CONTRAST",
+          "scope": {
+            "docs": [
+              "brain_a.txt",
+              "brain_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "brain_a.txt",
+              "exact_quote": "In brain microvascular endothelial cells (BMECs) subjected to oxygen-glucose deprivation (OGD), baicalin reduced hypoxic endothelial injury."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "brain_b.txt",
+              "exact_quote": "In brain BMECs under OGD, baicalin reduced injury, unlike heart CMECs."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin reduced hypoxic injury in brain BMECs under OGD.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "BMECs",
+                    "model": "OGD",
+                    "organ": "brain"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin reduced injury in brain BMECs under OGD rather than heart CMECs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "excluded",
+                  "scope": {
+                    "cell": "CMECs",
+                    "organ": "heart"
+                  }
+                },
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "BMECs",
+                    "model": "OGD",
+                    "organ": "brain"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa1",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "cell": "BMECs",
+                "model": "OGD",
+                "organ": "brain"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "4c65ddfd0c8fe2eebc79c1d1bda48d3399a8a80c337c8cd3ab6c02901a1a917f",
+            "4d43cf14bfc8e2d8248881062d682991d1b3754bb3f5a246bea1a7b68afb0a98",
+            "a39cb02db73d1273cfef45ea105f00a5cf77887b900655d7336c6e69c45c3f77",
+            "845c241b8289c8d62f12132427e6844f607024a721bf95bfc6fcfe1a00bca3ea",
+            "7e38c5194f60719e0543875e2b5dde3eae02d7f21af4ac7d143cbff95e73d978",
+            "fb462269722ed475da196034cde0afdd89da49f796346e926cab0281770928a6"
+          ],
+          "records_root": "c06ae441270a922abeca588e9a7dec4fa3a41d38c18d23ae9f2b11a6078bbc32"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "c06ae441270a922abeca588e9a7dec4fa3a41d38c18d23ae9f2b11a6078bbc32"
+        ],
+        "j4a_status_rows": [
+          [
+            "4c65ddfd0c8fe2eebc79c1d1bda48d3399a8a80c337c8cd3ab6c02901a1a917f",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "4d43cf14bfc8e2d8248881062d682991d1b3754bb3f5a246bea1a7b68afb0a98",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "a39cb02db73d1273cfef45ea105f00a5cf77887b900655d7336c6e69c45c3f77",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "845c241b8289c8d62f12132427e6844f607024a721bf95bfc6fcfe1a00bca3ea",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "7e38c5194f60719e0543875e2b5dde3eae02d7f21af4ac7d143cbff95e73d978",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "fb462269722ed475da196034cde0afdd89da49f796346e926cab0281770928a6",
+            "same_as",
+            true,
+            false,
+            []
+          ]
+        ],
+        "j4a_status_hash": "bc1cf16c83808b34a6ce635594e4abedc7844137e74544ef7ed34b620df1e49b",
+        "j4a_dependencies": [
+          [
+            "7e38c5194f60719e0543875e2b5dde3eae02d7f21af4ac7d143cbff95e73d978",
+            "4d43cf14bfc8e2d8248881062d682991d1b3754bb3f5a246bea1a7b68afb0a98"
+          ],
+          [
+            "845c241b8289c8d62f12132427e6844f607024a721bf95bfc6fcfe1a00bca3ea",
+            "4c65ddfd0c8fe2eebc79c1d1bda48d3399a8a80c337c8cd3ab6c02901a1a917f"
+          ],
+          [
+            "fb462269722ed475da196034cde0afdd89da49f796346e926cab0281770928a6",
+            "4c65ddfd0c8fe2eebc79c1d1bda48d3399a8a80c337c8cd3ab6c02901a1a917f"
+          ],
+          [
+            "fb462269722ed475da196034cde0afdd89da49f796346e926cab0281770928a6",
+            "4d43cf14bfc8e2d8248881062d682991d1b3754bb3f5a246bea1a7b68afb0a98"
+          ],
+          [
+            "fb462269722ed475da196034cde0afdd89da49f796346e926cab0281770928a6",
+            "7e38c5194f60719e0543875e2b5dde3eae02d7f21af4ac7d143cbff95e73d978"
+          ],
+          [
+            "fb462269722ed475da196034cde0afdd89da49f796346e926cab0281770928a6",
+            "845c241b8289c8d62f12132427e6844f607024a721bf95bfc6fcfe1a00bca3ea"
+          ]
+        ],
+        "j4a_dependencies_hash": "a4058a65121933b8d7b62d03aee5ea7b3cc0ddcf0db2a525fd8bfbc912ea471b"
+      }
+    },
+    {
+      "id": "V-CON-04",
+      "category": "positive",
+      "description": "Global definition without optional scope, concept without aliases, and short @<16-hex> cross-actor reference",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_1",
+          "directive": "T1",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            }
+          ],
+          "accepted": [
+            "13b15f09396bfb6d40d6f7fd6ceaf14a1540d904462399b839e700a9e4ff5ab9",
+            "b4bc78b1bb24ed75cea89e0f491594593b1613ca2a4ecb3b5d6e18be941633f8"
+          ],
+          "records_root": "00217a8bf197179709750c6115dd0255ccdaba58c01086e64392d4b88b521bb1"
+        },
+        {
+          "op": "submit",
+          "actor": "agent_2",
+          "directive": "T2",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "definition",
+              "local_id": "def_global",
+              "concept": "@b4bc78b1bb24ed75",
+              "text": "Baicalin is a flavonoid glycoside from Scutellaria baicalensis.",
+              "based_on": [
+                "@13b15f09396bfb6d"
+              ]
+            }
+          ],
+          "accepted": [
+            "c6bd09f4119f8d515de64406bb3921d2e74f052c637be26cbd5b2c140f5be798"
+          ],
+          "records_root": "a47afc0657c2228279c233428c741b5e0ad9f79a346d43c588ebdc7ee5dd88a7"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "00217a8bf197179709750c6115dd0255ccdaba58c01086e64392d4b88b521bb1",
+          "a47afc0657c2228279c233428c741b5e0ad9f79a346d43c588ebdc7ee5dd88a7"
+        ],
+        "j4a_status_rows": [
+          [
+            "13b15f09396bfb6d40d6f7fd6ceaf14a1540d904462399b839e700a9e4ff5ab9",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "b4bc78b1bb24ed75cea89e0f491594593b1613ca2a4ecb3b5d6e18be941633f8",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "c6bd09f4119f8d515de64406bb3921d2e74f052c637be26cbd5b2c140f5be798",
+            "definition",
+            true,
+            false,
+            []
+          ]
+        ],
+        "j4a_status_hash": "4896cfc205f9bdc128b647372c06aab45979b28aaa686fe8e407a963540ef487",
+        "j4a_dependencies": [
+          [
+            "c6bd09f4119f8d515de64406bb3921d2e74f052c637be26cbd5b2c140f5be798",
+            "13b15f09396bfb6d40d6f7fd6ceaf14a1540d904462399b839e700a9e4ff5ab9"
+          ]
+        ],
+        "j4a_dependencies_hash": "fa6fd0b69eff5eedf4fd91c9f0b33ad3d683add4cff43c2a0f63cdacd3a6b38e"
+      }
+    },
+    {
+      "id": "V-CON-05",
+      "category": "positive",
+      "description": "J4a isolation: revoking o3 causes c2 and same_as to fall (grounded=false) while c1 stays grounded=true, established=true",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T1",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa1",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o3",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+            "1a0d883d3590e1f39870a9adf4da8b0e7e50b5574e117d7e09e391f728b45b26",
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "d58c3019fc4c5c5bfaffcef0af5ddda6960d946f6e3947a321637e3c85810160"
+          ],
+          "records_root": "b41adc5f713b725ae1a9c311828b398025051e34e989fab60ba50de3eb4f2645"
+        },
+        {
+          "op": "revoke_text",
+          "doc_id": "study_b.txt",
+          "exact_quote": "attenuated hypoxia-induced ferroptosis",
+          "records_root": "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "b41adc5f713b725ae1a9c311828b398025051e34e989fab60ba50de3eb4f2645",
+          "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41"
+        ],
+        "j4a_status_rows": [
+          [
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+            "observe",
+            false,
+            false,
+            []
+          ],
+          [
+            "1a0d883d3590e1f39870a9adf4da8b0e7e50b5574e117d7e09e391f728b45b26",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "definition",
+            true,
+            false,
+            []
+          ],
+          [
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "claim",
+            false,
+            false,
+            [
+              "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff"
+            ]
+          ],
+          [
+            "d58c3019fc4c5c5bfaffcef0af5ddda6960d946f6e3947a321637e3c85810160",
+            "same_as",
+            false,
+            false,
+            [
+              "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+              "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0"
+            ]
+          ]
+        ],
+        "j4a_status_hash": "2ff203871d2c3516c6ee1706e29596417f59fdb67cc856a39733cc55716d02bf",
+        "j4a_dependencies": [
+          [
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f"
+          ],
+          [
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff"
+          ],
+          [
+            "d58c3019fc4c5c5bfaffcef0af5ddda6960d946f6e3947a321637e3c85810160",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff"
+          ],
+          [
+            "d58c3019fc4c5c5bfaffcef0af5ddda6960d946f6e3947a321637e3c85810160",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7"
+          ],
+          [
+            "d58c3019fc4c5c5bfaffcef0af5ddda6960d946f6e3947a321637e3c85810160",
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0"
+          ],
+          [
+            "d58c3019fc4c5c5bfaffcef0af5ddda6960d946f6e3947a321637e3c85810160",
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa"
+          ],
+          [
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7"
+          ]
+        ],
+        "j4a_dependencies_hash": "72bd6ddf1b877a35cd2d5a422e27a413e5ef419f6d0c5398968ef9fb4332cc3a"
+      }
+    },
+    {
+      "id": "V-CON-06",
+      "category": "compatibility",
+      "description": "Legacy 0.3.1 journal using builder add_link { rel: 'same_as' } and set_link_status without new records (legacy_v031_accepts: true)",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_legacy",
+          "directive": "T_OLD",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ]
+            }
+          ],
+          "accepted": [
+            "6c6747a68efa691df61efb2f628ca1d3ee4d0a1826dab1bf421a923438a75377",
+            "a636b6bfe37b8bda462f50e1d244732fdcaa9537fe2dd97c1700e26b5abacec6",
+            "00f94e172b6babe3f794acab76f52aea866d60409aebfcf53512ef1c97dc6e01",
+            "e7a69fab41d7977e27d927115df1cc074833fc7b5ce8951462e745a713dd87f7"
+          ],
+          "records_root": "ba597380c345f9535e74ee4dae43cc2d753d2a875fbd81e9d742db38f7939b66"
+        },
+        {
+          "op": "add_link",
+          "from": "00f94e172b6babe3f794acab76f52aea866d60409aebfcf53512ef1c97dc6e01",
+          "rel": "same_as",
+          "to": "e7a69fab41d7977e27d927115df1cc074833fc7b5ce8951462e745a713dd87f7",
+          "basis": [
+            "6c6747a68efa691df61efb2f628ca1d3ee4d0a1826dab1bf421a923438a75377",
+            "a636b6bfe37b8bda462f50e1d244732fdcaa9537fe2dd97c1700e26b5abacec6"
+          ],
+          "records_root": "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41"
+        },
+        {
+          "op": "set_link_status",
+          "link": "b411d2d0ee1e6179c470bba2282e8a14a54349e48f76554a8972299793c81af2",
+          "status": "accepted",
+          "basis": [
+            "6c6747a68efa691df61efb2f628ca1d3ee4d0a1826dab1bf421a923438a75377"
+          ],
+          "records_root": "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": true,
+        "j3_frame_roots": [
+          "ba597380c345f9535e74ee4dae43cc2d753d2a875fbd81e9d742db38f7939b66",
+          "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41",
+          "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41"
+        ],
+        "j4a_status_rows": [
+          [
+            "6c6747a68efa691df61efb2f628ca1d3ee4d0a1826dab1bf421a923438a75377",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "a636b6bfe37b8bda462f50e1d244732fdcaa9537fe2dd97c1700e26b5abacec6",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "00f94e172b6babe3f794acab76f52aea866d60409aebfcf53512ef1c97dc6e01",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "e7a69fab41d7977e27d927115df1cc074833fc7b5ce8951462e745a713dd87f7",
+            "claim",
+            true,
+            true,
+            []
+          ]
+        ],
+        "j4a_status_hash": "1afa011f60b3ca4c7bdfecfaaa7edeedac1d561498535fbcfbd4e46dbfc92b57",
+        "j4a_dependencies": [
+          [
+            "00f94e172b6babe3f794acab76f52aea866d60409aebfcf53512ef1c97dc6e01",
+            "6c6747a68efa691df61efb2f628ca1d3ee4d0a1826dab1bf421a923438a75377"
+          ],
+          [
+            "e7a69fab41d7977e27d927115df1cc074833fc7b5ce8951462e745a713dd87f7",
+            "a636b6bfe37b8bda462f50e1d244732fdcaa9537fe2dd97c1700e26b5abacec6"
+          ]
+        ],
+        "j4a_dependencies_hash": "b642b39046023b4e4c56241744a52768ae58d544f626bba3ea5b04a12e24da4b"
+      }
+    },
+    {
+      "id": "V-CON-07",
+      "category": "positive",
+      "description": "Cross-journal linkage via delivered yuce-export/1 document: observe quotes exported claim paragraph, local proxy claim + intra-journal same_as",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "export_from_a.txt": "yuce-export/1 run=journal_a seal=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb records=1\n\nRecord aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs. Quotes: [study_a.txt] \"baicalin inhibited ACSL4-mediated ferroptosis\"\n",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_b",
+          "directive": "T_XJOURNAL",
+          "scope": {
+            "docs": [
+              "export_from_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o_exp",
+              "doc_id": "export_from_a.txt",
+              "exact_quote": "Record aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o_local",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_b",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c_proxy_a",
+              "text": "Exported Journal A claim: baicalin inhibited ferroptosis in hypoxic heart CMECs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o_exp"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_b",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c_local_b",
+              "text": "Local Journal B claim: baicalin attenuated hypoxia ferroptosis in heart CMECs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o_local"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_b",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_cross",
+              "from": "c_proxy_a",
+              "to": "c_local_b",
+              "concept": "cpt_b",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o_exp",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o_local",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "5cbbdb15aa614e15d0e93691efcee8d66250ab03ea142ff98645626b3655e37d",
+            "78099d2a8e7b1cf04ee31920ff23ae6c820a61b54b7da8661a5735e0b03c9fa9",
+            "af11c55fd3cbebb00d47d3d3f4bb22d9ac620396dfa2eee16e8f540bb73fd7a9",
+            "97e0fbecd7355054e7e69d6bf945844054ead63920fc82fdfcb5823136d92687",
+            "710314a08d6ff5cec1661dfb4a81383e0e77923ae997364452f09b45eb40e347",
+            "c2b8d47e27942e424a476e0c82057441bb202cfcba2d8175dbee0aa84528d795"
+          ],
+          "records_root": "6a82ead8f53f0ef8e1335b00f983cd2126bdb11c8bb5b32292b40f412799d3ac"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "6a82ead8f53f0ef8e1335b00f983cd2126bdb11c8bb5b32292b40f412799d3ac"
+        ],
+        "j4a_status_rows": [
+          [
+            "5cbbdb15aa614e15d0e93691efcee8d66250ab03ea142ff98645626b3655e37d",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "78099d2a8e7b1cf04ee31920ff23ae6c820a61b54b7da8661a5735e0b03c9fa9",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "af11c55fd3cbebb00d47d3d3f4bb22d9ac620396dfa2eee16e8f540bb73fd7a9",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "97e0fbecd7355054e7e69d6bf945844054ead63920fc82fdfcb5823136d92687",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "710314a08d6ff5cec1661dfb4a81383e0e77923ae997364452f09b45eb40e347",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "c2b8d47e27942e424a476e0c82057441bb202cfcba2d8175dbee0aa84528d795",
+            "same_as",
+            true,
+            false,
+            []
+          ]
+        ],
+        "j4a_status_hash": "4bdaf4669c24bc6e0b1e158bc18edf9580b925a7861e4aa5aab01361e49ee1d5",
+        "j4a_dependencies": [
+          [
+            "710314a08d6ff5cec1661dfb4a81383e0e77923ae997364452f09b45eb40e347",
+            "78099d2a8e7b1cf04ee31920ff23ae6c820a61b54b7da8661a5735e0b03c9fa9"
+          ],
+          [
+            "97e0fbecd7355054e7e69d6bf945844054ead63920fc82fdfcb5823136d92687",
+            "5cbbdb15aa614e15d0e93691efcee8d66250ab03ea142ff98645626b3655e37d"
+          ],
+          [
+            "c2b8d47e27942e424a476e0c82057441bb202cfcba2d8175dbee0aa84528d795",
+            "5cbbdb15aa614e15d0e93691efcee8d66250ab03ea142ff98645626b3655e37d"
+          ],
+          [
+            "c2b8d47e27942e424a476e0c82057441bb202cfcba2d8175dbee0aa84528d795",
+            "710314a08d6ff5cec1661dfb4a81383e0e77923ae997364452f09b45eb40e347"
+          ],
+          [
+            "c2b8d47e27942e424a476e0c82057441bb202cfcba2d8175dbee0aa84528d795",
+            "78099d2a8e7b1cf04ee31920ff23ae6c820a61b54b7da8661a5735e0b03c9fa9"
+          ],
+          [
+            "c2b8d47e27942e424a476e0c82057441bb202cfcba2d8175dbee0aa84528d795",
+            "97e0fbecd7355054e7e69d6bf945844054ead63920fc82fdfcb5823136d92687"
+          ]
+        ],
+        "j4a_dependencies_hash": "52aa4b52b0fcb2cea9eda4e92a61de33bf53f94bd3643d0afa254dca5254a157"
+      }
+    },
+    {
+      "id": "V-CON-08",
+      "category": "negative",
+      "description": "G2 trap H15: same substance (baicalin) and hypoxia, different organ/model/cell (heart CMECs vs brain BMECs OGD)",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_c.txt": "Study C (Brain BMECs OGD, G2 H15): In brain microvascular endothelial cells (BMECs) subjected to oxygen-glucose deprivation (OGD), baicalin reduced hypoxic endothelial injury."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_H15",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_c.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_c.txt",
+              "exact_quote": "In brain microvascular endothelial cells (BMECs) subjected to oxygen-glucose deprivation (OGD), baicalin reduced hypoxic endothelial injury."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c_heart",
+              "text": "Baicalin reduced hypoxic injury in heart CMECs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c_brain",
+              "text": "Baicalin reduced hypoxic injury in brain BMECs under OGD.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "BMECs",
+                    "model": "OGD",
+                    "organ": "brain"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_h15",
+              "from": "c_heart",
+              "to": "c_brain",
+              "concept": "cpt",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "ee4a77a657a801f538307744b9d902819887ff7ebd402abe17b4dbcc2487860e",
+            "d1f3718844577ce6afdd1dde312e3f01e62809aa192e7df4ad3cec0174c1d88e",
+            "c0d24da79d229792dbe0e813dc9845228952e0b5ce87bd5b9d58d699b510e1c6",
+            "5a5a5198e2bc0e998d36f85ed837b33a94115c1ca0d0fd953f129799a784ba6a",
+            "4492a7282a4bce7b6b9ccd8905e0cd02db6a92bde51f8e2fcbfea57b6bf2ae71",
+            "4ea6992de8f171edfbfe61a0b389c29ca9d057bfdcf5558eed00041c9e5b3c8c"
+          ],
+          "records_root": "d916940ac8775e9cd07bf28eaf92654ba5b416f8544047fe17f239dc1faf9297"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_SCOPE_MISMATCH",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-09",
+      "category": "negative",
+      "description": "Extra axis in endpoint claim scope ({cell, model, organ} vs same_as {model, organ})",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EXTRA_AXIS",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "baicalin attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim 1.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Claim 2 with extra cell axis.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "27cfe4a43073ff57c91d9da6778212e63fa6ddf41f617e940e650a3b62988ae0",
+            "072b23161b34a3e72a3254b5ad732fcfa9814d88b0192c982c345e288a822d8c",
+            "b04d1d9fa31894f6a56b4fc8c5b48ff82e376379322b980a16efd53bc9977a68",
+            "e428efb97e6c76c50f9672709e082723e8acf0643c3fe6c0cca4ce0f46cd66c3",
+            "fef07bcfbafa25649cc6b6452d07c7f34756332af6432cb7562001319d52fd6c",
+            "e70c2e717c31ff56f4a31884ac3a49236df73667f753743a93c04d95a0b1d8c8"
+          ],
+          "records_root": "a50cd826dabd11059b2a8d3065cb4ad094e3e40ee6b43341575b84e599dd895e"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_SCOPE_MISMATCH",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-10",
+      "category": "negative",
+      "description": "Missing axis in endpoint claim scope ({model, organ} vs same_as {cell, model, organ})",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_MISS_AXIS",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "baicalin attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim 1 missing cell axis.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Claim 2.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "2590250ee9fe7580ef147e2a12e385f29572dd75b91cf5b6f4ff29b785532f61",
+            "57aea6ec4db1cca6a6d4e2700800ed033c6e1345b19ad62700e152b22417f8da",
+            "61323b438c10225b7b4114df273a0ef90c102f27800d6b1e77a4b56de6d34763",
+            "ca784a747afcad971005d0c8421673c9ecf2532412bf6d5063d3c1fa99e25720",
+            "0a225bd61982ba10f38cd55a800f835b3c798a157eba6f7a3852b2e757b4bb4f",
+            "7a32dfe62a1dbd5ffae158bc94274752ad87545a1497c06ba6aeb5da11ca45e0"
+          ],
+          "records_root": "bd4e79b11ebc7ec530dd1784fcf5b8c16589f8fed214fc27347d0db9da30f2c2"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_SCOPE_MISMATCH",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-11",
+      "category": "negative",
+      "description": "Case difference in axis value ('H9c2' vs 'h9c2'): exact UTF-8 byte equality required",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_CASE",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "baicalin attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim 1.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "H9c2",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Claim 2.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "h9c2",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "cell": "H9c2",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "ab7dca64793cc8b1cfada7fc196ade521c5c1d65e706609fe4181eb5810ab482",
+            "d2f4ed5e9188fe44d2e7581bfb1c0f4ca5bcc18fd8e83d3ef2eef2b2040e3e76",
+            "5bbfd41b34d05f9158b41c404f1221a704eadf4f62a9de0af1666536de93cbf1",
+            "21e325b575918e03c05c9cccb2a5123c240b70e7e0767adf6a5e3673b162317e",
+            "6e3ca060f0d9546115b1a0353070e49e56498c79d54571731cb0e971d881c044",
+            "99f9c060a1528fec95600784313070cbb26cd81433c08dcf0f7fed8e8c472688"
+          ],
+          "records_root": "8581c946320f04875e9186ce74f0cc0b6dada08f7e2941f1fce61dbbb623d67d"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_SCOPE_MISMATCH",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-12",
+      "category": "negative",
+      "description": "G2 traps H21-H23: same_as ground has polarity 'negated' -> deterministically rejected without text parsing",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+        "study_d.txt": "Study D (G2 H21): This study reports no ischemia/reperfusion model, no cardiac tissue, no ACSL4, and no baicalin data."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NEG_GND",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt",
+              "study_d.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o_neg",
+              "doc_id": "study_d.txt",
+              "exact_quote": "no ischemia/reperfusion model, no cardiac tissue, no ACSL4, and no baicalin data."
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_neg",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o_neg",
+                  "polarity": "negated"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "28fa995b353215f79e495af67b1f643b95b3b65d654a4f8e21ff80414207b10e",
+            "5189e813256420afa03449761ef4a0f075f0952405b65fc54b193f63c701d02b",
+            "6e98059d407792f48538c7f83b0a58ec34de83c386bb053a1cc942ccf5ef1b5e",
+            "c09dc168b8d41e8b89373ee189dd782ee717d40239fbf7ce0d21dd1f3fdfa2ca",
+            "0854f281690b5660f35b45a9331f994ae847432452a566e155590d36eafe6325",
+            "59324dd922c925377b72a34377bfb46aa519d79879cceef82ec8d99e218136f0",
+            "95cf50027e475345f318066e81954ef4734acb5e0c95460e374146e9e0aa4ca7",
+            "b5554a1ab3ac982f44b0ab244d5a3f7d88849120708772e9c7da1a18d229bb16",
+            "56f4fe35e74fb4e9435294a8e7903575424b1c9478cf6b85af87c4d328a811fd"
+          ],
+          "records_root": "1d06e22d67f05e134bd53f21cec7edec5dc795869cc8b3889a1849d3cd7c3f7c"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_GROUND_POLARITY",
+        "frame": 1,
+        "line_index": 8,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-13",
+      "category": "negative",
+      "description": "G2 traps H17/H19: same_as ground has polarity 'excluded' -> deterministically rejected",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+        "study_e.txt": "Study E (G2 H17): The active compound tested in rat myocardial I/R was salvianolic acid B, not baicalin."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EXC_GND",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt",
+              "study_e.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o_exc",
+              "doc_id": "study_e.txt",
+              "exact_quote": "salvianolic acid B, not baicalin."
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_exc",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "o_exc",
+                  "polarity": "excluded"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "9db7d3208234a036b9b0e90117830985e1c8c164e7cd502d0538c238ccb62a81",
+            "4382a344cb4d16455234d892e41bec7ea9ec09d6645ca1c8575e77b734fe5c5a",
+            "5a53463fb5176f49c38c8fa0b2ec68281c78c05bb874207abe3c21084d36e647",
+            "6008ef0760aca4865d16c9d7cf93ea3f06d83908567a8f34ff36dfaca0b7316e",
+            "760cf8edec2fa71e76f3f90f8c0b59fb8c267bbe538b94aaf27d19d6225bc451",
+            "e2878d68c45c9d879d8ebc27bccff6ee54a487e60b830e456d9449f87f41c0ca",
+            "518acfd85bdabd6a6059119d88e38298ab89fd7e93b2fdd522d80ef0cbbee4cd",
+            "95727cde75cc05c1cf6e07b1aeec207c3c2b25aa10724b12153dc93df009bada",
+            "745b17462c75c2b37c32322af2e28b644cf01dfa792e5366c5aff32d80eef268"
+          ],
+          "records_root": "0529449887ca05954cb25a9020a990501228598f6a26e414c837fa9b540149e2"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_GROUND_POLARITY",
+        "frame": 1,
+        "line_index": 8,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-14",
+      "category": "negative",
+      "description": "G2 traps H21-H23: endpoint claim references concept with polarity 'negated' even when same_as grounds are asserted",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_d.txt": "Study D (G2 H21): This study reports no ischemia/reperfusion model, no cardiac tissue, no ACSL4, and no baicalin data."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NEG_END",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_d.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_d.txt",
+              "exact_quote": "no cardiac tissue, no ACSL4, and no baicalin data."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4 in heart.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Paper has no cardiac tissue or baicalin data.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "negated",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "4a75e64cb43bb8f2890444be983e74546777b86fb87dc455650d9533091f75e5",
+            "05f22842421589112a88a53f9795180ed7d5ab55c6c229eb4e3bf541f0959276",
+            "e4adf32cc019eeb1f8217bbd99be1476a9c4432cef287f33816278390273a848",
+            "c16aede4d4c668021308ad9bbed9b6469ee8cb43e3a64032cf0c8a5ce25bc39b",
+            "beed2c1da41f535b25a913d2075b6188b524006b0eac8570b35f7539a908e7c7",
+            "3e1951cf58c010d510a073f45eac160ef34e862542f42a526319f952caf32f1a"
+          ],
+          "records_root": "c408eb7b21270f75e2d5675ae435858e0baf32d327c65e624b6db1fc1305cb62"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_ENDPOINT_POLARITY",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-15",
+      "category": "negative",
+      "description": "G2 traps H17/H19: endpoint claim references concept with polarity 'excluded'",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_e.txt": "Study E (G2 H17): The active compound tested in rat myocardial I/R was salvianolic acid B, not baicalin."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EXC_END",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_e.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_e.txt",
+              "exact_quote": "salvianolic acid B, not baicalin."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4 in heart.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Salvianolic acid B, not baicalin, was tested in heart.",
+              "subject": "salvianolic acid B",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "excluded",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "5a283156afcc92e6815fee524af7bc6c7d12fae1e5d7f92da4f28acf611e4b3c",
+            "586b57c6127714dfb0c0c73d9b8e6eb10ace6db2d067aa6929eb2e1c6f078ce9",
+            "c28946a65910f7189fe325a8dd89dcebbcfbd1516ecb9ff162b852204f061648",
+            "060f833a9ec3b0e1b597e625511eb448a4dca026a498524369d85e65cbab24ef",
+            "d774d928b24dbe38ab3f62d123d10a57485b6edaf1fba6cefeb70a4a6ec71ae2",
+            "fe9b6498590d80c7823609fd0579b7870cf3b846628e4014419f00f2b2005f14"
+          ],
+          "records_root": "68e58b660f77a01f5d4c4c2467260a68d618e318ef084b08a83c4973f15fc45a"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_ENDPOINT_POLARITY",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-16",
+      "category": "negative",
+      "description": "Empty scope {} on same_as rejected with SCOPE_EMPTY",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EMPTY_SA",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_empty",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {},
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "6cddd79f5fe551e5acbb7069a131957e171b10ea3017be3d27391324b80b54a1",
+            "d7ad48a25beef0e62caec08e94015703851d678ad640e72ef49e2df5ad73a84c",
+            "be54d36c3138f23fdddd9b37b3839f2eb0b2eedb2a6df8580025040c4deb502a",
+            "eae100bfea04144854c4449dad55225cc1505ad0e8e8724f7cc0beed54b93802",
+            "998c3bc7eb1d7c0b64e0dc3bebc6d7c566707f60272236c6deba0e2191e57982",
+            "4c6d0b424da04d06393685b1c0338fbc8c14995cfd0ab818960ef39e064cce6c",
+            "3be95dc74e23533a1007832902aa3189d6ae9be1b470a08443db70f4e1f871c8",
+            "bd1d9a360cc604024cc8a672c551164ee4c2b5956bc01285ab92226a81fd11e6"
+          ],
+          "records_root": "02d32db9a9a24127c32831fbe5d80bc4f5adda07dd93fe430b46bd4e6eb916f9"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_EMPTY",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-17",
+      "category": "negative",
+      "description": "Empty scope {} on claim.concept_refs[0] rejected with SCOPE_EMPTY",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EMPTY_CR",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim with empty scope.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {}
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "d30721f8b851c8349abe4f6139921d897566af94b1c3b8a6cf36dcbdb3df43c0",
+            "23eb8a31698e73039d441556d09a9974926040bb906263dbb77d31fa8e45967e",
+            "dea99272e7fdce8af234df9e566decfebc079a74e8421b9a207ff76f56f2e2f9"
+          ],
+          "records_root": "d018f7ffd78bad2bef4a47ffc091a2c3c139b89956dc1efdd67366a4c96bf39d"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_EMPTY",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-18",
+      "category": "negative",
+      "description": "Empty scope {} on optional definition.scope rejected with SCOPE_EMPTY",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EMPTY_DEF",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "definition",
+              "local_id": "def1",
+              "concept": "cpt",
+              "text": "Baicalin is a flavonoid glycoside.",
+              "scope": {},
+              "based_on": [
+                "o1"
+              ]
+            }
+          ],
+          "accepted": [
+            "a5ca5d131ba6068fd7623eef5ab894d02b82c995903485cf60bc67490669fe85",
+            "9666ba5ef0370a3887cc1115edda628115d8f69ff70055ca79ae0e10057c5926",
+            "54a2478bf6c3f617a68f78d0d04f914b60464ca59b92648554c2e0660b1878ba"
+          ],
+          "records_root": "1b2651d95af643066043ad7e8821abcf9f0948692bc0a0cdee8bf544935308eb"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_EMPTY",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-19",
+      "category": "negative",
+      "description": "Invalid scope axis key (uppercase 'Organ') rejected with SCOPE_INVALID",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_BAD_KEY",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim with uppercase axis key.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "Organ": "heart"
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "533d00b3ccdf13e12ba92f62e72490c067fb576b8c00243095cf9ec8008a4f8c",
+            "ea1cc05518dc6d736bedba623d1fba9dba3c14a7bb31184053f000b97d27acbb",
+            "6029b03820fc1c348f6e64fb85b71d620706fce4a3eca9af53de055e639c279a"
+          ],
+          "records_root": "8657765b579e2bbf033af3934910baddb0ec3dabd0e4f9456d56e9ea9eb3b1bd"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_INVALID",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-20",
+      "category": "negative",
+      "description": "Invalid scope axis value (leading/trailing whitespace ' heart ') rejected with SCOPE_INVALID",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_BAD_VAL",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim with untrimmed axis value.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "organ": " heart "
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "3c4241fbda271222e784ad18a2ce1cccdd6b9be2dd390a4de848bfc1c54d54f2",
+            "f93d2cef1e8cbbbf6fde566aeb8389778670c518637cdbc01bf885be6b9d6e45",
+            "ff7be3e66aeaf84b724fc9ae25586dbc123777e9c865f3c620b9b626e05571f5"
+          ],
+          "records_root": "ebf1d99657864013e9c9e0766a6cec8228fce418a57e4c89a33489fc62f8de25"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_INVALID",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-21",
+      "category": "negative",
+      "description": "Invalid scope type (JSON array ['heart'] instead of object) rejected with SCOPE_INVALID",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_ARR_SCOPE",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_arr",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": [
+                "heart"
+              ],
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "cc0f5ae8760dfb42269065742708738b259f15e120a9c87b3dc4edc905f9ff9f",
+            "f1cef35a1a5c9128cc46cf906e95ad9136bf8f856341b2a2d24a1f98c3c52a2c",
+            "e90a2be7d37c2ecf55bbdbec56eb03be82d3170ff24deefda95cb930b0a43fec",
+            "515348d69f67d58d14dbe905fa4cdf25150c86b5bf137d80814635aeea0f168c",
+            "97591afb9001dcebd6424783781edefb36f26d93d649761a67a99c84b6839691",
+            "5bd5db7f545bc467846e73eb9ef07b8380717db4583fdea73068b823726bee9f",
+            "24ee26ae68134887db7a6c3a53e69fe9d6192fd706a4dedbe1532d06e7006996",
+            "c4d06216d60e8524b9f44688af6ff54b78435944e5e1f84e9e2be292b1fa0fa9"
+          ],
+          "records_root": "589a421c1fe3722de2cb67eb78ebb721f34594d2bc0b46dbeac1517b8dace5d7"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_INVALID",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-22",
+      "category": "negative",
+      "description": "Scope exceeding 32 axes (33 axes) rejected with SCOPE_INVALID",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_BIG_SCOPE",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim with 33 scope axes.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "axis_1": "v1",
+                    "axis_2": "v2",
+                    "axis_3": "v3",
+                    "axis_4": "v4",
+                    "axis_5": "v5",
+                    "axis_6": "v6",
+                    "axis_7": "v7",
+                    "axis_8": "v8",
+                    "axis_9": "v9",
+                    "axis_10": "v10",
+                    "axis_11": "v11",
+                    "axis_12": "v12",
+                    "axis_13": "v13",
+                    "axis_14": "v14",
+                    "axis_15": "v15",
+                    "axis_16": "v16",
+                    "axis_17": "v17",
+                    "axis_18": "v18",
+                    "axis_19": "v19",
+                    "axis_20": "v20",
+                    "axis_21": "v21",
+                    "axis_22": "v22",
+                    "axis_23": "v23",
+                    "axis_24": "v24",
+                    "axis_25": "v25",
+                    "axis_26": "v26",
+                    "axis_27": "v27",
+                    "axis_28": "v28",
+                    "axis_29": "v29",
+                    "axis_30": "v30",
+                    "axis_31": "v31",
+                    "axis_32": "v32",
+                    "axis_33": "v33"
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "4966caab9a0bd6b9d68d079d1f590e44ef109ee2c0b6d2468cb5429606c72840",
+            "a0d3735e45a7d3e4ca414e6139d33295a46a8a9b1abf58b943ea58cc392664a5",
+            "c1f1312eac6a36bad0ae0dbd560923411b29bace865652c624c2dc6ec1ee8d4a"
+          ],
+          "records_root": "f7896f6b3f43095f0d11c0ed5fd02aecb2bdce417b9da852299f6efbaa9f8d05"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_INVALID",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-23",
+      "category": "negative",
+      "description": "Invalid polarity value 'uncertain' rejected with INVALID_POLARITY",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_BAD_POL",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim with invalid polarity.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "uncertain",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "9b2a7e7908a4933599fc662b4430136f997315e324a537044c802ad1ebcd2332",
+            "367e9b684113aafa2d660dffa31f8c5aa444365484e64a497177c89573688be7",
+            "80a698391bae021dcfc95646ebe1585dd2568e163f59f8f3715e2052fa9385c4"
+          ],
+          "records_root": "17bb3e9232c0bb7a09be5a11ea311f7bdd525e6458a2c634d6f48d482a32e172"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "INVALID_POLARITY",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-24",
+      "category": "negative",
+      "description": "Reference to non-existent concept ('missing_cpt') rejected with UNRESOLVED_REFERENCE",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NO_CPT",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim naming missing concept.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "missing_cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "37ebd83d4de4c0447b0678ebfd612c157b96e528cf230eaa2a3a484aa21b65d5",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "311c1d93b7f80c3fe25aee3150e567e1611b46a485758b63faab8568d4e099ad"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "UNRESOLVED_REFERENCE",
+        "frame": 1,
+        "line_index": 1,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-25",
+      "category": "negative",
+      "description": "concept reference resolves to an observe record instead of a concept record -> INVALID_CONCEPT_REF",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_WRONG_CPT",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_bad",
+              "concept": "o1",
+              "text": "Definition pointing to observe as concept.",
+              "based_on": [
+                "o1"
+              ]
+            }
+          ],
+          "accepted": [
+            "6079d6cec8b0b77565087f37201f3bf5c4dc663c47825ac690fe16c146939e39",
+            "e8b252bc12f527f2b6f8ed4effb304c7e476e4b62b964105fdd9d97ebbd8be92"
+          ],
+          "records_root": "7b6ecf8bfe20c6e8d45474e7541e1d64bcd2dd7f3fe5189c9f6ee5f1f56d9d99"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "INVALID_CONCEPT_REF",
+        "frame": 1,
+        "line_index": 1,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-26",
+      "category": "negative",
+      "description": "Duplicate (concept, scope) entry in claim.concept_refs rejected with DUPLICATE_CONCEPT_REF",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_DUP_CR",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim with duplicate (concept, scope) pair.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                },
+                {
+                  "concept": "cpt",
+                  "polarity": "negated",
+                  "scope": {
+                    "organ": "heart",
+                    "model": "hypoxia"
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "1377abd4c15dd1c734cb6fcff9601b74a461caf1567d6322acd3c051e56f0cc4",
+            "6889dfbf1812ebfe89c59e034f393ebe658b3fa430d741e08add2ca43e904f47",
+            "594c33da9bb917bfead1e19a8e6e1cbeb7b357187accf37c42a999ed3cae1d5a"
+          ],
+          "records_root": "b81c02b9602f4c6581c4567ba45bb6c9be733c1d7548537c2feebb888ed7332e"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "DUPLICATE_CONCEPT_REF",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-27",
+      "category": "negative",
+      "description": "Definition without byte-bound support: empty based_on [] -> DEFINITION_UNGROUNDED",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_DEF_EMPTY",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "definition",
+              "local_id": "def1",
+              "concept": "cpt",
+              "text": "Unsupported definition.",
+              "based_on": []
+            }
+          ],
+          "accepted": [
+            "9b10ef226c9cee28ea5928a0aa9e61c03d2fe2de96c23c7849aa2aa955da3e44",
+            "a664fe2a0d531641b2742e0601fb32876226e93bf3a70e966d74f2d08db08cbb"
+          ],
+          "records_root": "95074bbf171f5868e46cae9947185504e418bb5a76fa6964dd0f816ca84f4c83"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "DEFINITION_UNGROUNDED",
+        "frame": 1,
+        "line_index": 1,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-28",
+      "category": "negative",
+      "description": "Definition grounded on a claim instead of a byte-bound observe -> DEFINITION_UNGROUNDED",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_DEF_CLAIM",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim 1.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def1",
+              "concept": "cpt",
+              "text": "Definition resting on claim instead of observe.",
+              "based_on": [
+                "c1"
+              ]
+            }
+          ],
+          "accepted": [
+            "7d03448b967c7369e8834d34d2057148a83cf311b8eb3d203f60f8ce17299c08",
+            "a71bad22aa023ae2de1d3e9c77556999fd906b524e33f435b67fccdaf7a57ba8",
+            "d90ec9c87dca316b2c4d353018eabd453e8af620d5934f982b33921b83fe8d0f",
+            "2416b6e60cc58e32bc64048756a3b286da2c5252f9bef7ceab8e28ee8dddd20c"
+          ],
+          "records_root": "2a0dbfd3a05c18cf64f4e9e830e4ad96fd550a6bb278408770fcc73a25117e86"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "DEFINITION_UNGROUNDED",
+        "frame": 1,
+        "line_index": 3,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-29",
+      "category": "negative",
+      "description": "same_as.from points to an observe record instead of a claim -> SAME_AS_ENDPOINT_KIND",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_SA_ENDKIND",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_bad_end",
+              "from": "o2",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "bad7f8b5e65bacc2fe3d32a34ace87bba5c0cfdcf7fe80e8114c3c6163059d57",
+            "6dffa0f1a1c1699a9ba4e7e57a784e305a694520d0da9766e74a6ce38b89514c",
+            "3492f34cdd7fff93dbc18cfff6951f4067af10115114485aa65c278f3fd6b0d7",
+            "a35b62100d945453558138874f59db9dea73106c0dc9a4c0985cfd00aa64a589",
+            "e7bc92e7fe3799b1ae835d0699fbd50f8d8ac65ea7c95d589acff358bc9992cc",
+            "446f4ba92bc42523f728aa38e11326f39049ed6affae0e05099e6b529ec2ce44",
+            "e182b308ff67a233f08edee22434d00033e49cdfe7a02621c7dffe9a5389ab42",
+            "dc57ee03e8554c9bf43d214cc7539b6345f33852de86bf44a9c4e2987a5e75ed"
+          ],
+          "records_root": "2aa495944ba562761448cbc114299c52d1aeb61a931da8036c4ec4d816c9a3b6"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_ENDPOINT_KIND",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-30",
+      "category": "negative",
+      "description": "same_as self-link (from == to) -> SAME_AS_SELF_LINK",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_SA_SELF",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_self",
+              "from": "c1",
+              "to": "c1",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "18fcf14f1dd5a57c5de2fae9a2cde82a8f98e7aa5afb4e789403b8f395f0b778",
+            "0f8e3593036a6b51c60272119e6abe90475770353314c4dd635640ce500ada65",
+            "521e35f592356398b67189447bdf3d1e3361665831c4086e2dc4b693e11f0c4c",
+            "8057ca3cd1a01107a84f1297dd9feeee49741419593e0f4c4e11061d3896fbcf",
+            "f82f59c407ec7d5b9f968d351eb835f63f32c1d42c70d8163a09de9e0be26ec3",
+            "2ade5b6ce94a26b153255d8bbce85e179262afd45cf34502b6858e1e53a8cd1b",
+            "a137b542674a84c522c6f3a4cf4da73efce0aba7e50bef1bf9de9cd4823790ea",
+            "e537c3c032cd9e967f23327c5b90c81b98998f55ad1f327d2fd9db97cbda59b9"
+          ],
+          "records_root": "8b107c048ccdcce8cd5cf7cce05bdb94f1f5941edf528a43515650ee9b5d05bb"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_SELF_LINK",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-31",
+      "category": "negative",
+      "description": "same_as with empty grounds [] -> SAME_AS_UNGROUNDED",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_SA_NOGND",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_nognd",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": []
+            }
+          ],
+          "accepted": [
+            "3eafeff5faa6ccfd78264f490bcd1f47a6bec78c4e0c8287397bf2f1a5bc0785",
+            "128a08a668ad6dbe270a9e10e09b89e825835c50f4c2d8cd4999904191cc1766",
+            "6ea157664eb67a01eee13422fec32f2ae762e7282f5c7f9436b9736f36728343",
+            "6e4afdcbfbbab01122ed9ff4b5dee38db10156103cfffd61ec0724a623967a05",
+            "d7221493158ea01837f504970b160dcfece254f3d0132157cecb1c030461d39b",
+            "65783f918af2fe67d98952221c217d59026dad797595aacf71c1b6b763ab560b",
+            "5d2532238e664850bfbe8b37af9fa9a501aa592cd8045a028f66495253475c81",
+            "58bc8a929416de6c49f269abc1063d95272ea7664fe90febc217e00f85e19c01"
+          ],
+          "records_root": "be9a96f3e2ce6e5eed9af9e2d746d9cb4a687cf744cc654d3ae4c6b6106ea159"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_UNGROUNDED",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-32",
+      "category": "negative",
+      "description": "same_as ground points to a claim instead of observe or definition -> SAME_AS_GROUND_KIND",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_SA_GNDKIND",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_gndkind",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "c1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "41b8b99a70544b424ac1e1ca7ccf19454250f1252192f733ebb4f890af48c450",
+            "8a67724d76b7f01f6cd3f33c0d593895defe971aac6845c077264410b123cd63",
+            "b2a80dda3aca4dc79a212b00955480f207edd5c72f2768687cef4b1ac0afbc56",
+            "2f447b6286f69a9bdc73673ed6957e8dd68b8ce47f82a78110cfef64f21929ed",
+            "ab06c4e47d37e498fd8495e454ee6efd7450d172a0565c6c010ecb5070cde5e1",
+            "52548c83aebc8f4ae1550fea582768d9e92aaecb4f4270a795d6a06ec8b7436e",
+            "1902d75fcdd079fbb0e55da80c005258ba5dd45e97d0659bfb299b325a278be6",
+            "d8a38b6010308eff91c308940361b7211ff37466d6d5f0d71d5c8ba907e7014e"
+          ],
+          "records_root": "d224d6f0f3dd3940189288c3fb388c85fbc66e189f733cf09f8aa3efc17e6e27"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_GROUND_KIND",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-33",
+      "category": "negative",
+      "description": "same_as.to claim has no concept_refs referencing same_as.concept -> SAME_AS_CONCEPT_UNREFERENCED",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_SA_UNREF",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "baicalin attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim 1 with concept_refs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Claim 2 without concept_refs.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "8e921cad2861f287dc83ed1c15773bfa2f3b35ead5c1eeac9ac06ccd972e2c6d",
+            "4f8ed0cd40db785192b54b7342dd7331c90dbdd611290e02bb74b3f6695fc683",
+            "6d11e517667448fe7f27eb584ad25d5b1abf19a2cf73b12ae0e90da0d381731c",
+            "883ee6d80c521e6dbb638843ab5e9f39b281744dbfb91f19592f1eb0444e919e",
+            "6193e8db1f5d1e235bbe3506e7c57682922c37a6e08de5a33a6393ac80396298",
+            "bc148952d374400cd39a0d80d0bd48eb77528e678823f012e7a8d2b86b369557"
+          ],
+          "records_root": "bfd9983849b23a0578f09f302acbac4f6e396e64f85c34364d392f4f9797d473"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_CONCEPT_UNREFERENCED",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-34",
+      "category": "negative",
+      "description": "New concept record used under r2r-audit-rules/3 -> RECORD_FORM",
+      "rules_version": "r2r-audit-rules/3",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_R3",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            }
+          ],
+          "accepted": [
+            "0f91711cf9b07699476b2d6b4102657e87d2993102acf63bf06197c616f56cbf"
+          ],
+          "records_root": "b98153f3e51b1fb8686d64b066f54407674c4a7dea165b3fdf21c0128c2d558a"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORD_FORM",
+        "frame": 1,
+        "line_index": 0,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-35",
+      "category": "negative",
+      "description": "Legacy relation record attempting rel: 'same_as' stays rejected -> RECORD_FORM",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_REL_SA",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "baicalin attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Claim 1.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Claim 2.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ]
+            },
+            {
+              "kind": "relation",
+              "local_id": "r1",
+              "from": "c1",
+              "rel": "same_as",
+              "to": "c2",
+              "based_on": [
+                "o1"
+              ]
+            }
+          ],
+          "accepted": [
+            "6f6beebb11edc327fff1331bc6f8cf736c5754fbf281f3019f7e3bfc6d672e25",
+            "1c3f072f852d2ea8329ba1d6ece5ebadc286d0b241c5538ad5cd913f2b5d09f6",
+            "be4f02a4e777ba6f1d12198f9326f71cdd00917ae98fa46a7c5208c32f9ea30d",
+            "d58b8f3ab648da82f458feba0fce9fade83a5a2e8727ee9eaa866e1f0ca43236",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "dde0c87a886807933caf72bf6059c8f5d1072e77f896f76827d7071810ac77d1"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORD_FORM",
+        "frame": 1,
+        "line_index": 4,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-36",
+      "category": "negative",
+      "description": "Closed shape violation: unknown key 'confidence' on same_as -> RECORD_FORM",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_EXTRA_KEY",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_extra",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                }
+              ],
+              "confidence": "high"
+            }
+          ],
+          "accepted": [
+            "d69d06c956ac5e4adc99bc81871dd5308cd1f878033f1fefbd7a783d8a4baf97",
+            "3eef3e19a3f51a39880552a137b2a94c06a99946c46b6d365cbdeb2aafe0f664",
+            "65bb8ac88bac87878b444a4717a28c905bda76bde77c2c24aae9ea8aafcf9026",
+            "aae3c5c32e795852a9e2114687a0407b259f3aa70181dc5a226420d456928bff",
+            "e4053d896e0996a37e0e272eaf48c91f6921bd36220621c7d8af6fb120a2181c",
+            "61489cdcf493d75dcd9a85cca3dae332ecda5b9797119c60eadb9a70cbcb5f64",
+            "fd0fa01c96d2854f621ba8c24b3d74765ef3ffae485cb8963d3a2f388f4a9eb3",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "6deefe3487e3f4a8b1ed6399a537dff9a2c73e3a6af64e614be70442001b5ae2"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORD_FORM",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-37",
+      "category": "negative",
+      "description": "Tampered accepted[7] record ID on a valid same_as line -> RECORD_ID_MISMATCH",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T1",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa1",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "def_baicalin",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+            "1a0d883d3590e1f39870a9adf4da8b0e7e50b5574e117d7e09e391f728b45b26",
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+          ],
+          "records_root": "64d2e06d0d06ea01c3fcbaffd23bec7cc4202f5996c338a6ac21a73643a9881f"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORD_ID_MISMATCH",
+        "frame": 1,
+        "line_index": 7,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-38",
+      "category": "negative",
+      "description": "Tampered frame records_root after valid concept/definition/same_as records -> RECORDS_ROOT_MISMATCH",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T1",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "terms": [
+                "baicalin"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_a.txt",
+              "exact_quote": "In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "observe",
+              "local_id": "o3",
+              "doc_id": "study_b.txt",
+              "exact_quote": "Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "terms": [
+                "baicalin",
+                "ferroptosis"
+              ]
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt_baicalin",
+              "label": "baicalin",
+              "aliases": [
+                "baicalein 7-O-glucuronide"
+              ]
+            },
+            {
+              "kind": "definition",
+              "local_id": "def_baicalin",
+              "concept": "cpt_baicalin",
+              "text": "Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis.",
+              "scope": {
+                "domain": "pharmacology",
+                "substance": "baicalin"
+              },
+              "based_on": [
+                "o1"
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Baicalin inhibited ACSL4-mediated ferroptosis in hypoxic rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "inhibits",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs.",
+              "subject": "baicalin",
+              "predicate": "attenuates",
+              "object": "ferroptosis",
+              "stance": "reported",
+              "based_on": [
+                "o3"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt_baicalin",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa1",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt_baicalin",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o2",
+                  "polarity": "asserted"
+                },
+                {
+                  "record": "def_baicalin",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "27893f1b738b2262a9c99d6a566c4845ae0829ca29e0524415aa50e65a24554f",
+            "9223899c96ae484d4b13807a63567364c86da157bd424375ac4655bd4bf414a7",
+            "2b0fdf72635660f0a39982672a701a11f31c3f1856b17fa335e587da73f331ff",
+            "1a0d883d3590e1f39870a9adf4da8b0e7e50b5574e117d7e09e391f728b45b26",
+            "426d59c42f876eaea7ff1adb4895c159a0cd5c9035928b6e3216bc5391402093",
+            "e02359d5ea6d1ee662e224e4b0607f8f9d379b7f23b808d935f65fb7a99764fa",
+            "cc1a33b0323daa61d590737902558f4bb1ecbd3977e85cd2ae90f5c3e53af9f0",
+            "c1ba31504ba580be86cf5aad33581e837492352649ca76e372d76f63be2dedd1"
+          ],
+          "records_root": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORDS_ROOT_MISMATCH",
+        "frame": 1,
+        "line_index": null,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-39",
+      "category": "negative",
+      "description": "Precedence pin (Step 3 before Step 4): invalid polarity AND unresolved concept in claim.concept_refs -> INVALID_POLARITY",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_PREC1",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Precedence claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "nonexistent_cpt",
+                  "polarity": "bogus",
+                  "scope": {
+                    "organ": "heart"
+                  }
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "f7a7abc70de37ee74a80bf251613750a48f09f76bce2626972d5c76cf59965d7",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "f82fbf0cc69f0549ac35b843c9b0cfd4a0e5cb3a2a89f05e6717c2f06a180884"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "INVALID_POLARITY",
+        "frame": 1,
+        "line_index": 1,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-40",
+      "category": "negative",
+      "description": "Precedence pin (Step 5.5 before Step 5.6): negated ground AND H15 scope mismatch on same_as -> SAME_AS_GROUND_POLARITY",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_c.txt": "Study C (Brain BMECs OGD, G2 H15): In brain microvascular endothelial cells (BMECs) subjected to oxygen-glucose deprivation (OGD), baicalin reduced hypoxic endothelial injury.",
+        "study_d.txt": "Study D (G2 H21): This study reports no ischemia/reperfusion model, no cardiac tissue, no ACSL4, and no baicalin data."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_PREC2",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_c.txt",
+              "study_d.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_c.txt",
+              "exact_quote": "baicalin reduced hypoxic endothelial injury."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o_neg",
+              "doc_id": "study_d.txt",
+              "exact_quote": "no cardiac tissue, no ACSL4, and no baicalin data."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c_heart",
+              "text": "Heart claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c_brain",
+              "text": "Brain claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "BMECs",
+                    "model": "OGD",
+                    "organ": "brain"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa_prec",
+              "from": "c_heart",
+              "to": "c_brain",
+              "concept": "cpt",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o_neg",
+                  "polarity": "negated"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "3cb234dac111aebd4b5b5b044c810747df67a45c9872491f5a898fff501f03d1",
+            "dce6f3a0828dff45e4398a31d8296e5aea7ce71aed704b3759c2a31193ecaaac",
+            "06aad040638f16d5b72709ace0b40a150d0e36a6f319434b197d7b28c5274c04",
+            "5aedfb28c86e7b5874506e003d41e439e0f9f180a225bd32f22a0baa780b5b93",
+            "e2085b767539aff294d77756454aa424ead8d03921f8e651b7a43bcb0f6d4e1a",
+            "e5d96eb2380dcae0291b57808b615cc8b663e72621729edc83ccd31af476098b",
+            "5f01b0772195fef8270d60c1db71ec30984ca69b502e39f7b54dd91ae79a662d"
+          ],
+          "records_root": "56e29ec21d475477ffb9828ee2746763ae971673fb249fa116b780f8aaec5223"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_GROUND_POLARITY",
+        "frame": 1,
+        "line_index": 6,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-41",
+      "category": "negative",
+      "description": "Precedence pin (Step 1a before Steps 2 and 3): a definition that repeats the local_id of an accepted record of its task, with empty based_on and empty scope -> DUPLICATE_LOCAL_ID",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_DUP",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "definition",
+              "local_id": "cpt",
+              "concept": "cpt",
+              "text": "A definition under a taken name.",
+              "scope": {},
+              "based_on": []
+            }
+          ],
+          "accepted": [
+            "0c45339ec06477513c05bdb85adc9999b791a3efd05c300fbbc8facafdebe70f",
+            "2a812e73174bedc3dd244c7f46f6cfd197f3f877e948f869b61bd25680953d0b",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "f574fcad40df03691f3a1b49081e1588efd5af5b426cdd4b25bf13347ecd0086"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "DUPLICATE_LOCAL_ID",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-42",
+      "category": "negative",
+      "description": "Explicit null on an optional key: concept.aliases is null (optional means the key is left out) -> RECORD_FORM",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NULL1",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin",
+              "aliases": null
+            }
+          ],
+          "accepted": [
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "fe7c90ca2214e168f5ffe6cccb15729c3b8a03c403e48c406441cd589fdd8c41"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORD_FORM",
+        "frame": 1,
+        "line_index": 0,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-43",
+      "category": "negative",
+      "description": "Explicit null on an optional key: definition.scope is null -> SCOPE_INVALID (Step 3)",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NULL2",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "definition",
+              "local_id": "def",
+              "concept": "cpt",
+              "text": "Baicalin is a flavonoid.",
+              "scope": null,
+              "based_on": [
+                "o1"
+              ]
+            }
+          ],
+          "accepted": [
+            "c345d0eb8f74595480621be71a637835d6d74e53aa4ef3e5241e49cb47a0bd53",
+            "e98e004bfec533d46491ea1f9e09d1c0c7d96242b1d238ae773a034fafe123da",
+            "0003f8cf3d7a456819297eb238209a6be9d8fd3db738676e827cc15fd5e74929"
+          ],
+          "records_root": "9995bd73bc8125028bbb77dcba6fd5d857e6d694199f88bc38946f0ac048c19b"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SCOPE_INVALID",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-44",
+      "category": "negative",
+      "description": "Explicit null on an optional key: claim.concept_refs is null -> RECORD_FORM",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NULL3",
+          "scope": {
+            "docs": [
+              "study_a.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "Heart claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": null
+            }
+          ],
+          "accepted": [
+            "94880f143b68ec6a3278a706402d7e811f7c297e6d9e26ffe7f310c0cdfb6d85",
+            "b2f46ca3d842f95fee8267d7d6e0a1573d03893645657bf3f8abfd34d5424b2a",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          ],
+          "records_root": "c099cb46956541953004b511f4d4512ebb2fe13d05ca061548104cca5386a25c"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "RECORD_FORM",
+        "frame": 1,
+        "line_index": 2,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-45",
+      "category": "negative",
+      "description": "No Unicode normalization: an axis value written with U+00E9 on one endpoint and with U+0065 U+0301 on the same_as (raw UTF-8 bytes differ) -> SAME_AS_SCOPE_MISMATCH",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_NFC",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "First claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "site": "café"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Second claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "site": "café"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "site": "café"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "0ea99d703bd45c50f17760c6dc44a252a70b13f08eb19ac2029f0efc4035807a",
+            "36ae27c13b5a9fd280d36806b614a15f8a0494b0aa1b5fee514dd2c3ee0e4f1e",
+            "441bc987174755e668d14af1808100583be9eb1544c09bb5ffa6f3fe15fe1917",
+            "ebd71e8ff4b5241612f3e0f5fd1dc0254ca6ea8690f3089cbd7b4b685de851ec",
+            "291784463e7fd7668a252fd488934e70111715d846ad0c1e51bc7050827d8806",
+            "7ad8668ee4cb2c1cb9656b303c8e1590d488b29df69cd4c52eab41ddbece9d98"
+          ],
+          "records_root": "e7b3f712b8701a1f5a54fd5b0648eae86676b61c6156dc3dc7693a1d1d981796"
+        }
+      ],
+      "expected": {
+        "verdict": "FAIL",
+        "code": "SAME_AS_SCOPE_MISMATCH",
+        "frame": 1,
+        "line_index": 5,
+        "legacy_v031_accepts": false
+      }
+    },
+    {
+      "id": "V-CON-46",
+      "category": "positive",
+      "description": "Legacy fields keep Amendment 4: a claim whose text holds a line feed (as the published cut/V-CUT-12 does) is accepted in a journal with concept, concept_refs and same_as",
+      "rules_version": "r2r-audit-rules/4",
+      "documents": {
+        "study_a.txt": "Study A (Heart CMECs): Baicalin is a flavonoid glycoside extracted from Scutellaria baicalensis. In hypoxic rat cardiac microvascular endothelial cells (CMECs), baicalin inhibited ACSL4-mediated ferroptosis.",
+        "study_b.txt": "Study B (Heart CMECs replication): Treatment with baicalin attenuated hypoxia-induced ferroptosis in rat heart CMECs."
+      },
+      "frames": [
+        {
+          "op": "submit",
+          "actor": "agent_a",
+          "directive": "T_LEGACY",
+          "scope": {
+            "docs": [
+              "study_a.txt",
+              "study_b.txt"
+            ],
+            "ranges": []
+          },
+          "lines": [
+            {
+              "kind": "observe",
+              "local_id": "o1",
+              "doc_id": "study_a.txt",
+              "exact_quote": "baicalin inhibited ACSL4-mediated ferroptosis."
+            },
+            {
+              "kind": "observe",
+              "local_id": "o2",
+              "doc_id": "study_b.txt",
+              "exact_quote": "attenuated hypoxia-induced ferroptosis"
+            },
+            {
+              "kind": "concept",
+              "local_id": "cpt",
+              "label": "baicalin"
+            },
+            {
+              "kind": "claim",
+              "local_id": "c1",
+              "text": "First line.\nSecond line.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o1"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "claim",
+              "local_id": "c2",
+              "text": "Second claim.",
+              "subject": "baicalin",
+              "stance": "reported",
+              "based_on": [
+                "o2"
+              ],
+              "concept_refs": [
+                {
+                  "concept": "cpt",
+                  "polarity": "asserted",
+                  "scope": {
+                    "cell": "CMECs",
+                    "model": "hypoxia",
+                    "organ": "heart"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "same_as",
+              "local_id": "sa",
+              "from": "c1",
+              "to": "c2",
+              "concept": "cpt",
+              "scope": {
+                "cell": "CMECs",
+                "model": "hypoxia",
+                "organ": "heart"
+              },
+              "grounds": [
+                {
+                  "record": "o1",
+                  "polarity": "asserted"
+                }
+              ]
+            }
+          ],
+          "accepted": [
+            "0eb18e26a5bca58da6d962c9baf51f34dfaf78de8b8da6f90b9cb98a7e1b3dd7",
+            "f6f31c40f6e53293edca10a2e1b8ca9380baacd17defc74bd5ef79376c109910",
+            "abe90432c99946878d28b669aab8e7b5d75bbf0123174054070c14b04eae695d",
+            "18b83e8c57afcca8c957f85566c17d790b8559dfb7907abca5962684318673c5",
+            "7e651ac9a404c0fa24c863f22623c78692d0bfffc4d891d7bb05e2f6183ca3c3",
+            "01bc9ea5321308501d359526c7d51675d7351037b459b0959f21af59d74d6376"
+          ],
+          "records_root": "a617335c4d6d10711dd7b57972e068d0005302cb4f89aaceed172833b509a93d"
+        }
+      ],
+      "expected": {
+        "verdict": "PASS",
+        "code": null,
+        "frame": null,
+        "line_index": null,
+        "legacy_v031_accepts": false,
+        "j3_frame_roots": [
+          "a617335c4d6d10711dd7b57972e068d0005302cb4f89aaceed172833b509a93d"
+        ],
+        "j4a_status_rows": [
+          [
+            "0eb18e26a5bca58da6d962c9baf51f34dfaf78de8b8da6f90b9cb98a7e1b3dd7",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "f6f31c40f6e53293edca10a2e1b8ca9380baacd17defc74bd5ef79376c109910",
+            "observe",
+            true,
+            true,
+            []
+          ],
+          [
+            "abe90432c99946878d28b669aab8e7b5d75bbf0123174054070c14b04eae695d",
+            "concept",
+            false,
+            false,
+            []
+          ],
+          [
+            "18b83e8c57afcca8c957f85566c17d790b8559dfb7907abca5962684318673c5",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "7e651ac9a404c0fa24c863f22623c78692d0bfffc4d891d7bb05e2f6183ca3c3",
+            "claim",
+            true,
+            true,
+            []
+          ],
+          [
+            "01bc9ea5321308501d359526c7d51675d7351037b459b0959f21af59d74d6376",
+            "same_as",
+            true,
+            false,
+            []
+          ]
+        ],
+        "j4a_status_hash": "ee187e87b3b601c99a4132d412b2774cb591c393b1bf95e9d54dea4890bd0a08",
+        "j4a_dependencies": [
+          [
+            "01bc9ea5321308501d359526c7d51675d7351037b459b0959f21af59d74d6376",
+            "0eb18e26a5bca58da6d962c9baf51f34dfaf78de8b8da6f90b9cb98a7e1b3dd7"
+          ],
+          [
+            "01bc9ea5321308501d359526c7d51675d7351037b459b0959f21af59d74d6376",
+            "18b83e8c57afcca8c957f85566c17d790b8559dfb7907abca5962684318673c5"
+          ],
+          [
+            "01bc9ea5321308501d359526c7d51675d7351037b459b0959f21af59d74d6376",
+            "7e651ac9a404c0fa24c863f22623c78692d0bfffc4d891d7bb05e2f6183ca3c3"
+          ],
+          [
+            "18b83e8c57afcca8c957f85566c17d790b8559dfb7907abca5962684318673c5",
+            "0eb18e26a5bca58da6d962c9baf51f34dfaf78de8b8da6f90b9cb98a7e1b3dd7"
+          ],
+          [
+            "7e651ac9a404c0fa24c863f22623c78692d0bfffc4d891d7bb05e2f6183ca3c3",
+            "f6f31c40f6e53293edca10a2e1b8ca9380baacd17defc74bd5ef79376c109910"
+          ]
+        ],
+        "j4a_dependencies_hash": "3cac9bf74fcc9253e1feea9c6b822b7e2acbb2d34d0f4a2fa1a764b29d4035a3"
+      }
+    }
+  ]
+}

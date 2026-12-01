@@ -30,19 +30,49 @@ fn evidence_gap<S: AuditStore>(s: &S, id: RecordId) -> Option<(String, String, B
     let reports = lost.into_iter().filter(|(dt, _)| *dt > kept).map(|(_, d)| d).collect();
     Some((kept, latest, reports))
 }
+/// Pairs `(from, to)` declared by any accepted `relation` record with `rel = "supersedes"`,
+/// whether or not that relation record still stands (matching `SPEC_OBSERVATION_REPORT_v1`, section 5).
+fn declared_supersedes<S: AuditStore>(s: &S) -> BTreeSet<(RecordId, RecordId)> {
+    s.records_of_kind(RecordKind::Relation)
+        .into_iter()
+        .filter_map(|r| r.ends)
+        .filter(|(_, rel, _)| rel == "supersedes")
+        .map(|(from, _, to)| (from, to))
+        .collect()
+}
+
+/// `supersedes` links read by `quality/stale.rs`, aligned with section 5 of `SPEC_OBSERVATION_REPORT_v1`:
+/// - `Rejected` links are excluded (even if accepted earlier);
+/// - a link counts when it is `Accepted` or declared by an accepted `relation` record;
+/// - replacement standing depends on `from` standing (not on `link_usable` or on `to` standing).
+///
+/// Two deliberate operational differences from section 5 of the observation report:
+/// 1. `evidence_gap` (document front-matter dates) stays active as an independent trigger when no
+///    `supersedes` link applies (the default `--profile v0.1` has no links).
+/// 2. An unverified `Proposed` external `add_link` (not declared by a `relation` record) is not
+///    treated as `CURRENT_UNCERTAIN` / `stale_suspect`, because `stale.rs` drives live `INVESTIGATE`
+///    reread tasks and must not spend agents before four-eyes `VERIFY_LINK` decides the proposal.
+fn relevant_supersedes<S: AuditStore>(s: &S, declared: &BTreeSet<(RecordId, RecordId)>) -> Vec<LinkView> {
+    s.links()
+        .into_iter()
+        .filter(|l| l.rel == "supersedes" && l.status != LinkStatus::Rejected && (l.status == LinkStatus::Accepted || declared.contains(&(l.from, l.to))))
+        .collect()
+}
+
 /// Support and time are separate (registry R30): a withdrawn claim may still mark that a later state existed, and a standing
 /// claim may be superseded. `LATEST_KNOWN` means no later state is known to the graph, not that the state is current.
 pub fn annotation<S: AuditStore>(s: &S, id: RecordId) -> Value {
     if !enabled(s, "stale_suspect") {
         return Value::Null;
     }
-    let hs = s.supersession_history().into_iter().filter(|l| l.to == id).collect::<Vec<_>>();
+    let declared = declared_supersedes(s);
+    let hs = relevant_supersedes(s, &declared).into_iter().filter(|l| l.to == id).collect::<Vec<_>>();
     let gap = evidence_gap(s, id);
     if hs.is_empty() && gap.is_none() {
         return Value::Null;
     }
     let broken = hs.iter().filter(|l| !s.is_grounded(&l.from)).collect::<Vec<_>>();
-    let current = hs.iter().any(|l| l.status == LinkStatus::Accepted && s.link_usable(&l.id));
+    let current = hs.iter().any(|l| s.is_grounded(&l.from));
     let stale = !current && (!broken.is_empty() || gap.is_some());
     let d = document(s, id).unwrap_or_default();
     let mut reports = broken.iter().flat_map(|l| super::super::pairs::cone(s, &[l.from])).filter_map(|r| r.doc_id).collect::<BTreeSet<_>>();
@@ -66,7 +96,8 @@ pub fn suspects_fresh<S: AuditStore>(s: &S) -> Vec<RecordId> {
     if !enabled(s, "stale_suspect") {
         return vec![];
     }
-    let mut ids = s.supersession_history().into_iter().map(|l| l.to).collect::<BTreeSet<_>>();
+    let declared = declared_supersedes(s);
+    let mut ids = relevant_supersedes(s, &declared).into_iter().map(|l| l.to).collect::<BTreeSet<_>>();
     // one support pass for every claim: `is_grounded` claim by claim redid the whole pass each time, 1 s per call at 1 500 records
     // and three calls per poll of a waiting agent (perf on audit-serve, 2026-10-28: 99% of an idle server's CPU)
     let support = s.support_map();
@@ -174,16 +205,17 @@ pub fn answer_status<S: AuditStore>(s: &S, id: RecordId, uncertain: bool) -> Val
     };
     let quotes = super::super::pairs::cone(s, &r.based_on).into_iter().filter(|r| r.kind == RecordKind::Observe).map(|r| r.id).collect::<BTreeSet<_>>();
     let rests_on = |state: RecordId| super::super::pairs::cone(s, &[state]).iter().any(|r| quotes.contains(&r.id));
-    let usable = s.usable_links();
-    let standing = |l: &LinkView| l.status == LinkStatus::Accepted && usable.as_ref().map_or_else(|| s.link_usable(&l.id), |u| u.contains(&l.id));
+    let declared = declared_supersedes(s);
+    let support = s.support_map();
+    let grounded = |r: &RecordId| support.as_ref().map_or_else(|| s.is_grounded(r), |m| m.get(r).is_some_and(|v| v.0));
     // a state is dated by the latest report it rests on: `document` names a report only when there is one, and a later state on
     // quotes of two pages read "report date unknown" in the answer (run MCPpair_r1). The latest known supporting report date,
     // not the time of the state, nor the order of the link (Codex review of 729eda8, N1)
     let dated = |r: RecordId| super::super::pairs::cone(s, &[r]).into_iter().filter_map(|x| x.doc_id).map(|d| date(s, &d)).max().unwrap_or_default();
     let (mut replaced, mut earlier_and_later, mut unavailable) = (vec![], vec![], vec![]);
-    for l in s.supersession_history().into_iter().filter(|l| rests_on(l.to)) {
+    for l in relevant_supersedes(s, &declared).into_iter().filter(|l| rests_on(l.to)) {
         let pair = json!({"earlier": l.to.short(), "earlier_date": dated(l.to), "later": l.from.short(), "later_date": dated(l.from)});
-        if !standing(&l) {
+        if !grounded(&l.from) {
             if versions {
                 unavailable.push(pair);
             }

@@ -1,10 +1,11 @@
+<!-- mcp-name: io.github.OrganeticSphere/yuce -->
+
 # yuce
 
-A thin Python client of the YuCe audit server (`sbgk audit-serve`): one authenticated connection per agent, the server's tools as methods.
-Standard library only, Python 3.10 or newer.
+Verifiable audit server (`yuce` / `yuce mcp`) and thin Python client (`import yuce`) of YuCe.
+Standard library only on the Python side, Python 3.10 or newer.
 
-It talks to a running server. The kernel, its checks and its journal stay in the server: see the
-[main README](https://github.com/OrganeticSphere/yuce#an-audit-server-on-the-open-corpus) for how to start one.
+Prebuilt platform wheels bundle the native `yuce` executable for Windows x86_64, Linux x86_64 (glibc 2.35+), and macOS (arm64 and x86_64).
 
 ## Install
 
@@ -12,7 +13,25 @@ It talks to a running server. The kernel, its checks and its journal stay in the
 pip install organetic-yuce
 ```
 
-You import it as `yuce`. Do not run `pip install yuce`: that name on PyPI belongs to an unrelated project.
+You import the client as `yuce`, and run the server as `yuce` (or `organetic-yuce`, which is an alias for `uvx organetic-yuce`).
+Do not run `pip install yuce`: that name on PyPI belongs to an unrelated project.
+
+## Run the MCP server
+
+```bash
+yuce --version
+yuce mcp --docs ./docs --ask "What is the refund policy?"
+```
+
+Or without installing globally via `uvx`:
+
+```bash
+uvx organetic-yuce mcp --docs ./docs --ask "What is the refund policy?"
+```
+
+**Connecting from an MCP catalog or registry:** configure `--docs` (the folder of documents to audit) and `--ask` (a question with at least one content word of 4+ letters; for very short or CJK questions, also pass `--about term1,term2`). Both `--flag value` and `--flag=value` forms are accepted. Starting `yuce mcp` without `--docs` and `--ask` exits with code 2 before the MCP handshake. When restarting against a folder that already contains `<docs>/.yuce/run.wal`, `yuce mcp` resumes that journal and keeps the original question recorded in it (ignoring any changed `--ask` with a `resuming` notice on `stderr`); delete or rename `.yuce/run.wal`, or pass a new `--wal`, to start a different question.
+
+For multi-agent runs (`yuce audit-serve`), see the [main README](https://github.com/OrganeticSphere/yuce#an-audit-server-on-the-open-corpus).
 
 ## A reader
 

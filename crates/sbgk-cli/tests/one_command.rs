@@ -32,20 +32,31 @@ impl Folder {
 
     /// One client session: initialize, tools/list, then the given tool calls; stdin closes after them.
     fn session(&self, flags: &[&str], calls: &[Value]) -> (Vec<Value>, Vec<Value>, Output) {
+        let calls: Vec<String> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| {
+                let mut call = call.clone();
+                call["jsonrpc"] = json!("2.0");
+                call["id"] = json!(10 + i);
+                call.to_string()
+            })
+            .collect();
+        self.session_text(flags, &calls)
+    }
+
+    /// The same session, with the requests after tools/list as the client wrote them.
+    fn session_text(&self, flags: &[&str], calls: &[String]) -> (Vec<Value>, Vec<Value>, Output) {
         let mut child =
             Command::new(BIN).arg("mcp").args(flags).current_dir(&self.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut messages = vec![
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                   "clientInfo": {"name": "test", "version": "0"}}}),
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                   "clientInfo": {"name": "test", "version": "0"}}})
+            .to_string(),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
         ];
-        for (i, call) in calls.iter().enumerate() {
-            let mut call = call.clone();
-            call["jsonrpc"] = json!("2.0");
-            call["id"] = json!(10 + i);
-            messages.push(call);
-        }
+        messages.extend(calls.iter().cloned());
         let text: String = messages.iter().map(|m| format!("{m}\n")).collect();
         // a command that refuses to start exits without reading its input: the write can find the pipe closed, and what is
         // checked then is the exit and what the command said
@@ -295,4 +306,27 @@ fn every_part_fits_the_limit_even_with_a_long_document_name() {
     let directive: Value = serde_json::from_str(&whole).expect("the parts put together are the whole answer");
     assert_eq!(directive["task_id"], header["about"]["task_id"]);
     assert!(directive["key"].as_str().unwrap().contains(&"a".repeat(55)), "the whole answer still holds the key");
+}
+
+/// Codex's recheck of PR 88: the command adds its token to a call and hands the audit server the lines as the client wrote
+/// them. A scope that names the axis `area` twice (once escaped), beside axes named `kind` and `local_id`, reaches the
+/// server's check and is refused; the same line without the repetition goes on to the server's own answer.
+#[test]
+fn the_lines_of_a_submission_reach_the_audit_server_as_the_client_wrote_them() {
+    let f = Folder::new("raw_lines");
+    let submit = |id: u32, axis: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"audit_submit","arguments":{{"task_id":"no-such-task","lines":[{{"kind":"definition","local_id":"d","concept":"c","text":"t","based_on":["o"],"scope":{{"kind":"district","local_id":"section1","area":"south","{axis}":"north"}}}}]}}}}}}"#
+        )
+    };
+    let (answers, _, out) = f.session_text(&["--docs", &f.docs(), "--ask", "What is the refund window?"], &[submit(10, r"area"), submit(11, "zone")]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        (&answers[2]["id"], &answers[2]["error"]["code"], &answers[2]["error"]["data"]["code"]),
+        (&json!(10), &json!(-32602), &json!("SCOPE_INVALID")),
+        "{}",
+        answers[2]
+    );
+    assert_eq!(answers[3]["id"], 11);
+    assert_ne!(answers[3]["error"]["data"]["code"], "SCOPE_INVALID", "{}", answers[3]);
 }

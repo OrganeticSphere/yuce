@@ -1,7 +1,9 @@
-name: Publish the Python client
+name: Publish the Python package (server + client)
 
-# On a release tag the wheel of clients/python goes to PyPI as organetic-yuce. PyPI trusts this workflow by its name and its
-# environment, so no password or token is kept here. A version on PyPI cannot be replaced: the tag must match the package.
+# On a release tag the platform wheels (Windows x86_64, Linux x86_64, macOS arm64/x86_64) bundling the native
+# `yuce` executable plus a pure-Python client fallback wheel go to PyPI as `organetic-yuce`.
+# PyPI trusts this workflow by its name and its environment, so no password or token is kept here.
+# A version on PyPI cannot be replaced: the tag must match Cargo.toml, pyproject.toml, yuce/__init__.py, and server.json.
 on:
   push:
     tags: ["v*"]
@@ -11,13 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  check-version:
     if: github.repository == 'OrganeticSphere/yuce'
     runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
 
@@ -25,12 +23,144 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: The package has the version of the tag
+      - name: Package metadata and MCP server.json match the tag
         run: |
-          version=$(python -c "import tomllib; print(tomllib.load(open('clients/python/pyproject.toml', 'rb'))['project']['version'])")
-          test "v$version" = "$GITHUB_REF_NAME"
+          python -I -c "
+          import json, os, re, tomllib
+          ref_type = os.environ.get('GITHUB_REF_TYPE', '')
+          tag = os.environ['GITHUB_REF_NAME']
+          assert ref_type == 'tag', f'PyPI publish requires a release tag, got ref_type={ref_type!r} ({tag!r})'
+          cargo = re.search(r'^version = \"(.+)\"', open('Cargo.toml', encoding='utf-8').read(), re.M).group(1)
+          py = tomllib.load(open('clients/python/pyproject.toml', 'rb'))['project']['version']
+          init = re.search(r'^__version__ = \"(.+)\"', open('clients/python/src/yuce/__init__.py', encoding='utf-8').read(), re.M).group(1)
+          srv = json.load(open('server.json', encoding='utf-8'))
+          pkg_ver = srv['packages'][0]['version']
+          assert len({cargo, py, init, srv['version'], pkg_ver}) == 1, (cargo, py, init, srv['version'], pkg_ver)
+          assert tag == f'v{py}', f'release tag {tag!r} must match package version v{py}'
+          print('Version aligned:', py)
+          "
 
-      - name: Build the wheel
-        run: python -m pip wheel ./clients/python --no-deps -w dist
+  build-wheels:
+    needs: check-version
+    if: github.repository == 'OrganeticSphere/yuce'
+    name: wheel-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
+          - name: macos
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Add the targets
+        shell: bash
+        run: for t in ${{ matrix.targets }}; do rustup target add "$t"; done
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Build native yuce and package platform wheel(s)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for t in ${{ matrix.targets }}; do
+            if [[ "$t" == "aarch64-apple-darwin" ]]; then
+              MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p sbgk-cli --bin yuce --target "$t"
+            elif [[ "$t" == "x86_64-apple-darwin" ]]; then
+              MACOSX_DEPLOYMENT_TARGET=10.12 cargo build --release --locked -p sbgk-cli --bin yuce --target "$t"
+            else
+              cargo build --release --locked -p sbgk-cli --bin yuce --target "$t"
+            fi
+            ext=""; [[ "$t" == *windows* ]] && ext=".exe"
+            if [[ "$t" == "x86_64-unknown-linux-gnu" ]]; then
+              echo "Required GLIBC versions in target/$t/release/yuce:"
+              readelf --version-info "target/$t/release/yuce" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -uV
+            fi
+            python -I scripts/build_python_wheel.py --target "$t" --binary "target/$t/release/yuce$ext" --out dist
+          done
+
+      - name: Smoke-test native wheel in a clean venv
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I -m venv smoke_venv
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            PY=smoke_venv/Scripts/python.exe
+            YUCE=smoke_venv/Scripts/yuce.exe
+            WHL="$(ls dist/*-win_amd64.whl)"
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            PY=smoke_venv/bin/python
+            YUCE=smoke_venv/bin/yuce
+            WHL="$(ls dist/*-macosx_11_0_arm64.whl)"
+          else
+            PY=smoke_venv/bin/python
+            YUCE=smoke_venv/bin/yuce
+            WHL="$(ls dist/*-manylinux_2_35_x86_64.whl)"
+          fi
+          "$PY" -m pip install --no-index --no-deps "$WHL"
+          "$YUCE" --version
+          "$PY" -I -c "import yuce; assert yuce.binary_path() is not None"
+          rm -rf smoke_venv
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-wheels-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  build-pure-wheel:
+    needs: check-version
+    if: github.repository == 'OrganeticSphere/yuce'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Build pure-Python fallback wheel
+        run: python -I scripts/build_python_wheel.py --pure --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-wheels-pure
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build-wheels, build-pure-wheel]
+    if: github.repository == 'OrganeticSphere/yuce' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pypi-wheels-*
+          path: dist
+          merge-multiple: true
+
+      - name: List wheels to publish
+        run: ls -lh dist
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

@@ -1,17 +1,19 @@
-# yuce-verify 0.3.1 (delivery 3: levels J0-J3 and J4a, the cut check, the observation report)
+# yuce-verify 0.3.2 (levels J0-J3 and J4a with concepts, the cut check, the observation report, seal consistency and witnesses)
 
 An independent verifier of YuCe journals in the format `sbgk-session-log/3`: a standalone implementation of the specification, sharing no code and no dependencies with the kernel. [`../spec/`](../spec/) holds that specification, and [`../inputs/`](../inputs/) the test journals with their source documents and the results expected of them:
-- `SPEC_INDEPENDENT_VERIFIER/8`: version 3 with its amendments 1-6;
+- `SPEC_INDEPENDENT_VERIFIER/9`: version 3 with its amendments 1-6 and `SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1`, draft 2 (concepts, definitions and scoped `same_as` under the rules 4; delivery 7);
 - `SPEC_CUT_AND_BUNDLE_v1` (`yuce-cut/1`): a cut of several journals;
-- `SPEC_OBSERVATION_REPORT_v1` (`yuce-observation-report/1`): the report of three axes.
+- `SPEC_OBSERVATION_REPORT_v1` (`yuce-observation-report/1`): the report of three axes;
+- `SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, draft 4 (`yuce-consistency/1`, C2SP checkpoints and cosignatures): deliveries 4 and 5.
 
-Amendment 6 and both specifications are normative since 27 November 2026. The questions raised while delivery 3 was written, SPEC-DEFECT-22 … 28, and Codex's review of the port (PR 74) are answered in their text; none is open.
+Amendment 6 and both specifications are normative since 27 November 2026. The answers to the questions of this delivery (SPEC-DEFECT-22 … 27 in `../QUESTIONS_FROM_CLEAN_ROOM.md`) and Codex's review of the port (PR 74) are written into their text. SPEC-DEFECT-28 (two readings of the manifest file) is answered there too. Delivery 4 (29 November 2026, the task statement v6) adds the commands `consistency` and `witness`. Its questions, SPEC-DEFECT-29 … 35, are answered in draft 4 of that specification (delivery 5). Delivery 7 (1 December 2026, the task statement v8) adds the record kinds `concept`, `definition` and `same_as` and `claim.concept_refs`; it raised no question. No question is open.
 
 It answers four questions:
 - is this file a well-formed YuCe journal whose accepted quotes are, byte for byte, in their source documents?
 - does every seal of it name the withdrawal cascade the journal itself gives (J4a)?
 - does it match a seal or a head I was given separately?
 - do the journals, exports and deliveries of a cut agree, and does a given observation report follow from them?
+- does a later seal of a journal extend an earlier one, and did trusted witnesses cosign a checkpoint?
 
 ## What it does not establish
 
@@ -26,6 +28,7 @@ Read these before you trust a PASS.
 3. **J4a checks the cascade at the seals.** Frames after the last seal are reported as unchecked (`withdrawal_cascade_after_last_seal`), never as checked. A journal with no seal gets no cascade check.
 4. **The honest boundary.** A quote replaced by **another phrase that also occurs exactly once in the same document**, with every hash, id, root, projection and seal recomputed, passes J0-J4a. Only an external seal or head kept out of the writer's reach shows it. `test/fixtures/forged/forged-records-same-document.wal` is such a journal. The same forgery with the projections of its seal left as they were fails J4a (`PROJECTION_STATUS_MISMATCH`).
 5. **Signatures are not checked** (J5). A quittance's inclusion paths are not checked either (`quittance_inclusion`).
+6. **A consistency proof alone binds nothing to the outside.** Whoever rewrites the whole journal can make both seals and the proof anew. It counts only next to an earlier checkpoint, or a witness cosignature, held out of the writer's reach. `consistency` does not check the signatures of the checkpoints it is given (`not_verified: signatures`), and `witness` does not check that a checkpoint extends an earlier one (`not_verified: consistency`). Neither recomputes the cascade.
 
 Every human line ends with `Not verified: …`, and every JSON report has `not_verified`:
 - J3 not passed: `quotes against sources, withdrawal cascade, signatures`;
@@ -89,6 +92,59 @@ With `--check <report>` it checks a given report in three steps:
 2. its own `report_hash`, else `REPORT_HASH_MISMATCH`;
 3. the report recomputed, byte for byte, else `REPORT_MISMATCH` with the first differing path, such as `claims[0].support`.
 
+## Concepts, definitions and scoped same_as (delivery 7)
+
+Under `r2r-audit-rules/4`, level J3 accepts three more kinds of records and one more key of a claim (`SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1`, draft 2):
+- `concept`: a label and aliases;
+- `definition`: a concept's definition, resting on `observe` records only;
+- `same_as`: two claims are the same under a concept and a scope, on `asserted` grounds that are `observe` or `definition` records;
+- `claim.concept_refs`: the concepts a claim names, each with a polarity (`asserted`, `negated`, `excluded`) and a scope.
+
+Under the rules 3 all of them are `RECORD_FORM`. Under both rules, `relation.rel` must be one of the five relations, never `same_as`. A line runs the steps of section 5.2 in order:
+1. the form (`RECORD_FORM`);
+2. a repeated local name (`DUPLICATE_LOCAL_ID`);
+3. empty grounds;
+4. scopes and polarities;
+5. references in the order of each kind (`UNRESOLVED_REFERENCE`);
+6. the kinds the references name, a repeated concept and scope in a claim, and for a `same_as` its endpoints: each must name the concept with the same scope (compared as JCS, no Unicode normalization), `asserted`;
+7. the quote of an `observe` line;
+8. the record id.
+
+The canonical body writes every resolved reference as `@` and the id; the leaf `L` follows section 4.1.
+
+Level J4a computes the rows of section 4.2. A `concept` is never grounded. A `definition` and a `same_as` are grounded by their grounds (a `same_as` also by `from` and `to`). None of the three is ever established. A `same_as` creates no link, and nothing else changes: no other record's flags and no counter of the observation report.
+
+`vectors inputs/concepts/vectors.json` checks the 46 traces of section 9 (each: the outcome, the frame and line of a failure, the records roots, the status rows and pairs, both projection hashes). `node test/make-concepts-journal.mjs <out.wal>` writes a real journal of the rules 4 with the new kinds, for the command line; `yuce-verify` 0.3.1 refuses it at J3 with `RECORD_FORM`, as section 6 says.
+
+## Seal consistency and witness cosignatures (delivery 4)
+
+**`consistency <proof.json>`** checks a `yuce-consistency/1` file (section 3.3 of the specification) without the journal:
+1. the form (`CONSISTENCY_FORM`): one JSON object in UTF-8, no byte-order mark, no repeated key, integers only from 0 to 2^53-1, exact keys and types, `tree_size = seal_frame + 1`;
+2. the order of the two sizes;
+3. each seal frame, `first` and then `second`: its header, its body hash, a kernel seal with `submission_id` `seal-<n>`, the eight keys of `r2r-seal/2`, the origin, `seal_hash` and `outcome`, the inclusion path of the frame to `tree_root`, and the fold of that path to `P.log_root`;
+4. the RFC 9162 consistency proof (section 2.1.4.2) from `first.tree_root` to `second.tree_root`;
+5. with `--first-checkpoint` / `--second-checkpoint`: each checkpoint (a raw three-line body, or a signed note) names the proof's origin, size and root;
+6. with `--wal`: the journal passes J0-J1, has the origin, has enough frames, has kernel seal frames at both positions, and those frames, their `seal_hash` and `MTH(heads[0 .. tree_size])` equal the proof's.
+
+The first failing check is reported, with the code of section 5. The report is `yuce-consistency-report/1` (section 6.1); `checked_against` says which of the checkpoints and the journal were given.
+
+**`witness <checkpoint.txt>`** checks C2SP Ed25519 cosignatures (`tlog-cosignature@v1.1.0`, algorithm byte `0x04`) on a signed note (section 4.3):
+1. the trusted keys: a usage error (exit code 2) for no key or a quorum outside 1 … the number of keys; then every key by section 4.1, then collisions of `(name, key_id)`, identical keys collapsing; then the quorum again over distinct keys;
+2. the note: UTF-8 without a byte-order mark, no control character but LF, the body and the signature block split at the last blank line, 1 to 100 lines, each `— <name> <canonical Base64>` of at least 5 bytes, line by line;
+3. the three-line checkpoint body; 4. `--expect-origin`, `--expect-size`, `--expect-root`, in that order;
+5. the lines of trusted keys (name and key id both), the first line of a key deciding: 72 bytes of payload, strict Ed25519 over `cosignature/v1\ntime <t>\n` and the body, then the timestamp below 2^53 and not after `--now` + `--max-skew`;
+6. the quorum.
+
+The report is `yuce-witness-report/1` (section 6.2). Without `--now`, `timestamp_bound` is `not_checked` and `witness_timestamp_not_bounded` is added to `not_verified`.
+
+**Ed25519.** The signature equation is checked by the platform: `node:crypto` under Node.js, `crypto.subtle` in a browser (the task statement v6, section 3.3). As section 4.1 warns, `node:crypto` takes any 32 bytes as a key (`y = 2` included), so the verifier checks the rest itself, with `BigInt` (`src/ed25519.ts`):
+- a key decompresses by RFC 8032, section 5.1.3: `y < p`, a point of the curve, no negative zero; and it is not one of the 8 points of small order;
+- a signature's `R` decompresses the same way (`y < p`, a point of the curve, no negative zero) and is not of small order, and `S < L`: the strict verification of section 4.3 (V-WIT-27: an `R` with `y = 1 + p` and an `S` that satisfies the equation).
+
+**Checkpoints** (section 2) have no command of their own (section 8.1). `parseCheckpointBody` and `openSignedNote` are exported, and `consistency` reads a checkpoint through `--first-checkpoint` / `--second-checkpoint`.
+
+**The human lines** of both commands are built from fixed parts, numbers, key ids and codes: no origin and no witness name, which may hold C1 control characters (section 4.1 allows them).
+
 ## Use
 
 Node.js (tested on 24). No install: the delivery is the single file `dist/yuce-verify.mjs`.
@@ -100,12 +156,19 @@ node dist/yuce-verify.mjs journal <file> [--docs <folder>] [--expect-seal <hex>]
 node dist/yuce-verify.mjs cut <folder> [--json] [--quiet]
 node dist/yuce-verify.mjs report <journal> --seal-frame <n> [--docs <folder>] [--check <report>] [--json] [--quiet]
 node dist/yuce-verify.mjs report <cut folder> [--check <report>] [--json] [--quiet]
-node dist/yuce-verify.mjs vectors <file.json> [--json] [--quiet]
+node dist/yuce-verify.mjs vectors <file.json> [--json] [--quiet]   # VECTORS_INDEPENDENT_VERIFIER or yuce-concepts-vectors/1
+node dist/yuce-verify.mjs consistency <proof.json> [--first-checkpoint <file>] [--second-checkpoint <file>]
+                                      [--wal <file>] [--json] [--quiet]
+node dist/yuce-verify.mjs witness <checkpoint.txt> [--witness-key <vkey>]... [--witness-keys <file>]
+                                      [--quorum <k>] [--expect-origin <origin>] [--expect-size <n>]
+                                      [--expect-root <hex>] [--now <unix_sec>] [--max-skew <sec>]
+                                      [--json] [--quiet]
 ```
 
 - `--docs <folder>`: every regular file of the folder and its subfolders is read. A document is the file whose SHA-256 is the `raw_sha256` of its description; other files are counted in `input.sources.files` and otherwise ignored.
 - `--quittance <file>` (repeatable): a quittance `yuce-proof/1` cut from this journal, checked by J4a (P6-11).
 - `--dump-projections <file>`: writes the rows and pairs J4a computed at every seal, in the form of the kernel's rows in `inputs/j4a/rows/`, for finding the first differing row.
+- `--witness-key <vkey>` (repeatable): a trusted witness as a C2SP verifier key `<name>+<key_id>+<base64(0x04 || key)>`. `--witness-keys <file>`: one such key per line; blank lines and lines starting with `#` are skipped, spaces, tabs and CR at either end trimmed (section 7.2). `--witness-key` is never read as a file path. `--expect-root` is 64 hex digits in either case, lowercased, like `--expect-seal`. `--quorum`, `--expect-size`, `--now`, `--max-skew`: integers from 0 to 2^53-1 in plain digits.
 - Without `--json`: one line for a human. With `--json`: only the report, as canonical JSON. `--quiet`: only the exit code.
 - Exit codes: `0` PASS; `1` FAIL (or a report that cannot be computed); `2` a call error, or a file or folder cannot be read; `3` INCOMPLETE (J3 asked for, a document of the genesis record not in the folder).
 - An unsealed tail or an open run is not a failure: it is reported, and the exit code stays 0.
@@ -168,6 +231,20 @@ As SPEC section 8 and amendment 3, P3-10 fix it, with amendment 6:
 
 J0-J1 hold one line and O(log n) hashes. J2 adds the pairs `(actor, submission_id)`. J3 adds the documents and the ids, anchors and local names of accepted records. J4a adds, per record, its kind, grounds, ends and observation (amendment 6, P6-2), and the revoked anchors, withdrawn texts and links. The document chunking is O(n) with a sliding-window queue (P3-8). `k017-oracle-v3.wal` (3 MB, 695 frames, 2 314 records, 22 documents, 35 seals) takes about 0.5 s with `--docs` and J4a; the bound is 5 s.
 
+**The report path** (`report` and `report --check`; the task statement v7). The rules do not change; the report and the outcome of `--check` are the same bytes as before:
+- **Indexes.** The report reads the questions about a claim, the `contradicts` and `supersedes` links at it, and the `supersedes` relations to it from indexes built once per journal. Before, it filtered all records and links for every claim, which made it quadratic.
+- **No second status.** The status at the seal is the one J4a computed there; it is not computed a second time.
+- **One canonical writer.** The canonical text is written once, from the plain values, and hashed as it is written. `report_hash` sorts after every other key, so it is added last. The JSON tree of the report is built only when asked for.
+- **`--check`.** Bytes equal to the computed text pass without being parsed: such bytes pass all three checks. A report that differs is parsed, to name the check it fails and the first differing path.
+- **Feeding.** The part of the journal is fed in pieces of 64 KiB, as `journal` reads a file.
+
+On `inputs/perf`, the whole process, median of three runs, on a loaded machine (`journal` took 11 s where a quiet run takes about 7 s):
+
+| | `report --check` before | `report --check` after | `journal` |
+|---|---:|---:|---:|
+| `j10k` (11 000 records) | 1.73 s / 252 MB | 0.83 s / 148 MB | 0.75 s / 154 MB |
+| `j100k` (101 000 records) | 121.5 s / 1 397 MB | 12.1 s / 488 MB | 11.1 s / 456 MB |
+
 ## Development
 
 Development tools only (`devDependencies`): `typescript` for the type check, `esbuild` to bundle `src/` into `dist/yuce-verify.mjs`.
@@ -181,6 +258,7 @@ npm test
 
 | file | covers |
 |---|---|
+| `test/concepts.test.mjs` | delivery 7: the 46 concept vectors with every field of `expected`, and through `vectors`; the types of section 2 (string, text, polarity, scope); the steps of section 5.2 in order on variants of the vectors (ids recomputed, so an edited line fails for what was edited); the rows of section 4.2, answers on the new kinds; a real journal of the rules 4 with the new kinds (J0-J4a, the observation report of its original claims unchanged) and one of the rules 3 (`RECORD_FORM`); the three sentences of the code review of 01.12 (a repeated key in a frame is `NOT_CANONICAL` at J0; a definition and a `same_as` on a revoked observe pass J3 and are not grounded in J4a; every reference of a claim with `concept_refs` resolves before step 5) |
 | `test/vectors.test.mjs` | A1/B1: V1-V4, V7, V9-V16 (with `V11_short_documents` of amendment 4) and the settings hash of V8 pass; V5, V6, V8 otherwise named as skipped |
 | `test/inputs.test.mjs` | A2/B2: `valid/` with documents (J2, J3 and J4a values); B6 without documents and with a missing document; A3/B3: `corrupt/` by `level`; A6a: `boundary/`; B4: `forger-full-rehash.wal`; B5: accept/refuse equals the kernel on all 23 inputs |
 | `test/amendment6.test.mjs` | amendment 6: set A (58 paths) and set D (9 journals, d8 and d9 of the first code round among them): `PASS`, `cascade` and every seal's projections; set B: the kernel's rows and pairs at every seal equal the computed ones; set A′; set C; set E (E5 among them) and the form of a quittance, its seal body by J1-1; the boundary journal with and without `--expect-seal`; `revoke.record` only as a full id; human lines; the link id; `--quittance`, `--dump-projections` |
@@ -194,6 +272,10 @@ npm test
 | `test/json.test.mjs` | strict parser, JCS, depth, log tree |
 | `test/stream.test.mjs` | chunking, `ReadableStream`, `crypto.subtle` adapter (also with documents), speed (3 MB < 2 s; k017 with documents < 5 s), O(n) chunking, bundle without Node.js globals |
 | `test/cli.test.mjs` | commands, human lines (J0-J2, J0-J3, INCOMPLETE, failures), JSON report, `--docs`, exit codes 0/1/2/3 |
+| `test/consistency.test.mjs` | delivery 4, consistency: V-CHK-1 … 7 (V-CHK-1 and 2 also derived from their journals by section 2.2); V-CON-1 … 25 through the library and the command line, with the reasons the descriptions name; the vectors' proofs equal the ones a test prover (`test/consistency-prover.mjs`, section 3.2) builds; every pair of seals of four real journals, and each proof with a hash flipped, dropped or added; RFC 9162 for all sizes up to 33; the order of the checks of steps 1-6; the report; the command line |
+| `test/witness.test.mjs` | deliveries 4 and 5, witnesses: V-WIT-1 … 27 through the library, the command line and the WebCrypto adapter, with the reasons their descriptions name (V-WIT-27's `R` checked against the equation); the test keys from their seeds; the 8 small-order keys, `y >= p` (V-WIT-19), `y = 2`, negative zero; the verifier key string; usage errors; the note line by line; the first line of a key deciding; timestamps at and beyond the bounds; `S >= L` and a small-order `R`; inputs as Node.js Buffers left unchanged |
+| `test/perf.test.mjs` | delivery 6: the reports of `inputs/perf/j10k` and `j100k` at both seals equal the kernel's files byte for byte, and their checks pass; the command line on `j10k` (a changed claim named by its path); `jcsPlain` equals JCS of the Map tree; `checkReportText` equals `checkReport` on V-OBS-2, 3, 6, 8, 9 as they are and changed in each way of section 7; the comparison of bytes across its windows |
+| `test/receipt.test.mjs` | the received files match `../RECEIPT.md`; the questions of delivery 3 are 22 to 28, of delivery 4 29 to 35 |
 
 ### The forger
 

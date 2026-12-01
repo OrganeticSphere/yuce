@@ -129,9 +129,9 @@ test("6.9 vectors checks log_root in V9", async () => {
 });
 
 // the task statement 6.10 as changed by the amendments: /8 since amendment 6.
-test("6.10 the report names SPEC_INDEPENDENT_VERIFIER/8 (amendments 1 to 6)", async () => {
+test("6.10 the report names SPEC_INDEPENDENT_VERIFIER/9 (amendments 1 to 6 and the concepts specification)", async () => {
   const r = await verify(base);
-  assert.equal(r.verifier.spec, "SPEC_INDEPENDENT_VERIFIER/8");
+  assert.equal(r.verifier.spec, "SPEC_INDEPENDENT_VERIFIER/9");
 });
 
 test("6.11 the checks of one frame run in the order of SPEC 6.2", async () => {

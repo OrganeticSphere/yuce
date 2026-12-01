@@ -176,13 +176,27 @@ impl Journal {
                 standing.insert(n, state.standing());
             }
         })?;
+        let mut actors: Vec<String> = Vec::new();
+        let mut actor_ids: HashMap<String, u32> = HashMap::new();
         let mut accepted = Vec::with_capacity(state.record_count());
         let mut puts = Vec::new();
         let (mut rejected_submissions, mut late_submissions) = (0, 0);
         for n in 1..frames {
             let body = scan.payloads.get(n);
-            for _ in counts[n]..counts[n + 1] {
-                accepted.push((n, body["actor"].as_str().unwrap_or_default().to_string()));
+            if counts[n] < counts[n + 1] {
+                let actor = body["actor"].as_str().unwrap_or_default();
+                let actor_id = match actor_ids.get(actor) {
+                    Some(&id) => id,
+                    None => {
+                        let id = actors.len() as u32;
+                        actors.push(actor.to_string());
+                        actor_ids.insert(actor.to_string(), id);
+                        id
+                    }
+                };
+                for _ in counts[n]..counts[n + 1] {
+                    accepted.push((n, actor_id));
+                }
             }
             let (command, outcome) = (&body["command"], &body["outcome"]);
             if outcome["kind"] != "value" {
@@ -217,12 +231,12 @@ impl Journal {
                 Some(GenesisDocument { doc_id: doc.clone(), sha256: lower_hex(&identity["raw_sha256"])?, version: *versions.get(doc)? })
             })
             .collect();
-        let positions = (0..state.record_count()).map(|i| (state.record_at(i).id, i)).collect();
         let seals = self.seals.iter().filter(|(n, _)| *n <= seal).copied().collect();
         let frames_after = self.scan.payloads.len() - frames + self.after;
-        // the frames read and validated after the part, kept for a caller that named no seal (`Part::rest_replays`)
+        // the frames read and validated after the part, kept for a caller that named no seal (`Part::rest_replays`).
+        // Copy only the trailing frames' bytes so dropping `Journal` frees the full WAL buffer immediately.
         let rest = (self.scan.payloads.len() > frames).then(|| Rest {
-            payloads: self.scan.payloads.clone(),
+            payloads: self.scan.payloads.suffix_owned(frames),
             heads: self.scan.heads.clone(),
             records_roots: self.scan.records_roots.clone(),
             from: frames,
@@ -235,8 +249,8 @@ impl Journal {
             closed,
             frames_after,
             seals,
+            actors,
             accepted,
-            positions,
             standing,
             genesis,
             puts,
@@ -276,9 +290,10 @@ pub struct Part {
     pub frames_after: usize,
     /// The seals of the part.
     pub seals: Vec<(usize, Hash)>,
-    /// For each record, in record order: the frame that accepted it, and the actor of that frame.
-    accepted: Vec<(usize, String)>,
-    positions: HashMap<RecordId, usize>,
+    /// Interned actor names referenced by `accepted`.
+    actors: Vec<String>,
+    /// For each record, in record order: the frame that accepted it, and the index of its actor in `actors`.
+    accepted: Vec<(usize, u32)>,
     /// Whether each record stood at a seal, by the frame of the seal.
     standing: BTreeMap<usize, Vec<bool>>,
     pub genesis: Vec<GenesisDocument>,
@@ -315,8 +330,9 @@ impl Part {
     /// neither checked nor named). With a seal named the frames after the part are outside the input, and this is not called.
     pub fn rest_replays(mut self) -> Result<(), (usize, KernelError)> {
         let Some(rest) = self.rest.take() else { return Ok(()) };
-        for n in rest.from..rest.payloads.len() {
-            self.state.replay_frame(n, &rest.payloads.get(n), &rest.heads[..n], rest.records_roots.get(n), true).map_err(|e| (n, e))?;
+        for offset in 0..rest.payloads.len() {
+            let n = rest.from + offset;
+            self.state.replay_frame(n, &rest.payloads.get(offset), &rest.heads[..n], rest.records_roots.get(n), true).map_err(|e| (n, e))?;
         }
         Ok(())
     }
@@ -331,12 +347,12 @@ impl Part {
 
     /// The frame that accepted the record at `position` of the record order, and the actor of that frame.
     pub fn accepted_by(&self, position: usize) -> (usize, &str) {
-        let (frame, actor) = &self.accepted[position];
-        (*frame, actor)
+        let (frame, actor_id) = self.accepted[position];
+        (frame, &self.actors[actor_id as usize])
     }
 
     pub fn position(&self, id: &RecordId) -> Option<usize> {
-        self.positions.get(id).copied()
+        self.state.record_position(id)
     }
 
     /// The paragraph of the claim at `position` (section 2.2): its id and text, then the claims and the quotes it rests on, in

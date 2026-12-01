@@ -429,6 +429,65 @@ export function jcsString(s: string): string {
 
 export type Plain = null | boolean | number | string | readonly Plain[] | { readonly [k: string]: Plain };
 
+/**
+ * JCS of a plain value: the same text as jcs(fromPlain(v)), without building
+ * the Map tree first (the observation report of a long journal is tens of
+ * megabytes). Keys sorted by UTF-16 code units; throws where jcs throws, and
+ * on a value that is not JSON (undefined, a function).
+ */
+export function jcsPlain(v: Plain): string {
+  return jcsPlainChunks(v).join("");
+}
+
+/**
+ * jcsPlain as a list of pieces of about 64 K characters each, whose
+ * concatenation is the text. A piece always ends between two tokens, so no
+ * piece splits a surrogate pair and each can be encoded to UTF-8 alone.
+ * `onPiece` sees each piece as soon as it is complete (a reader of the piece
+ * also turns the rope of small strings it was built from into one string).
+ */
+export function jcsPlainChunks(v: Plain, onPiece?: (piece: string) => void): string[] {
+  const out: string[] = [];
+  let buf = "";
+  const flush = (): void => {
+    onPiece?.(buf);
+    out.push(buf);
+    buf = "";
+  };
+  const put = (s: string): void => {
+    buf += s;
+    if (buf.length >= 65536) flush();
+  };
+  const write = (x: Plain): void => {
+    if (x === null) put("null");
+    else if (x === true) put("true");
+    else if (x === false) put("false");
+    else if (typeof x === "number") put(jcsNumber(x));
+    else if (typeof x === "string") put(jcsString(x));
+    else if (Array.isArray(x)) {
+      put("[");
+      for (let i = 0; i < x.length; i++) {
+        if (i > 0) put(",");
+        write(x[i] as Plain);
+      }
+      put("]");
+    } else if (typeof x === "object") {
+      const o = x as { readonly [k: string]: Plain };
+      const keys = Object.keys(o).sort();
+      put("{");
+      for (let i = 0; i < keys.length; i++) {
+        if (i > 0) put(",");
+        put(jcsString(keys[i]!) + ":");
+        write(o[keys[i]!] as Plain);
+      }
+      put("}");
+    } else throw new Error("JCS: not a JSON value");
+  };
+  write(v);
+  if (buf.length > 0) flush();
+  return out;
+}
+
 export function fromPlain(v: Plain): JsonValue {
   if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string") return v;
   if (Array.isArray(v)) return v.map((x: Plain) => fromPlain(x));
