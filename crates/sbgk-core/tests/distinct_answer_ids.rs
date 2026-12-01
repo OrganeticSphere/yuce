@@ -255,8 +255,11 @@ fn a_retained_row_is_added_under_a_name_no_local_name_shadows() {
 fn another_spelling_of_a_record_is_that_record_once() {
     let mut p = prepared();
     let (a, b) = (p.seeds[0].short(), p.seeds[1].short());
-    let upper = a.to_ascii_uppercase();
     let full = format!("@{}", to_hex(&p.seeds[0].0));
+    // the shortest prefix with a letter: a prefix of digits only has one spelling (ids are random, and the sixteen digits of a
+    // short id are all digits about once in 2000 runs)
+    let n = (17..=65).find(|&n| full[1..n].bytes().any(|c| c.is_ascii_alphabetic())).expect("a sha256 id has a letter");
+    let upper = full[..n].to_ascii_uppercase();
     assert_ne!(upper, a);
     let r = p.d.submit(&mut p.s, p.task["task_id"].as_str().unwrap(), "summary", &[done(&p.task, &[&upper, &a, &full, &b])], 4);
     assert_eq!(r["status"], "COMMITTED", "{r}");
@@ -323,7 +326,11 @@ fn a_kept_row_with_no_free_name_refuses_the_done_before_it_is_stored() {
     assert_eq!(first["status"], "REPAIR_REQUIRED", "{first}");
     let kept = first["accepted_locals"]["kept"].as_str().unwrap().to_string();
     let hex = to_hex(&p.s.records_since(0).into_iter().find(|r| r.id.short() == kept).unwrap().id.0);
-    let names: Vec<String> = (16..=64).map(|n| format!("@{}", &hex[..n])).chain((16..=64).map(|n| format!("@{}", hex[..n].to_ascii_uppercase()))).collect();
+    // every spelling of the id once: a prefix of digits only has no second spelling in capitals (ids are random; in the Windows CI
+    // run of 0.3.2 the id began with eighteen digits, and the repeated name was refused as a repeated local id first)
+    let lower: Vec<String> = (16..=64).map(|n| format!("@{}", &hex[..n])).collect();
+    let upper = (16..=64).map(|n| format!("@{}", hex[..n].to_ascii_uppercase())).filter(|n| !lower.contains(n));
+    let names: Vec<String> = lower.iter().cloned().chain(upper).collect();
     let mut lines: Vec<Value> =
         names.iter().enumerate().map(|(i, n)| claim(n, &p.obs[0].short(), &format!("Topic alpha is reported on the page, reading {i}."))).collect();
     lines.push(claim("cover_b", &p.obs[1].short(), "Topic beta holds."));
