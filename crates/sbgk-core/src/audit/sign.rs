@@ -14,6 +14,8 @@ use std::path::Path;
 
 /// The algorithm byte of an Ed25519 key in C2SP `signed-note`.
 const ED25519: u8 = 0x01;
+/// The algorithm byte of a timestamped Ed25519 cosignature v1 key in C2SP `tlog-cosignature@v1.1.0`.
+const WITNESS_ED25519: u8 = 0x04;
 /// The line a signature line begins with: an em dash and a space.
 const SIGNATURE_START: &str = "\u{2014} ";
 
@@ -411,6 +413,460 @@ pub fn signature_verdict(note: &OpenedNote, trusted: &[TrustedKey], untrusted: O
         Some(_) => SignatureVerdict { status: "signature not valid", key: None, refused: true, time },
         None => SignatureVerdict { status: "no signature of a known key", key: None, refused: true, time },
     }
+}
+
+/// A structured failure with a specification failure code (`SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, section 5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecFailure {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl SpecFailure {
+    pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        Self { code, detail: detail.into() }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"code": self.code, "detail": self.detail})
+    }
+}
+
+/// Whether `text` contains any ASCII control character other than LF (`0x0A`), including DEL (`0x7F`).
+pub(crate) fn has_control_strict(text: &str) -> bool {
+    text.bytes().any(|b| (b < 0x20 && b != b'\n') || b == 0x7f)
+}
+
+/// A witness / signed-note key name per `SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, section 4.1:
+/// non-empty, no whitespace (including `U+0085` NEL), no `+`, and no ASCII control character (`0x00..0x1F`, `0x7F`).
+/// Other Unicode C1 controls (`U+0080..U+0084`, `U+0086..U+009F`) are permitted per `c2sp.org/signed-note`.
+fn witness_key_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('+') && !name.chars().any(char::is_whitespace) && !name.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+/// Whether the 255-bit little-endian `y` coordinate of a compressed Ed25519 public key satisfies
+/// `0 <= y < p = 2^255 - 19` (RFC 8032 section 5.1.3 step 2).
+/// `p` in little-endian is `[0xed, 0xff, ..., 0xff, 0x7f]`, so `y >= p` iff
+/// `(b[31] & 0x7f) == 0x7f && b[1..31] == [0xff; 30] && b[0] >= 0xed`.
+fn is_canonical_ed25519_y(public: &[u8; 32]) -> bool {
+    !((public[31] & 0x7f) == 0x7f && public[1..31].iter().all(|&b| b == 0xff) && public[0] >= 0xed)
+}
+
+/// The 4-byte key id of a C2SP `tlog-cosignature@v1.1.0` Ed25519 witness key (`0x04`):
+/// `SHA-256(name || "\n" || 0x04 || public_key)[0..4]`.
+pub fn witness_key_id(name: &str, public: &[u8; 32]) -> u32 {
+    let mut data = name.as_bytes().to_vec();
+    data.push(b'\n');
+    data.push(WITNESS_ED25519);
+    data.extend_from_slice(public);
+    let h = sha256(&data);
+    u32::from_be_bytes([h[0], h[1], h[2], h[3]])
+}
+
+/// A trusted C2SP `tlog-cosignature@v1.1.0` Ed25519 witness verifier key (`<name>+<id>+<base64(0x04 || pubkey)>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WitnessVerifier {
+    pub name: String,
+    pub id: u32,
+    key: VerifyingKey,
+}
+
+impl WitnessVerifier {
+    /// Parse a C2SP witness verifier key `<name>+<8-hex-id>+<base64(0x04 || pubkey)>`.
+    /// Splits on the first two `'+'` characters only because canonical Base64 may contain `'+'`.
+    pub fn parse(text: &str) -> Result<Self, SpecFailure> {
+        let trimmed = text.trim_end_matches(['\n', '\r']);
+        let parts: Vec<&str> = trimmed.splitn(3, '+').collect();
+        let [name, id_str, b64] = parts[..] else {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "expected <name>+<id>+<base64>"));
+        };
+        if !witness_key_name(name) {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "invalid witness key name"));
+        }
+        let Some(parsed_id) = parse_key_id(id_str) else {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "witness key id must be 8 hex digits"));
+        };
+        let bytes = unbase64(b64)
+            .filter(|b| b.len() == 33 && b[0] == WITNESS_ED25519)
+            .ok_or_else(|| SpecFailure::new("WITNESS_KEY_INVALID", "expected canonical base64 of 0x04 || 32-byte Ed25519 public key"))?;
+        let pub_bytes: [u8; 32] = bytes[1..].try_into().expect("32 bytes");
+        let v = Self::from_raw(name, &pub_bytes)?;
+        if parsed_id != v.id {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "witness key id does not match key"));
+        }
+        Ok(v)
+    }
+
+    /// Construct a validated witness verifier from a trusted triple `(name, ed25519, public_key)`.
+    pub fn from_raw(name: &str, public: &[u8; 32]) -> Result<Self, SpecFailure> {
+        if !witness_key_name(name) {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "invalid witness key name"));
+        }
+        if !is_canonical_ed25519_y(public) {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "non-canonical Ed25519 public key coordinate (y >= 2^255 - 19)"));
+        }
+        let key = VerifyingKey::from_bytes(public).map_err(|_| SpecFailure::new("WITNESS_KEY_INVALID", "not a valid Ed25519 public key"))?;
+        if key.is_weak() {
+            return Err(SpecFailure::new("WITNESS_KEY_INVALID", "weak Ed25519 public key (small order)"));
+        }
+        let id = witness_key_id(name, key.as_bytes());
+        Ok(Self { name: name.to_string(), id, key })
+    }
+
+    pub fn text(&self) -> String {
+        let mut data = vec![WITNESS_ED25519];
+        data.extend_from_slice(self.key.as_bytes());
+        format!("{}+{:08x}+{}", self.name, self.id, base64(&data))
+    }
+
+    pub fn public_bytes(&self) -> &[u8; 32] {
+        self.key.as_bytes()
+    }
+}
+
+/// An Ed25519 witness cosigner (`0x04`) for tests and offline verification checks.
+pub struct WitnessSigner {
+    name: String,
+    key: SigningKey,
+}
+
+impl WitnessSigner {
+    pub fn from_seed(name: &str, seed: &[u8; 32]) -> KResult<Self> {
+        if !witness_key_name(name) {
+            return Err(bad("name", "invalid witness key name"));
+        }
+        Ok(Self { name: name.to_string(), key: SigningKey::from_bytes(seed) })
+    }
+
+    pub fn verifier(&self) -> WitnessVerifier {
+        let key = self.key.verifying_key();
+        let id = witness_key_id(&self.name, key.as_bytes());
+        WitnessVerifier { name: self.name.clone(), id, key }
+    }
+
+    /// One signature line `— <name> <base64(id4 || be64(timestamp) || sig64)>\n`.
+    pub fn cosign_line(&self, checkpoint_body: &str, timestamp: u64) -> KResult<String> {
+        if checkpoint_body.is_empty() || !checkpoint_body.ends_with('\n') || checkpoint_body.contains("\n\n") || has_control_strict(checkpoint_body) {
+            return Err(bad("body", "invalid checkpoint body for cosignature"));
+        }
+        let msg = format!("cosignature/v1\ntime {timestamp}\n{checkpoint_body}");
+        let sig = self.key.sign(msg.as_bytes()).to_bytes();
+        let id = witness_key_id(&self.name, self.key.verifying_key().as_bytes());
+        let mut payload = Vec::with_capacity(76);
+        payload.extend_from_slice(&id.to_be_bytes());
+        payload.extend_from_slice(&timestamp.to_be_bytes());
+        payload.extend_from_slice(&sig);
+        Ok(format!("{SIGNATURE_START}{} {}\n", self.name, base64(&payload)))
+    }
+
+    /// A standalone cosigned note: checkpoint body, blank line, and this witness's cosignature line.
+    pub fn cosign(&self, checkpoint_body: &str, timestamp: u64) -> KResult<String> {
+        Ok(format!("{checkpoint_body}\n{}", self.cosign_line(checkpoint_body, timestamp)?))
+    }
+}
+
+/// Parse a witness keys file: one C2SP witness verifier key per non-empty, non-comment (`#`) line.
+pub fn parse_witness_keys_file(text: &str) -> Result<Vec<String>, SpecFailure> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        WitnessVerifier::parse(line)?;
+        out.push(line.to_string());
+    }
+    Ok(out)
+}
+
+/// Strict 3-line YuCe checkpoint body parser (`SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, section 2.3).
+pub fn parse_checkpoint_strict(body: &str) -> Result<(String, usize, Hash), SpecFailure> {
+    if body.starts_with('\u{feff}') {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", "checkpoint body starts with a UTF-8 BOM"));
+    }
+    if has_control_strict(body) {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", "checkpoint body contains a control character"));
+    }
+    let Some(stripped) = body.strip_suffix('\n') else {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", "checkpoint body must end with LF"));
+    };
+    let lines: Vec<&str> = stripped.split('\n').collect();
+    let [origin, size_str, root_b64] = lines[..] else {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", format!("expected exactly 3 checkpoint lines, got {}", lines.len())));
+    };
+    if !origin.starts_with("yuce/") || origin.len() <= 5 {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", "checkpoint origin must be yuce/<non-empty run_id>"));
+    }
+    if size_str.is_empty() || !size_str.bytes().all(|b| b.is_ascii_digit()) || size_str.starts_with('0') {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", "checkpoint tree size must be a decimal integer without leading zeros"));
+    }
+    let size = size_str
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| (2..(1u64 << 53)).contains(&n))
+        .ok_or_else(|| SpecFailure::new("CHECKPOINT_FORM", "checkpoint tree size must be in [2, 2^53 - 1]"))? as usize;
+    if root_b64.len() != 44 {
+        return Err(SpecFailure::new("CHECKPOINT_FORM", "checkpoint root must be 44 canonical base64 characters"));
+    }
+    let root = unbase64(root_b64)
+        .filter(|b| b.len() == 32)
+        .ok_or_else(|| SpecFailure::new("CHECKPOINT_FORM", "checkpoint root is not canonical base64 of 32 bytes"))?;
+    Ok((origin.to_string(), size, root.try_into().expect("32 bytes")))
+}
+
+/// Strict C2SP `signed-note` opener (`SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, section 4.2).
+/// Distinguishes `WITNESS_BASE64_NONCANONICAL` from general `NOTE_FORM`.
+pub fn open_note_strict(bytes: &[u8]) -> Result<OpenedNote, SpecFailure> {
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return Err(SpecFailure::new("NOTE_FORM", "signed note starts with a UTF-8 BOM"));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| SpecFailure::new("NOTE_FORM", "signed note is not valid UTF-8"))?;
+    if has_control_strict(text) {
+        return Err(SpecFailure::new("NOTE_FORM", "signed note contains a control character"));
+    }
+    let at = text.rfind("\n\n").ok_or_else(|| SpecFailure::new("NOTE_FORM", "signed note lacks a blank line before signatures"))?;
+    let (body, rest) = (&text[..=at], &text[at + 2..]);
+    if body.is_empty() || body.contains("\n\n") || !rest.ends_with('\n') || rest.len() < 2 {
+        return Err(SpecFailure::new("NOTE_FORM", "malformed signed note body or signature block"));
+    }
+    let lines: Vec<&str> = rest[..rest.len() - 1].split('\n').collect();
+    if lines.is_empty() || lines.len() > MAX_SIGNATURES {
+        return Err(SpecFailure::new("NOTE_FORM", format!("signed note must have 1..={MAX_SIGNATURES} signature lines")));
+    }
+    let mut signatures = Vec::with_capacity(lines.len());
+    for line in lines {
+        let after = line.strip_prefix(SIGNATURE_START).ok_or_else(|| SpecFailure::new("NOTE_FORM", "signature line must begin with em dash and space"))?;
+        let (name, data) = after.split_once(' ').ok_or_else(|| SpecFailure::new("NOTE_FORM", "signature line must name key and base64 signature"))?;
+        if !witness_key_name(name) {
+            return Err(SpecFailure::new("NOTE_FORM", "invalid signature key name"));
+        }
+        let decoded = unbase64(data).ok_or_else(|| SpecFailure::new("WITNESS_BASE64_NONCANONICAL", "non-canonical or invalid base64 in signature line"))?;
+        if decoded.len() < 5 {
+            return Err(SpecFailure::new("NOTE_FORM", "signature payload is shorter than 5 bytes"));
+        }
+        let id = u32::from_be_bytes(decoded[..4].try_into().expect("4 bytes"));
+        signatures.push((name.to_string(), id, decoded[4..].to_vec()));
+    }
+    Ok(OpenedNote { body: body.to_string(), signatures })
+}
+
+/// Optional expected checkpoint fields for witness verification.
+#[derive(Clone, Debug, Default)]
+pub struct CheckpointExpect {
+    pub origin: Option<String>,
+    pub size: Option<usize>,
+    pub root: Option<Hash>,
+}
+
+/// Verify witness cosignature(s) per `SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1`, section 4.3, returning a
+/// `yuce-witness-report/1` JSON object (section 6.2), or `Err(usage_message)` when invocation parameters are invalid
+/// (empty witness list, `quorum < 1`, or `quorum > distinct_trusted_witnesses` — CLI exit code 2).
+pub fn verify_witness_cosignatures(
+    note_bytes: &[u8],
+    witness_vkeys: &[String],
+    quorum: usize,
+    expect: &CheckpointExpect,
+    now: Option<u64>,
+    max_skew: u64,
+) -> Result<serde_json::Value, String> {
+    let mut not_verified = vec!["withdrawal_cascade", "consistency"];
+    let timestamp_bound = if now.is_some() {
+        "checked"
+    } else {
+        not_verified.push("witness_timestamp_not_bounded");
+        "not_checked"
+    };
+    let fail_report = |failure: SpecFailure, origin: Option<&str>, size: Option<usize>, root: Option<&Hash>, verified_so_far: &[serde_json::Value]| {
+        serde_json::json!({
+            "format": "yuce-witness-report/1",
+            "verdict": "FAIL",
+            "failure": failure.to_json(),
+            "origin": origin,
+            "tree_size": size,
+            "tree_root": root.map(|h| crate::hash::to_hex(h)),
+            "quorum": quorum,
+            "verified_witnesses": verified_so_far,
+            "timestamp_bound": timestamp_bound,
+            "not_verified": not_verified,
+        })
+    };
+
+    // Step 1.1: Usage checks on witness list length and quorum
+    if witness_vkeys.is_empty() {
+        return Err("at least one trusted witness key is required".to_string());
+    }
+    if quorum == 0 || quorum > witness_vkeys.len() {
+        return Err(format!("--quorum ({quorum}) must be in 1..={}", witness_vkeys.len()));
+    }
+    // Step 1.2: Validate EVERY witness key first (WITNESS_KEY_INVALID) before checking collisions
+    let mut parsed = Vec::with_capacity(witness_vkeys.len());
+    for vk in witness_vkeys {
+        match WitnessVerifier::parse(vk) {
+            Ok(w) => parsed.push(w),
+            Err(e) => return Ok(fail_report(e, None, None, None, &[])),
+        }
+    }
+    // Step 1.3: Check for (name, key_id) collisions among distinct keys (WITNESS_KEY_AMBIGUOUS)
+    let mut trusted: std::collections::BTreeMap<(String, u32), WitnessVerifier> = std::collections::BTreeMap::new();
+    for w in parsed {
+        let k = (w.name.clone(), w.id);
+        if let Some(existing) = trusted.get(&k) {
+            if existing.key != w.key {
+                return Ok(fail_report(
+                    SpecFailure::new("WITNESS_KEY_AMBIGUOUS", format!("two different witness keys share ({}, {:08x})", w.name, w.id)),
+                    None,
+                    None,
+                    None,
+                    &[],
+                ));
+            }
+        } else {
+            trusted.insert(k, w);
+        }
+    }
+    // Step 1.4: Usage check after deduplicating identical witness keys
+    if quorum > trusted.len() {
+        return Err(format!("--quorum ({quorum}) exceeds distinct trusted witnesses ({})", trusted.len()));
+    }
+
+    // Step 2: Open signed-note
+    let opened = match open_note_strict(note_bytes) {
+        Ok(n) => n,
+        Err(e) => return Ok(fail_report(e, None, None, None, &[])),
+    };
+
+    // Step 3: Parse checkpoint body
+    let (origin, size, root) = match parse_checkpoint_strict(&opened.body) {
+        Ok(cp) => cp,
+        Err(e) => return Ok(fail_report(e, None, None, None, &[])),
+    };
+
+    // Step 4: Check expected fields
+    if let Some(want) = &expect.origin {
+        if &origin != want {
+            return Ok(fail_report(
+                SpecFailure::new("CHECKPOINT_ORIGIN_MISMATCH", format!("checkpoint origin {origin:?} != expected {want:?}")),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &[],
+            ));
+        }
+    }
+    if let Some(want) = expect.size {
+        if size != want {
+            return Ok(fail_report(
+                SpecFailure::new("CHECKPOINT_SIZE_MISMATCH", format!("checkpoint tree_size {size} != expected {want}")),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &[],
+            ));
+        }
+    }
+    if let Some(want) = &expect.root {
+        if &root != want {
+            return Ok(fail_report(
+                SpecFailure::new("CHECKPOINT_ROOT_MISMATCH", "checkpoint tree_root differs from expected root"),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &[],
+            ));
+        }
+    }
+
+    // Step 5: Verify matching witness lines
+    let mut seen: std::collections::BTreeSet<(String, u32)> = std::collections::BTreeSet::new();
+    let mut verified = Vec::new();
+    for (sig_name, sig_id, payload) in &opened.signatures {
+        let key_ref = (sig_name.clone(), *sig_id);
+        let Some(wit) = trusted.get(&key_ref) else { continue };
+        if !seen.insert(key_ref) {
+            continue;
+        }
+        if payload.len() != 72 {
+            return Ok(fail_report(
+                SpecFailure::new("WITNESS_SIGNATURE_INVALID", format!("expected 72-byte witness payload, got {}", payload.len())),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &verified,
+            ));
+        }
+        let ts = u64::from_be_bytes(payload[0..8].try_into().expect("8 bytes"));
+        let sig_bytes: [u8; 64] = payload[8..72].try_into().expect("64 bytes");
+        let r_bytes: [u8; 32] = sig_bytes[0..32].try_into().expect("32 bytes");
+        if !is_canonical_ed25519_y(&r_bytes) {
+            return Ok(fail_report(
+                SpecFailure::new(
+                    "WITNESS_SIGNATURE_INVALID",
+                    format!("witness signature from {} has non-canonical Ed25519 R coordinate (y >= 2^255 - 19)", wit.name),
+                ),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &verified,
+            ));
+        }
+        let sig = Signature::from_bytes(&sig_bytes);
+        let msg = format!("cosignature/v1\ntime {ts}\n{}", opened.body);
+        if wit.key.verify_strict(msg.as_bytes(), &sig).is_err() {
+            return Ok(fail_report(
+                SpecFailure::new("WITNESS_SIGNATURE_INVALID", format!("witness signature from {} failed strict Ed25519 verification", wit.name)),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &verified,
+            ));
+        }
+        if ts >= (1u64 << 53) {
+            return Ok(fail_report(
+                SpecFailure::new("WITNESS_TIMESTAMP_FUTURE", format!("witness timestamp {ts} is >= 2^53")),
+                Some(&origin),
+                Some(size),
+                Some(&root),
+                &verified,
+            ));
+        }
+        if let Some(now_ts) = now {
+            let limit = now_ts.saturating_add(max_skew);
+            if ts > limit {
+                return Ok(fail_report(
+                    SpecFailure::new("WITNESS_TIMESTAMP_FUTURE", format!("witness timestamp {ts} exceeds now + max_skew ({limit})")),
+                    Some(&origin),
+                    Some(size),
+                    Some(&root),
+                    &verified,
+                ));
+            }
+        }
+        verified.push(serde_json::json!({
+            "name": wit.name,
+            "key_id": format!("{:08x}", wit.id),
+            "timestamp": ts,
+        }));
+    }
+
+    // Step 6: Quorum
+    if verified.len() < quorum {
+        return Ok(fail_report(
+            SpecFailure::new("WITNESS_SIGNATURE_MISSING", format!("verified {} witness(es), quorum requires {quorum}", verified.len())),
+            Some(&origin),
+            Some(size),
+            Some(&root),
+            &verified,
+        ));
+    }
+
+    Ok(serde_json::json!({
+        "format": "yuce-witness-report/1",
+        "verdict": "PASS",
+        "failure": null,
+        "origin": origin,
+        "tree_size": size,
+        "tree_root": crate::hash::to_hex(&root),
+        "quorum": quorum,
+        "verified_witnesses": verified,
+        "timestamp_bound": timestamp_bound,
+        "not_verified": not_verified,
+    }))
 }
 
 #[cfg(test)]

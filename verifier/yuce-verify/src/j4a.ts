@@ -45,7 +45,7 @@ export interface CascadeRecord {
   frame: number;
   /** The resolved based_on, in line order; for an answer, its resolved answer_ids. */
   grounds: readonly string[];
-  /** A relation's ends, as full ids and the relation name. */
+  /** A relation's ends, as full ids and the relation name; a same_as has its from and to here, rel "same_as" (concepts, section 4.2). */
   ends: { from: string; rel: string; to: string } | null;
   text: string | null;
   /** A claim's subject and object (absent: null). */
@@ -361,7 +361,10 @@ export class Cascade {
         const ends = r.ends !== null ? [at(r.ends.from), at(r.ends.to)] : [];
         structural[k] = r.kind !== "done" && g.length > 0 && g.every((x) => x >= 0 && structural[x]!) && ends.every((x) => x >= 0 && structural[x]!);
         proof[k] =
-          structural[k] && !["hypothesis", "question", "done"].includes(r.kind) && g.every((x) => proof![x]!) && ends.every((x) => proof![x]!);
+          structural[k] &&
+          !["hypothesis", "question", "done", "concept", "definition", "same_as"].includes(r.kind) &&
+          g.every((x) => proof![x]!) &&
+          ends.every((x) => proof![x]!);
       }
     }
     const effective = (from: string, rel: string, to: string): boolean => {
@@ -398,6 +401,19 @@ export class Cascade {
         }
         case "done":
           grounded[k] = g.length > 0 && g.every((x) => isG(x) && isE(x));
+          established[k] = false;
+          break;
+        // Concepts, section 4.2: the three kinds are never established, and change no other record.
+        case "concept":
+          grounded[k] = false;
+          established[k] = false;
+          break;
+        case "definition":
+          grounded[k] = g.length > 0 && g.every(isG);
+          established[k] = false;
+          break;
+        case "same_as":
+          grounded[k] = g.length > 0 && g.every(isG) && isG(at(r.ends!.from)) && isG(at(r.ends!.to));
           established[k] = false;
           break;
         default:

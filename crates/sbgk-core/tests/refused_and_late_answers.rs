@@ -142,19 +142,18 @@ fn a_refused_answer_and_a_late_one_are_in_the_journal_without_the_text_of_a_line
     assert_eq!((whole_mark["lines"].as_u64(), whole_mark["answer_sha256"].as_str()), (Some(1), Some(digest(&json!([done])).as_str())), "{whole_mark}");
     assert_eq!(whole_mark["refused"], json!([{"index": 0, "line_sha256": digest(&done), "code": whole["error"]["code"], "field": "kind"}]), "{whole_mark}");
 
-    // What the journal holds of the refused lines.
+    // What the journal holds of the refused lines (0.3.2 P4):
     // - No checkpoint of a refusal repeats a line: neither its text nor the name of a field the kernel does not know.
-    // - A line refused before the store (here the done line of the answer refused whole) is in no frame at all.
-    // - A line the store itself refused is in the frame of its submit, whole, as in every journal before: the frame is the
-    //   command the store ran, and a replay runs it again to the same refusal. Only the checkpoint stopped repeating it.
+    // - Neither a line refused before the store (whole-answer refusal) nor a line refused by the store's own rules
+    //   enters any frame of the journal: the dispatcher pre-validates lines before committing `submit`.
     let marks: Vec<String> = s.checkpoint_keys("task-repair:").iter().map(|k| s.checkpoint(k).unwrap().to_string()).collect();
     assert!(marks.iter().all(|m| !m.contains(PRIVATE_FIELD) && !m.contains(PRIVATE_TEXT) && !m.contains(WHOLE_TEXT) && !m.contains("message")), "{marks:?}");
     drop(s);
     let journal = std::fs::read_to_string(&wal).unwrap();
-    assert!(!journal.contains(WHOLE_TEXT), "a line refused before the store is in the journal");
+    assert!(!journal.contains(WHOLE_TEXT), "a line refused before the store must not be in the journal");
+    assert!(!journal.contains(PRIVATE_TEXT), "a line refused by the store must not be in the journal");
     let with_the_line: Vec<Value> = frames(&wal).into_iter().filter(|f| f["body"].to_string().contains(PRIVATE_FIELD)).collect();
-    assert_eq!(with_the_line.len(), 1);
-    assert_eq!(with_the_line[0]["body"]["command"]["kind"], "submit");
+    assert_eq!(with_the_line.len(), 0, "store-refused line must not enter any WAL submit frame");
     // the checkpoints are read back after a restart as they were written, and a replay of the journal ends at the same root
     let reopened = AuditState::open(&wal).unwrap();
     assert_eq!(reopened.checkpoint_keys("task-repair:").len(), 3);

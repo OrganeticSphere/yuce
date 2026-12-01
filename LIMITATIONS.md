@@ -129,18 +129,20 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   earlier rule, gives no table.
 * **What a signed checkpoint proves.** Only that the holder of the key claimed that the journal of that many frames has that
   root. A key file next to the journal, or a checkpoint kept in the operator's own repository, does not protect against the
-  operator: an anchor out of the writer's reach does, and a third-party witness is not in this version. Without a trusted keys file
-  the check says `key not pinned`, and without `--anchored-at` it says the time of the signature is not pinned: until a witness,
-  the only clock is the day the checkpoint was anchored.
+  operator: an anchor out of the writer's reach does, and so does the cosignature of a witness the receiver trusts (from 0.3.2,
+  see below). Without a trusted keys file the check says `key not pinned`, and without `--anchored-at` it says the time of the
+  signature is not pinned: the operator's signature names no time, and the clock is the day the checkpoint was anchored or the
+  time a witness names in its cosignature.
   `sbgk keygen` makes the key file readable by its owner only where the system has such modes (Unix); on Windows the file takes
   the permissions of its folder, so keep it in a folder only you can read.
 * **What a quittance proves.** That a record and every record it rests on were in the journal the kernel sealed, under a signed
   checkpoint; with the status projection inside, that they stood at that seal. Not that they stand now: that takes a later seal
-  and its status. A quittance of an older seal is checked against an anchor of that same seal only, until a witness can prove two
-  seals consistent. A self-contained quittance checks a quote's bytes against its document version, not its place in the document:
-  the byte offsets are the kernel's word, under the signature. With `--with-status` the receiver sees the id, kind and status
-  of every record of the run, not only of the target: no text, but what the run holds. There is no quittance of a record that
-  fell: that it fell is shown by the status projection or the withdrawn section of the state, not by a quittance.
+  and its status. A quittance of an older seal is checked against an anchor of that same seal; that a later seal extends it is
+  shown by a consistency proof (from 0.3.2), checked by a command of its own. A self-contained quittance checks a quote's bytes
+  against its document version, not its place in the document: the byte offsets are the kernel's word, under the signature.
+  With `--with-status` the receiver sees the id, kind and status of every record of the run, not only of the target: no text,
+  but what the run holds. There is no quittance of a record that fell: that it fell is shown by the status projection or the
+  withdrawn section of the state, not by a quittance.
 * **A withdrawal takes away support; it does not erase.** The journal keeps the withdrawn text: in the documents of its first entry
   and in the quotes stored before the withdrawal, and whatever is read or indexed from the journal can show it. Erasing a text on
   request, as a law may require, is not something the kernel does.
@@ -228,7 +230,7 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   of rules 4: a withdrawal without a reason is accepted there. The Python client sends it when it is given (`revoke` and
   `withdraw_text`, `reason_source_id`, from 0.3.1). What tells a planned change from a withdrawal is the relation `supersedes`,
   not the reason.
-* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.1 checks the bytes of a journal of rules
+* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.2 checks the bytes of a journal of rules
   3 or 4 (levels J0 to J3) and recomputes the status rows and the dependency pairs at every seal (J4a); it does not judge the
   reason of a withdrawal, the meaning of a claim or a context checkpoint. `yuce-verify` 0.2.1 refuses a journal of rules 4 at
   J2: it does not know the rules the journal names.
@@ -266,19 +268,21 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   `sbgk audit-observation` refuse an `--out` that names the journal, the list of records, a document in `--docs` or beside
   the journal (`<folder of the journal>/docs`), the manifest or an export of the bundle. A document kept anywhere else, and
   not given to the command, is not known to it.
-* **The time axis of the observation report is canonical for the report only.** A claim is `stale` there by the report's own
-  rule. The kernel has two other readings of a later state, the temporal status of `quality/stale.rs` and the state the reads
-  by exact key give (`SUPERSEDED`), and for one claim the three can answer differently. Aligning the kernel's readings with
-  the report is planned for 0.3.2.
+* **The time axis of the observation report and the kernel's temporal signals.** From 0.3.2 `quality/stale.rs` follows section 5 of the
+  observation report for `supersedes` links (rejected links are ignored; a link counts when `accepted` or declared by an accepted `relation`
+  record, and replacement holds while `from` stands), with two deliberate operational differences for the live dispatcher: `evidence_gap`
+  (document front-matter dates) stays active when no `supersedes` link applies, and an unverified `proposed` external `add_link` does not set
+  `stale_suspect` / `CURRENT_UNCERTAIN` so `INVESTIGATE` rereads do not run before `VERIFY_LINK`. The exact-key reads (`SUPERSEDED`) still use
+  their own rule matching section 6 (`key_conflicts`) of `yuce-observation-report/1`.
 * **The report has no single score.** Its three axes are never merged into one status and its counters are never summed. It
   says whether a question about a claim exists, not whether it was answered: the journal has no link from an answer back to
   a question record.
 * **A refused answer and a late one are counted, not read.** The journal records an answer the kernel refused, wholly or in
   part (`task-repair:`), and an answer sent to a task that was already closed (`task-conflict:`), each as a checkpoint with the
   SHA-256 of the canonical JSON of a line or of the answer, and the report counts them (`rejected_submissions`,
-  `late_submissions`). The checkpoint holds no text of a line and no message of a refusal. A line the store itself refused is
-  still in the frame of its submit, whole, as in every journal before: a replay runs the command again to the same refusal.
-  Only a line refused before the store, by a rule of the dispatcher, is in no frame. An answer is late when the journal shows
+  `late_submissions`). The checkpoint holds no text of a line and no message of a refusal. From 0.3.2 the dispatcher validates
+  queued lines against the store before committing, so a line the store refuses is never written into a `submit` frame; journals
+  written before 0.3.2 keep their recorded `submit` frames and replay them to the same refusal. An answer is late when the journal shows
   its task ended: its answer committed, given up, or given back as a failed attempt. A task given back plainly, a lease that
   ran out where attempts are not counted, and a failure of a reader of a ring outside the count of attempts leave no trace
   the kernel reads, and an answer after them is not recorded; nor is one to a card of the builder. The kernel does not read
@@ -287,11 +291,60 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   memory: after a restart the committed answer sent again cannot be told from another, and it is recorded once, as late.
 * **Signatures are not part of a cut.** The manifest names no key; a signed checkpoint of a seal is checked apart
   (`sbgk audit-verify --checkpoint`).
-* **Measured once, on one laptop, on a synthetic journal of 101 000 records (26 MB).** `sbgk audit-observation` of the whole
-  journal takes 7.5 s with a peak working set of 700 MiB, of its part up to an early seal 0.16 s; `sbgk audit-cut export` of
-  every claim 6.5 s; `yuce-verify journal` 6.7 s. **`yuce-verify report --check` is slow on long journals:** 65 s with a peak
-  working set of 1.4 GiB on that journal, against 1.8 s on one of 11 000 records; `yuce-verify report` without `--check` was
-  not measured apart. Not measured yet: a cut of several long journals.
+* **Measured on one laptop, on a synthetic journal of 101 000 records (26 MB), with 0.3.2.** `sbgk audit-verify` of it took
+  9.0 s and 318 MiB at its peak (0.3.1 on the same machine in turn: 9.3 s). `sbgk audit-observation` of the whole journal takes
+  about that time, 9.5 s, with the same peak working set of 318 MiB (0.3.1: 700 MiB); of its part up to an early seal 0.17 s;
+  `sbgk audit-cut export` of every claim 9.4 s. `yuce-verify journal` takes 12 s with 455 MiB, and `yuce-verify report --check`
+  about as long, 12 to 13 s with 524 MiB (in 0.3.1 it took ten times as long as the check of the journal and 1.4 GiB).
+  `yuce-verify report` without `--check` was not measured apart. Not measured yet: a cut of several long journals.
+
+## Seal consistency proofs and witnesses (0.3.2)
+
+* **A consistency proof binds two seals, not their meaning.** `sbgk audit-consistency` shows that the tree of a later seal
+  extends the tree of an earlier one (RFC 6962 / RFC 9162). It protects a receiver who already holds the earlier seal, in a
+  checkpoint or a witness cosignature kept out of the writer's reach; a writer who rewrites the whole journal can make a new
+  pair of seals with a proof between them. A proof does not recompute the cascade of withdrawals and judges no record.
+* **A witness says it saw a checkpoint, at a time of its own.** A cosignature (C2SP `tlog-cosignature` v1.1.0, Ed25519) says
+  that the witness saw a checkpoint of that origin, size and root; not that it read or checked the journal. Its time is the
+  witness's word, bounded only when the check is given `--now` and `--max-skew`.
+* **The kernel runs no witness.** It writes the checkpoint a witness signs (`sbgk audit-checkpoint`) and checks the
+  cosignatures (`sbgk audit-witness-verify`, `yuce-verify witness`) against the keys and the quorum the receiver gives. Which
+  witness to ask and whose keys to trust is the receiver's choice. There are no RFC 3161 time stamps.
+* **Measured on one laptop, on the synthetic journal of 101 000 records.** `sbgk audit-consistency` from its first seal to its
+  last reads and checks the journal up to the later seal: 9 s, about the time of `sbgk audit-verify`. The proof alone is
+  checked in 15 ms by `sbgk audit-consistency-verify` and in 70 ms by `yuce-verify consistency` (a whole Node.js process).
+
+## Concepts, definitions and a scoped `same_as` (0.3.2)
+
+* **The kernel compares what the author of a line said; it reads no text.** The scope and the polarity of a reference to a
+  concept are the author's words. A claim marked `asserted` in a scope it does not speak of is taken as marked. What the
+  format gives is that a `same_as` cannot join two claims whose marks differ, and cannot rest on a ground marked as a
+  negation or an exclusion.
+* **Nothing of a scope is normalized.** `"H9c2"` and `"h9c2"` are two values, and so are one letter written as U+00E9 and
+  as U+0065 U+0301. Authors who mean one scope write it with the same bytes.
+* **A concept record decides nothing in 0.3.2.** A `same_as` joins no claims in the cascade of withdrawals, in an answer or
+  in the observation report: it is a record that stands or falls. What follows from two claims being one concept is not
+  computed.
+* **A definition among the grounds of a `same_as` may define another concept.** In 0.3.2 neither the kernel nor the
+  verifier checks that a ground of kind `definition` defines the concept the `same_as` names.
+* **Across journals nothing carries the scope and the polarity.** An export of a claim (`yuce-export/1`) holds its text and
+  its quotes, not its references to concepts. A claim written in another journal on a quote of that export names its own
+  scope and polarity, and neither the kernel nor the verifier checks them against the first journal.
+* **A concept is seen by every task of a run.** It is bound to no document, so the rule that shows a task the records of its
+  documents cannot hide it. A task that was issued its records sees the concepts it was issued and its own.
+* **The dispatcher's tasks do not ask for concept records.** A task takes them as it takes any line the store admits, and a
+  refusal reaches the agent under the code of the specification, but no prompt of a task names the three kinds, no task is
+  made for them, and a context checkpoint lists none of them.
+* **One class of old journal is not replayed.** A journal of 0.3.0 or 0.3.1 under the rules 4 in which a line of kind
+  `concept`, `definition` or `same_as`, or a claim with a field `concept_refs`, was refused holds the refusal of that time;
+  0.3.2 judges that line otherwise, and its replay of the journal diverges there. None of the 863 journals of the
+  development's archive holds such a line. The independent verifier is not affected.
+* **Two refusals keep the words of 0.3.1.** The refusal of an unknown kind still lists six kinds, and the refusal of an
+  unknown field of a claim still lists nine fields, though the rules 4 now know more: a replay compares the refusal a
+  journal holds with the refusal the kernel gives.
+* **Measured on one laptop, on a journal of a few hundred records.** A claim with 64 references to concepts was admitted in
+  3 ms against 2.3 ms with one, and a `same_as` with 256 grounds in 5 ms against 2.4 ms with one: each a submission of one line,
+  with its write to the journal. Not measured: how these costs grow with the size of a journal.
 
 ## Off by default, experimental
 

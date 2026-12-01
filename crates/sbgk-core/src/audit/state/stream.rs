@@ -175,6 +175,10 @@ impl Core {
             if matches!(record.kind, RecordKind::Question | RecordKind::Done) {
                 return Err(refuse("a context checkpoint lists observations, claims, relations and hypotheses: a question or an answer of a task is none"));
             }
+            // 0.3.2: the states a checkpoint gives its records are those of assertions; a concept record is none
+            if record.kind.is_concept_kind() {
+                return Err(refuse("a context checkpoint lists observations, claims, relations and hypotheses: a concept, a definition or a same_as is none"));
+            }
             if !seen.insert(record.id) {
                 return Err(refuse("a context checkpoint lists a record once"));
             }
@@ -310,6 +314,11 @@ impl AuditState {
             .map(|p| (Arc::clone(&self.core.data.records[*p]), self.core.state_at(*p, &standing)))
             .filter(|(record, _)| record.body["subject"] == key)
             .collect()
+    }
+
+    /// The state of the record at `position`, given precomputed `standing` flags.
+    pub(crate) fn claim_state_at(&self, position: usize, standing: &[bool]) -> RecordState {
+        self.core.state_at(position, standing)
     }
 
     /// Every claim with its state, in record order: the table of keys is made of them.

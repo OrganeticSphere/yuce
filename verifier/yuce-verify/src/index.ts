@@ -1,16 +1,18 @@
 // yuce-verify: independent verifier of YuCe journals (sbgk-session-log/3),
-// delivery 3: levels J0-J3 and J4a, the cut check, the observation report.
+// delivery 3: levels J0-J3 and J4a, the cut check, the observation report;
+// delivery 4: seal consistency proofs and witness cosignatures;
+// delivery 7: concepts, definitions and scoped same_as (rules 4).
 // Built from the specification text only.
 //
 // This module is the single delivery file `yuce-verify.mjs`. Under Node.js,
 // run as a script, it is the command line; imported (Node.js or a browser),
 // it exports the verifier. It has no runtime dependencies.
 
-export { runCli, USAGE } from "./cli.ts";
+export { runCli, USAGE, witnessKeysOf } from "./cli.ts";
 export type { CliIo } from "./cli.ts";
 export { defaultHashAdapter, nodeHashAdapter, subtleHashAdapter, toHex, fromHex, utf8 } from "./hash.ts";
 export type { HashAdapter, Sha256Stream } from "./hash.ts";
-export { depthExceeds, fromPlain, hasExactKeys, isHashText, isObject, jcs, jcsString, parseJson } from "./json.ts";
+export { depthExceeds, fromPlain, hasExactKeys, isHashText, isObject, jcs, jcsPlain, jcsPlainChunks, jcsString, parseJson } from "./json.ts";
 export type { JsonObject, JsonValue, ParseResult } from "./json.ts";
 export { EXIT, NOT_VERIFIED, NOT_VERIFIED_AFTER_J3, SPEC_ID, VERIFIER_VERSION, exitCodeFor, humanLine, reportToJcs } from "./report.ts";
 export type { Anchor, Failure, HeadAnchor, J2Level, J3Level, Report, SealAnchor, SealEntry, Tail } from "./report.ts";
@@ -28,7 +30,7 @@ export {
   isSubmitResult,
   requestHash,
 } from "./j2.ts";
-export { LINE_KEYS, LINE_REQUIRED, MAX_QUOTE_BYTES, QUESTION_KEYS_RULES_4, RecordEngine, lineFormProblem, uniqueByPrefix } from "./j3.ts";
+export { CLAIM_KEYS_RULES_4, LINE_KEYS, LINE_REQUIRED, MAX_QUOTE_BYTES, QUESTION_KEYS_RULES_4, RecordEngine, lineFormProblem, uniqueByPrefix } from "./j3.ts";
 export type { AcceptedRecord, DocumentFiles, RewriteOptions } from "./j3.ts";
 export { DOMAIN, LogTree, domainHash, logRootRecursive, recordLeaf, recordsRoot } from "./trees.ts";
 export { Cascade, EMPTY_PROJECTIONS, LINK_DOMAIN, PROJECTION_DOMAIN, linkId, projectionHashes } from "./j4a.ts";
@@ -57,6 +59,7 @@ export {
   OBS_REPORT_DOMAIN,
   OBS_REPORT_FORMAT,
   checkReport,
+  checkReportText,
   firstDifference,
   observationReport,
   observationReportForCut,
@@ -66,6 +69,71 @@ export {
 } from "./obs.ts";
 export type { ObsDelivery, ObsInput, ObsJournal, ObsOutcome, ReportCheck } from "./obs.ts";
 export { checkVectors } from "./vectors.ts";
+export { CONCEPT_VECTORS_FORMAT, conceptTraceDifferences, runConceptTrace } from "./concept-vectors.ts";
+export type { ConceptTraceOutcome } from "./concept-vectors.ts";
+export {
+  CONCEPT_LINE_KEYS,
+  CONCEPT_LINE_REQUIRED,
+  MAX_ALIASES,
+  MAX_CONCEPT_REFS,
+  MAX_GROUNDS,
+  MAX_SCOPE_AXES,
+  POLARITIES,
+  RELATION_RELS,
+  conceptLineProblem,
+  conceptRefsProblem,
+  isConceptString,
+  isConceptText,
+  isPolarity,
+  scopeProblem,
+} from "./concepts.ts";
+export {
+  CONSISTENCY_DOMAIN,
+  CONSISTENCY_FORMAT,
+  CONSISTENCY_NOT_VERIFIED,
+  CONSISTENCY_REPORT_FORMAT,
+  consistencyHumanLine,
+  consistencyProofHash,
+  isOrigin,
+  logPrefixRoot,
+  parseConsistencyProof,
+  verifyConsistency,
+  verifyConsistencyPath,
+  verifyLogPath,
+} from "./consistency.ts";
+export type { ConsistencyCode, ConsistencyInput, ConsistencyReport, EndpointSummary } from "./consistency.ts";
+export {
+  MAX_SIGNATURE_LINES,
+  checkpointBodyText,
+  decodeCanonicalBase64,
+  encodeBase64,
+  isKeyName,
+  noteText,
+  openSignedNote,
+  parseCheckpointBody,
+} from "./note.ts";
+export type { Checkpoint, OpenedNote, SignatureLine } from "./note.ts";
+export {
+  ED25519_L,
+  ED25519_P,
+  decompress,
+  defaultEd25519Adapter,
+  nodeEd25519Adapter,
+  publicKeyProblem,
+  subtleEd25519Adapter,
+  verifyStrict,
+} from "./ed25519.ts";
+export type { Ed25519Adapter } from "./ed25519.ts";
+export {
+  COSIGNATURE_ALG,
+  WITNESS_NOT_VERIFIED,
+  WITNESS_REPORT_FORMAT,
+  parseWitnessKey,
+  verifyWitness,
+  witnessHumanLine,
+  witnessKeyId,
+} from "./witness.ts";
+export type { VerifiedWitness, WitnessCode, WitnessInput, WitnessKey, WitnessOutcome, WitnessReport } from "./witness.ts";
 export type { VectorOutcome } from "./vectors.ts";
 export {
   DEFAULT_MAX_DEPTH,

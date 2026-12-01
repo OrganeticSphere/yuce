@@ -119,6 +119,45 @@ fn a_quittance_takes_the_short_form_of_an_id_the_reading_tools_show() {
     assert!(refused.message.contains("no record @0000"), "{}", refused.message);
 }
 
+/// The concept records of 0.3.2 in a quittance, without a change of its format: a definition is carried with its quotes, a
+/// same_as with its grounds, its two claims and what those rest on; a concept never stands, and no quittance is cut of it.
+#[test]
+fn a_quittance_carries_a_definition_and_a_same_as_and_none_is_cut_of_a_concept() {
+    let mut ids = Vec::new();
+    let r = run("concepts", |s, _| {
+        let organ = json!({"organ": "heart"});
+        let refs = json!([{"concept": "cpt", "polarity": "asserted", "scope": organ}]);
+        let lines = [
+            json!({"kind": "concept", "local_id": "cpt", "label": "rule"}),
+            json!({"kind": "definition", "local_id": "def", "concept": "cpt", "text": "A rule is what the first line names.", "based_on": ["o1"]}),
+            json!({"kind": "claim", "local_id": "ca", "text": "The first line names the rule.", "subject": "rule", "stance": "reported", "based_on": ["o1"],
+                   "concept_refs": refs}),
+            json!({"kind": "claim", "local_id": "cb", "text": "The second line names its exception.", "subject": "rule", "stance": "reported", "based_on": ["o2"],
+                   "concept_refs": refs}),
+            json!({"kind": "same_as", "local_id": "sa", "from": "ca", "to": "cb", "concept": "cpt", "scope": organ,
+                   "grounds": [{"record": "o1", "polarity": "asserted"}, {"record": "def", "polarity": "asserted"}]}),
+        ];
+        let report = s.submit_records_id("d", "worker", "w", &scope(), &lines);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        ids = report.accepted.iter().map(|id| to_hex(&id.0)).collect();
+    });
+    let (concept, definition, same_as) = (&ids[0], &ids[1], &ids[4]);
+    for opts in [ProofOptions::default(), ProofOptions { self_contained: true, with_status: true }] {
+        let proof = build_of(&r, definition, opts).unwrap();
+        let out = verify(&parse(&to_file(&proof)).unwrap(), &[], None, None, None).unwrap();
+        assert_eq!((out["status"].as_str(), out["records"].as_u64()), (Some("PROOF_VALID"), Some(2)), "the definition and its quote: {out}");
+        let proof = build_of(&r, same_as, opts).unwrap();
+        let out = verify(&parse(&to_file(&proof)).unwrap(), &[], None, None, None).unwrap();
+        assert_eq!(out["status"], "PROOF_VALID", "{out}");
+        assert_eq!(out["records"], 6, "the same_as, its quote and its definition, its two claims and the second quote: {out}");
+        if opts.self_contained {
+            assert_eq!(out["standing"]["at_seal"][same_as.as_str()], true);
+        }
+    }
+    let refused = build_of(&r, concept, ProofOptions::default()).unwrap_err();
+    assert!(refused.message.contains("does not stand"), "{}", refused.message);
+}
+
 /// Every scalar of a quittance, by its path.
 fn scalars(v: &Value, at: &mut Vec<Value>, out: &mut Vec<Vec<Value>>) {
     match v {

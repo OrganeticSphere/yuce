@@ -32,15 +32,15 @@ function questionLine() {
   throw new Error("the input has no question with about_record");
 }
 
-// Amendment 5 asked for /7 (0.3.0); amendment 6 replaces it with /8 (0.3.1).
-test("P5: the report names the spec id of the latest amendment (/8) and the version 0.3.1", async () => {
-  assert.equal(yv.SPEC_ID, "SPEC_INDEPENDENT_VERIFIER/8");
-  assert.equal(yv.VERIFIER_VERSION, "0.3.1");
+// Amendment 5 asked for /7 (0.3.0); amendment 6 replaces it with /8 (0.3.1); the concepts specification with /9 (0.3.2).
+test("P5: the report names the latest spec id (/9) and the version 0.3.2", async () => {
+  assert.equal(yv.SPEC_ID, "SPEC_INDEPENDENT_VERIFIER/9");
+  assert.equal(yv.VERIFIER_VERSION, "0.3.2");
   const r = spawnSync(process.execPath, [BUNDLE, "journal", SMALL, "--json"], { cwd: ROOM, encoding: "utf8" });
-  assert.deepEqual(JSON.parse(r.stdout).verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/8", version: "0.3.1" });
+  assert.deepEqual(JSON.parse(r.stdout).verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/9", version: "0.3.2" });
 });
 
-// The release 0.3.1: package.json, its lock file, the report and the banner of the
+// The release (0.3.2): package.json, its lock file, the report and the banner of the
 // built file name one version, the lock file names the license of package.json,
 // and the banner names the delivery of today.
 test("release: package.json, package-lock.json, VERIFIER_VERSION and the banner of dist/yuce-verify.mjs agree", () => {
@@ -51,8 +51,8 @@ test("release: package.json, package-lock.json, VERIFIER_VERSION and the banner 
   assert.equal(pkg.license, "Apache-2.0");
   assert.equal(lock.packages[""].license, pkg.license);
   const banner = readFileSync(BUNDLE, "utf8").split("\n")[1];
-  assert.equal(banner, `// yuce-verify ${yv.VERIFIER_VERSION}: independent verifier of YuCe journals, delivery 3: levels J0-J3 and J4a, the cut check, the observation report.`);
-  assert.ok(pkg.description.endsWith("delivery 3: levels J0-J3 and J4a, the cut check, the observation report."), pkg.description);
+  assert.equal(banner, `// yuce-verify ${yv.VERIFIER_VERSION}: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.`);
+  assert.ok(pkg.description.endsWith("deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses."), pkg.description);
 });
 
 test("P5-1: a genesis record names the rules 3 or 4, and no other", async () => {

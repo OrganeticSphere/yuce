@@ -3332,3 +3332,40 @@ fn a_late_answer_is_in_the_journal_whether_or_not_the_server_still_holds_the_ack
     assert_eq!(marks.len(), 3, "the same late answer adds nothing; the committed answer, unknown after a restart, adds one: {marks:?}");
     assert_ne!(marks[2]["answer_sha256"], marks[0]["answer_sha256"]);
 }
+
+/// Codex's recheck of PR 88: a definition whose scope names the axis `area` twice (once escaped), beside axes named `kind`
+/// and `local_id`, sent as the client wrote it. Under rules 4 the server refuses the request before it reads the line and
+/// writes nothing; under rules 3 a definition is no kind of record, and the request takes the path of 0.3.1.
+#[test]
+fn a_scope_that_names_an_axis_twice_is_refused_on_the_wire_only_where_the_run_takes_concept_records() {
+    for rules in ["r2r-audit-rules/4", "r2r-audit-rules/3"] {
+        let fx = Fixture::new("repeated_axis");
+        let mut args = fx.args(true);
+        args.extend(["--rules".to_string(), rules.to_string()]);
+        let server = Server::start(&args);
+        let mut w1 = Client::connect(server.port, W1);
+        let t = w1.call("audit_acquire", json!({}));
+        assert_eq!(t["status"], "DIRECTIVE", "{t}");
+        let p = t["local_id_prefix"].as_str().unwrap();
+        let before = std::fs::read(fx.p("run.wal")).unwrap();
+        let line = format!(
+            r#"{{"kind":"definition","local_id":"{p}d1","concept":"{p}c","text":"Topic A is reported.","based_on":["{p}o1"],"scope":{{"kind":"district","local_id":"section1","area":"south","area":"north"}}}}"#
+        );
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{{"name":"audit_submit","arguments":{{"task_id":{},"lines":[{line}]}}}}}}"#,
+            t["task_id"]
+        );
+        writeln!(w1.w, "{request}").unwrap();
+        let mut text = String::new();
+        w1.r.read_line(&mut text).unwrap();
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        if rules.ends_with("/4") {
+            assert_eq!((&answer["error"]["code"], &answer["error"]["data"]["code"]), (&json!(-32602), &json!("SCOPE_INVALID")), "{answer}");
+            assert_eq!(std::fs::read(fx.p("run.wal")).unwrap(), before, "nothing of the refused request is written");
+        } else {
+            assert!(answer.get("error").is_none(), "{answer}");
+            assert_eq!(answer["result"]["structuredContent"]["error"]["message"], "unknown record kind", "{answer}");
+        }
+        drop((w1, server));
+    }
+}

@@ -42,6 +42,22 @@ pub enum Code {
     DocNotUtf8,
     QuoteTooFragmented,
     LiteralNotAllowed,
+    // The refusals of the concept records of 0.3.2, under the names `SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1` (section 5.1) gives
+    // them: the kernel and the independent verifier name one refusal by one word.
+    DefinitionUngrounded,
+    SameAsUngrounded,
+    ScopeEmpty,
+    ScopeInvalid,
+    InvalidPolarity,
+    InvalidConceptRef,
+    DuplicateConceptRef,
+    SameAsEndpointKind,
+    SameAsSelfLink,
+    SameAsGroundKind,
+    SameAsGroundPolarity,
+    SameAsConceptUnreferenced,
+    SameAsScopeMismatch,
+    SameAsEndpointPolarity,
 }
 
 impl Code {
@@ -83,6 +99,20 @@ impl Code {
             Code::DocNotUtf8 => "DOC_NOT_UTF8",
             Code::QuoteTooFragmented => "QUOTE_TOO_FRAGMENTED",
             Code::LiteralNotAllowed => "LITERAL_NOT_ALLOWED",
+            Code::DefinitionUngrounded => "DEFINITION_UNGROUNDED",
+            Code::SameAsUngrounded => "SAME_AS_UNGROUNDED",
+            Code::ScopeEmpty => "SCOPE_EMPTY",
+            Code::ScopeInvalid => "SCOPE_INVALID",
+            Code::InvalidPolarity => "INVALID_POLARITY",
+            Code::InvalidConceptRef => "INVALID_CONCEPT_REF",
+            Code::DuplicateConceptRef => "DUPLICATE_CONCEPT_REF",
+            Code::SameAsEndpointKind => "SAME_AS_ENDPOINT_KIND",
+            Code::SameAsSelfLink => "SAME_AS_SELF_LINK",
+            Code::SameAsGroundKind => "SAME_AS_GROUND_KIND",
+            Code::SameAsGroundPolarity => "SAME_AS_GROUND_POLARITY",
+            Code::SameAsConceptUnreferenced => "SAME_AS_CONCEPT_UNREFERENCED",
+            Code::SameAsScopeMismatch => "SAME_AS_SCOPE_MISMATCH",
+            Code::SameAsEndpointPolarity => "SAME_AS_ENDPOINT_POLARITY",
         }
     }
 }

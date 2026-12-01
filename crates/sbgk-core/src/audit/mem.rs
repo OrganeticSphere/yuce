@@ -7,7 +7,7 @@ use crate::hash::{from_hex, sha256_parts, to_hex};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct MemStore {
     pub docs: Vec<(String, String)>,
     pub types: Vec<String>,
@@ -186,6 +186,10 @@ impl AuditStore for MemStore {
             }
         }
         rep
+    }
+    fn preview_scoped_records_id(&self, _id: &str, agent: &str, directive: &str, scope: &Scope, _issued: &[RecordId], lines: &[Value]) -> Option<SubmitReport> {
+        let mut copy = self.clone();
+        Some(copy.submit_records(agent, directive, scope, lines))
     }
     fn records_since(&self, cursor: u64) -> Vec<RecordView> {
         self.records.iter().filter(|r| r.seq > cursor).cloned().collect()

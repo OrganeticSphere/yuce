@@ -10,6 +10,7 @@ import { DOMAIN, LogTree, domainHash, recordLeaf, recordsRoot } from "./trees.ts
 import { verifyJournal } from "./verify.ts";
 import { CDC_MAX_CHUNK, CDC_WINDOW, anchorBytes, documentChunks, gearHex, occurrences, segmentsOf } from "./cdc.ts";
 import { gitDocumentId, requestHash } from "./j2.ts";
+import { CONCEPT_VECTORS_FORMAT, conceptTraceDifferences, runConceptTrace } from "./concept-vectors.ts";
 
 export interface VectorOutcome {
   name: string;
@@ -55,6 +56,7 @@ const INPUTS = new Set([
 
 export async function checkVectors(file: JsonValue, adapter: HashAdapter): Promise<VectorOutcome[]> {
   if (!isObject(file)) throw new Error("the vectors file is not a JSON object");
+  if (file.get("format") === CONCEPT_VECTORS_FORMAT) return checkConceptVectors(file, adapter);
   const vectors = file.get("vectors");
   if (!isObject(vectors)) throw new Error('the vectors file has no "vectors" object');
 
@@ -517,3 +519,18 @@ const V9_CHECKS: Record<string, (p: V9Pair, adapter: HashAdapter) => Promise<boo
     return p.P.get("log_root") === toHex((await tree.root())!);
   },
 };
+
+/** SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1, section 9: every trace gives what its `expected` says. */
+async function checkConceptVectors(file: JsonObject, adapter: HashAdapter): Promise<VectorOutcome[]> {
+  const vectors = file.get("vectors");
+  if (!Array.isArray(vectors)) throw new Error('the concepts vectors file has no "vectors" array');
+  const out: VectorOutcome[] = [];
+  for (const v of vectors) {
+    if (!isObject(v) || typeof v.get("id") !== "string" || !isObject(v.get("expected"))) throw new Error("a concepts vector needs an id and an expected object");
+    const got = await runConceptTrace(v, adapter);
+    const diffs = conceptTraceDifferences(got, v.get("expected") as JsonObject);
+    const what = got.verdict === "PASS" ? "PASS" : `FAIL ${got.code} at frame ${got.frame}${got.line_index === null ? "" : `, line ${got.line_index}`}`;
+    out.push({ name: v.get("id") as string, status: diffs.length === 0 ? "PASS" : "FAIL", detail: diffs.length === 0 ? what : `${what}; differs in ${diffs.join(", ")}` });
+  }
+  return out;
+}

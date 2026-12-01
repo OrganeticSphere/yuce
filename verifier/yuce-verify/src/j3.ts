@@ -11,6 +11,7 @@ import type { JsonObject, JsonValue } from "./json.ts";
 import { isObject, jcs } from "./json.ts";
 import { DOMAIN, domainHash, recordsRoot } from "./trees.ts";
 import { Cascade } from "./j4a.ts";
+import { CONCEPT_LINE_KEYS, CONCEPT_LINE_REQUIRED, RELATION_RELS, conceptLineProblem, conceptRefsProblem, conceptTerms, isPolarity, scopeProblem } from "./concepts.ts";
 
 /** P3-7: the keys each kind of line may have. */
 export const LINE_KEYS: Record<string, readonly string[]> = {
@@ -24,6 +25,9 @@ export const LINE_KEYS: Record<string, readonly string[]> = {
 
 /** Amendment 5, P5-2: under the rules 4 a question may also name the record it is about. */
 export const QUESTION_KEYS_RULES_4: readonly string[] = [...LINE_KEYS["question"]!, "about_record"];
+
+/** SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1, section 3.3: under the rules 4 a claim may also name concepts. */
+export const CLAIM_KEYS_RULES_4: readonly string[] = [...LINE_KEYS["claim"]!, "concept_refs"];
 
 /** P3-10, J3-2: the keys each kind must have. */
 export const LINE_REQUIRED: Record<string, readonly string[]> = {
@@ -46,6 +50,8 @@ export type DocumentFiles = Map<string, Uint8Array>;
 export interface J3Failure {
   code: string;
   detail: string;
+  /** The index of the line in its submit group, when a line failed. */
+  line?: number;
 }
 
 /** Missing document: J3 cannot be checked (P3-6). */
@@ -60,6 +66,8 @@ export interface AcceptedRecord {
   evidence: JsonObject | null;
   /** The id the journal named, when the writer replaced it (forger only). */
   originalId: string;
+  /** A claim's concept_refs, resolved: concept id, polarity, JCS of the scope (concepts, section 3.3); null otherwise. */
+  conceptRefs: readonly { concept: string; polarity: string; scope: string }[] | null;
 }
 
 /**
@@ -240,8 +248,8 @@ export class RecordEngine {
   }
 
   private async line(g: Group, directive: string, scope: JsonObject, line: JsonValue, j: number, leaves: Uint8Array[]): Promise<J3Failure | null> {
-    const fail = (code: string, detail: string): J3Failure => ({ code, detail: `line ${j}: ${detail}` });
-    // J3-2
+    const fail = (code: string, detail: string): J3Failure => ({ code, detail: `line ${j}: ${detail}`, line: j });
+    // J3-2 (concepts, section 5.2, step 1)
     const form = lineFormProblem(line, this.rules4);
     if (form !== null) return fail("RECORD_FORM", form);
     const l = line as JsonObject;
@@ -251,18 +259,76 @@ export class RecordEngine {
       return fail("DUPLICATE_LOCAL_ID", `local_id ${quoted(l.get("local_id") as string)} already names an accepted record of this actor and directive`);
     }
 
-    // J3-3, in the order based_on, from, to, answer_ids
+    // Concepts, section 5.2, step 2: grounds that are not there at all.
+    if (kind === "definition" && (l.get("based_on") as JsonValue[]).length === 0) return fail("DEFINITION_UNGROUNDED", "based_on is empty");
+    if (kind === "same_as" && (l.get("grounds") as JsonValue[]).length === 0) return fail("SAME_AS_UNGROUNDED", "grounds is empty");
+    // Step 3: scopes and polarities, before any reference is resolved.
+    const refs = kind === "claim" && l.has("concept_refs") ? (l.get("concept_refs") as JsonObject[]) : null;
+    const grounds = kind === "same_as" ? (l.get("grounds") as JsonObject[]) : null;
+    const scopeFail = (v: JsonValue | undefined, where: string): J3Failure | null => {
+      const p = scopeProblem(v);
+      return p === null ? null : fail(p.code, `${where}: ${p.detail}`);
+    };
+    if (kind === "definition" && l.has("scope")) {
+      const f = scopeFail(l.get("scope"), "scope");
+      if (f !== null) return f;
+    }
+    if (refs !== null) {
+      for (let k = 0; k < refs.length; k++) {
+        if (!isPolarity(refs[k]!.get("polarity"))) return fail("INVALID_POLARITY", `concept_refs[${k}].polarity is not asserted, negated or excluded`);
+        const f = scopeFail(refs[k]!.get("scope"), `concept_refs[${k}].scope`);
+        if (f !== null) return f;
+      }
+    }
+    if (grounds !== null) {
+      const f = scopeFail(l.get("scope"), "scope");
+      if (f !== null) return f;
+      for (let k = 0; k < grounds.length; k++) {
+        if (!isPolarity(grounds[k]!.get("polarity"))) return fail("INVALID_POLARITY", `grounds[${k}].polarity is not asserted, negated or excluded`);
+      }
+    }
+
+    // J3-3 (step 4), in the order based_on, from, to, answer_ids; for a claim then its concept_refs; for a definition
+    // based_on then concept; for a same_as from, to, concept, then the records of its grounds.
     const resolve = (name: string, where: (newRef: string) => void): AcceptedRecord | null => this.resolve(g.actor, directive, name, where);
     const supports: AcceptedRecord[] = [];
     let from: AcceptedRecord | null = null;
     let to: AcceptedRecord | null = null;
-    if (kind === "claim" || kind === "relation" || kind === "hypothesis") {
+    let concept: AcceptedRecord | null = null;
+    const refConcepts: AcceptedRecord[] = [];
+    if (kind === "same_as") {
+      from = resolve(l.get("from") as string, (v) => l.set("from", v));
+      if (from === null) return fail("UNRESOLVED_REFERENCE", `from ${quoted(l.get("from") as string)} does not resolve`);
+      to = resolve(l.get("to") as string, (v) => l.set("to", v));
+      if (to === null) return fail("UNRESOLVED_REFERENCE", `to ${quoted(l.get("to") as string)} does not resolve`);
+      concept = resolve(l.get("concept") as string, (v) => l.set("concept", v));
+      if (concept === null) return fail("UNRESOLVED_REFERENCE", `concept ${quoted(l.get("concept") as string)} does not resolve`);
+      for (let k = 0; k < grounds!.length; k++) {
+        const gr = grounds![k]!;
+        const r = resolve(gr.get("record") as string, (v) => gr.set("record", v));
+        if (r === null) return fail("UNRESOLVED_REFERENCE", `grounds[${k}].record ${quoted(gr.get("record") as string)} does not resolve`);
+        supports.push(r);
+      }
+    }
+    if (kind === "claim" || kind === "relation" || kind === "hypothesis" || kind === "definition") {
       const arr = l.get("based_on") as JsonValue[];
       for (let k = 0; k < arr.length; k++) {
         const r = resolve(arr[k] as string, (v) => (arr[k] = v));
         if (r === null) return fail("UNRESOLVED_REFERENCE", `based_on ${quoted(arr[k] as string)} does not resolve`);
         supports.push(r);
       }
+    }
+    if (refs !== null) {
+      for (let k = 0; k < refs.length; k++) {
+        const e = refs[k]!;
+        const r = resolve(e.get("concept") as string, (v) => e.set("concept", v));
+        if (r === null) return fail("UNRESOLVED_REFERENCE", `concept_refs[${k}].concept ${quoted(e.get("concept") as string)} does not resolve`);
+        refConcepts.push(r);
+      }
+    }
+    if (kind === "definition") {
+      concept = resolve(l.get("concept") as string, (v) => l.set("concept", v));
+      if (concept === null) return fail("UNRESOLVED_REFERENCE", `concept ${quoted(l.get("concept") as string)} does not resolve`);
     }
     if (kind === "relation") {
       from = resolve(l.get("from") as string, (v) => l.set("from", v));
@@ -285,7 +351,12 @@ export class RecordEngine {
       if (about === null) return fail("UNRESOLVED_REFERENCE", `about_record ${quoted(l.get("about_record") as string)} does not resolve`);
     }
 
-    // J3-4 ... J3-6, and the evidence of an observe line
+    // Concepts, section 5.2, step 5: kinds, uniqueness, polarity and scope of what the references name.
+    const conceptRefs = refs === null ? null : refs.map((e, k) => ({ concept: refConcepts[k]!.id, polarity: e.get("polarity") as string, scope: jcs(e.get("scope")!) }));
+    const semantic = this.conceptSemantics(kind, l, supports, from, to, concept, refConcepts, conceptRefs);
+    if (semantic !== null) return fail(semantic.code, semantic.detail);
+
+    // J3-4 ... J3-6 (step 6), and the evidence of an observe line
     let evidence: JsonObject | null = null;
     if (kind === "observe") {
       const docId = l.get("doc_id") as string;
@@ -324,11 +395,24 @@ export class RecordEngine {
     for (const [k, v] of l) if (k !== "local_id") body.set(k, v);
     const at = (r: AcceptedRecord): string => "@" + r.id;
     if (Array.isArray(l.get("based_on")) && (l.get("based_on") as JsonValue[]).length > 0 && kind !== "done") body.set("based_on", supports.map(at));
-    if (kind === "relation") {
+    if (kind === "relation" || kind === "same_as") {
       body.set("from", at(from!));
       body.set("to", at(to!));
     }
     if (kind === "done") body.set("answer_ids", supports.map(at));
+    if (kind === "definition" || kind === "same_as") body.set("concept", at(concept!));
+    if (refs !== null) {
+      body.set(
+        "concept_refs",
+        refs.map((e, k) => new Map<string, JsonValue>([["concept", at(refConcepts[k]!)], ["polarity", e.get("polarity")!], ["scope", e.get("scope")!]])),
+      );
+    }
+    if (grounds !== null) {
+      body.set(
+        "grounds",
+        grounds.map((gr, k) => new Map<string, JsonValue>([["record", at(supports[k]!)], ["polarity", gr.get("polarity")!]])),
+      );
+    }
     if (about !== null) body.set("about_record", at(about));
     if (evidence !== null) {
       body.set("evidence_id", evidence.get("id")!);
@@ -347,7 +431,7 @@ export class RecordEngine {
 
     // The record is accepted: remember it for the next lines and frames.
     this.ordinals.set(ordinalKey, ordinal);
-    const record: AcceptedRecord = { id, kind, evidence, originalId: named };
+    const record: AcceptedRecord = { id, kind, evidence, originalId: named, conceptRefs };
     this.records.push(record);
     this.byId.set(id, record);
     this.byName.set(jcs([g.actor, directive, l.get("local_id")!]), record);
@@ -361,7 +445,7 @@ export class RecordEngine {
         actor: g.actor,
         frame: this.position,
         grounds: supports.map((r) => r.id),
-        ends: kind === "relation" ? { from: from!.id, rel: l.get("rel") as string, to: to!.id } : null,
+        ends: kind === "relation" ? { from: from!.id, rel: l.get("rel") as string, to: to!.id } : kind === "same_as" ? { from: from!.id, rel: "same_as", to: to!.id } : null,
         text: opt("text"),
         subject: kind === "claim" ? opt("subject") : null,
         object: kind === "claim" ? opt("object") : null,
@@ -385,6 +469,61 @@ export class RecordEngine {
     const leaf = await domainHash(this.adapter, DOMAIN.recordLeaf, utf8(jcs(L)));
     leaves.push(leaf);
     this.lastFrameLeaves.push({ L, leaf });
+    return null;
+  }
+
+  /** Concepts, section 5.2, step 5, in its order; null when every check passes. */
+  private conceptSemantics(
+    kind: string,
+    l: JsonObject,
+    supports: readonly AcceptedRecord[],
+    from: AcceptedRecord | null,
+    to: AcceptedRecord | null,
+    concept: AcceptedRecord | null,
+    refConcepts: readonly AcceptedRecord[],
+    conceptRefs: readonly { concept: string; polarity: string; scope: string }[] | null,
+  ): { code: string; detail: string } | null {
+    if (kind === "definition") {
+      for (let k = 0; k < supports.length; k++) {
+        if (supports[k]!.kind !== "observe") return { code: "DEFINITION_UNGROUNDED", detail: `based_on[${k}] is a ${supports[k]!.kind}, not an observe` };
+      }
+      if (concept!.kind !== "concept") return { code: "INVALID_CONCEPT_REF", detail: `concept names a ${concept!.kind}, not a concept` };
+    }
+    if (conceptRefs !== null) {
+      for (let k = 0; k < refConcepts.length; k++) {
+        if (refConcepts[k]!.kind !== "concept") return { code: "INVALID_CONCEPT_REF", detail: `concept_refs[${k}].concept names a ${refConcepts[k]!.kind}, not a concept` };
+      }
+      const seen = new Set<string>();
+      for (let k = 0; k < conceptRefs.length; k++) {
+        const key = jcs([conceptRefs[k]!.concept, conceptRefs[k]!.scope]);
+        if (seen.has(key)) return { code: "DUPLICATE_CONCEPT_REF", detail: `concept_refs[${k}] repeats the concept and scope of an earlier entry` };
+        seen.add(key);
+      }
+    }
+    if (kind === "same_as") {
+      if (from!.kind !== "claim") return { code: "SAME_AS_ENDPOINT_KIND", detail: `from names a ${from!.kind}, not a claim` };
+      if (to!.kind !== "claim") return { code: "SAME_AS_ENDPOINT_KIND", detail: `to names a ${to!.kind}, not a claim` };
+      if (from!.id === to!.id) return { code: "SAME_AS_SELF_LINK", detail: "from and to name the same record" };
+      if (concept!.kind !== "concept") return { code: "INVALID_CONCEPT_REF", detail: `concept names a ${concept!.kind}, not a concept` };
+      for (let k = 0; k < supports.length; k++) {
+        if (supports[k]!.kind !== "observe" && supports[k]!.kind !== "definition") return { code: "SAME_AS_GROUND_KIND", detail: `grounds[${k}].record names a ${supports[k]!.kind}` };
+      }
+      const grounds = l.get("grounds") as JsonObject[];
+      for (let k = 0; k < grounds.length; k++) {
+        if (grounds[k]!.get("polarity") !== "asserted") return { code: "SAME_AS_GROUND_POLARITY", detail: `grounds[${k}].polarity is ${String(grounds[k]!.get("polarity"))}` };
+      }
+      const scope = jcs(l.get("scope")!);
+      for (const [name, e] of [
+        ["from", from!],
+        ["to", to!],
+      ] as const) {
+        const M = (e.conceptRefs ?? []).filter((r) => r.concept === concept!.id);
+        if (M.length === 0) return { code: "SAME_AS_CONCEPT_UNREFERENCED", detail: `the claim of ${name} has no concept_refs entry for the concept` };
+        const match = M.find((r) => r.scope === scope);
+        if (match === undefined) return { code: "SAME_AS_SCOPE_MISMATCH", detail: `no concept_refs entry of the claim of ${name} for the concept has the scope of the same_as` };
+        if (match.polarity !== "asserted") return { code: "SAME_AS_ENDPOINT_POLARITY", detail: `the matching concept_refs entry of the claim of ${name} is ${match.polarity}` };
+      }
+    }
     return null;
   }
 
@@ -447,8 +586,10 @@ function inScope(scope: JsonObject, docId: string, start: number, end: number, l
 export function lineFormProblem(line: JsonValue, rules4 = false): string | null {
   if (!isObject(line)) return "the line is not an object";
   const kind = line.get("kind");
-  if (typeof kind !== "string" || !Object.hasOwn(LINE_KEYS, kind)) return "kind is not one of the six kinds";
-  const allowed = rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : LINE_KEYS[kind]!;
+  // Concepts, section 5.2, step 1: the rules 3 allow the six kinds, the rules 4 also concept, definition, same_as.
+  const isNew = rules4 && typeof kind === "string" && Object.hasOwn(CONCEPT_LINE_KEYS, kind);
+  if (typeof kind !== "string" || (!Object.hasOwn(LINE_KEYS, kind) && !isNew)) return rules4 ? "kind is not one of the nine kinds of the rules 4" : "kind is not one of the six kinds";
+  const allowed = isNew ? CONCEPT_LINE_KEYS[kind]! : rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : rules4 && kind === "claim" ? CLAIM_KEYS_RULES_4 : LINE_KEYS[kind]!;
   for (const k of line.keys()) if (!allowed.includes(k)) return `key ${JSON.stringify(k)} is not allowed for ${kind}`;
   if (typeof line.get("local_id") !== "string") return "local_id is not a string";
   for (const k of STRING_FIELDS) if (line.has(k) && typeof line.get(k) !== "string") return `${k} is not a string`;
@@ -457,9 +598,13 @@ export function lineFormProblem(line: JsonValue, rules4 = false): string | null 
     const v = line.get(k);
     if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) return `${k} is not an array of strings`;
   }
-  for (const k of LINE_REQUIRED[kind]!) if (!line.has(k)) return `${kind} needs ${k}`;
+  for (const k of (isNew ? CONCEPT_LINE_REQUIRED : LINE_REQUIRED)[kind]!) if (!line.has(k)) return `${kind} needs ${k}`;
   const quote = line.get("exact_quote");
   if (typeof quote === "string" && utf8(quote).length > MAX_QUOTE_BYTES) return `exact_quote is longer than ${MAX_QUOTE_BYTES} bytes`;
+  if (isNew) return conceptLineProblem(kind, line);
+  if (kind === "claim" && line.has("concept_refs")) return conceptRefsProblem(line.get("concept_refs"));
+  // Concepts, sections 1.2 and 5.2, step 1: a relation names one of the five relations, never same_as.
+  if (kind === "relation" && !RELATION_RELS.includes(line.get("rel") as string)) return `rel is not one of ${RELATION_RELS.join(", ")}`;
   return null;
 }
 
@@ -473,6 +618,7 @@ function termsOf(kind: string, line: JsonObject): string[] {
   } else if (kind === "hypothesis") {
     if (line.has("subject")) raw.push(line.get("subject") as string);
   } else if (kind === "question") raw.push(...(line.get("about") as string[]));
+  else if (kind === "concept") return conceptTerms(line);
   return raw.filter((t, k) => raw.indexOf(t) === k);
 }
 
@@ -491,7 +637,7 @@ function recordValue(
   const kind = record.kind;
   const str = (k: string): JsonValue => (line.has(k) ? (line.get(k) as string) : null);
   let text: JsonValue = null;
-  if (kind === "claim" || kind === "hypothesis" || kind === "question") text = line.get("text") as string;
+  if (kind === "claim" || kind === "hypothesis" || kind === "question" || kind === "definition") text = line.get("text") as string;
   else if (kind === "done") text = str("text");
   let stance: JsonValue = null;
   if (kind === "claim") stance = line.get("stance") as string;
@@ -509,7 +655,7 @@ function recordValue(
     ["text", text],
     ["stance", stance],
     ["based_on", supports.map((s) => s.id)],
-    ["ends", kind === "relation" ? [from!.id, line.get("rel") as string, to!.id] : null],
+    ["ends", kind === "relation" ? [from!.id, line.get("rel") as string, to!.id] : kind === "same_as" ? [from!.id, "same_as", to!.id] : null],
     ["body", body],
   ]);
   if (record.evidence !== null) L.set("evidence", record.evidence);

@@ -2,11 +2,59 @@
 //! (no floating point numbers: integers only).
 
 use serde_json::Value;
+use std::io::Write;
 
 pub fn to_jcs(v: &Value) -> String {
     let mut out = String::new();
     write_value(v, &mut out);
     out
+}
+
+/// Stream a JSON string with RFC 8785 / JSON escaping directly to `out` without an intermediate `String`.
+pub fn write_jcs_str<W: Write + ?Sized>(s: &str, out: &mut W) -> std::io::Result<()> {
+    serde_json::to_writer(out, s).map_err(std::io::Error::other)
+}
+
+/// Stream `v` in canonical JSON (RFC 8785, UTF-16 key order) directly to `out`.
+pub fn write_jcs<W: Write + ?Sized>(v: &Value, out: &mut W) -> std::io::Result<()> {
+    match v {
+        Value::Null => out.write_all(b"null"),
+        Value::Bool(b) => out.write_all(if *b { b"true" } else { b"false" }),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                write!(out, "{i}")
+            } else if let Some(u) = n.as_u64() {
+                write!(out, "{u}")
+            } else {
+                write!(out, "{n}")
+            }
+        }
+        Value::String(s) => write_jcs_str(s, out),
+        Value::Array(a) => {
+            out.write_all(b"[")?;
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.write_all(b",")?;
+                }
+                write_jcs(x, out)?;
+            }
+            out.write_all(b"]")
+        }
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            out.write_all(b"{")?;
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.write_all(b",")?;
+                }
+                write_jcs_str(k, out)?;
+                out.write_all(b":")?;
+                write_jcs(&m[*k], out)?;
+            }
+            out.write_all(b"}")
+        }
+    }
 }
 
 fn write_value(v: &Value, out: &mut String) {

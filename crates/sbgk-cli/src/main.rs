@@ -16,6 +16,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+#[path = "audit_consistency.rs"]
+mod audit_consistency;
 #[path = "audit_cut.rs"]
 mod audit_cut;
 #[path = "audit_index.rs"]
@@ -220,6 +222,12 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         "audit-sign" => &["out", "signing-key", "wal"],
         "audit-proof" => &["checkpoint", "out", "record", "seal", "self-contained", "wal", "with-status"],
         "audit-proof-verify" => &["anchored-at", "expect-seal", "key", "proof", "trusted-keys"],
+        "audit-consistency" => &["from-seal", "out", "to-seal", "wal"],
+        "audit-consistency-verify" => &["first-checkpoint", "proof", "second-checkpoint", "wal"],
+        "audit-checkpoint" => &["out", "seal", "signing-key", "wal"],
+        "audit-witness-verify" => {
+            &["checkpoint", "expect-origin", "expect-root", "expect-size", "max-skew", "now", "quorum", "seal", "wal", "witness-key", "witness-keys"]
+        }
         "audit-index" => &["check", "db", "rebuild", "wal"],
         "audit-prov" => &["out", "upto", "wal"],
         "audit-cut" => &["at", "bundle", "out", "previous-cut", "records", "seal", "wal"],
@@ -273,28 +281,40 @@ struct Args {
     from_settings: HashSet<String>,
 }
 
-fn parse_args(raw: Vec<String>) -> Args {
+fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut a = Args { pos: Vec::new(), kv: HashMap::new(), sw: HashSet::new(), from_settings: HashSet::new() };
     let mut i = 0;
     while i < raw.len() {
-        if let Some(name) = raw[i].strip_prefix("--") {
-            if SWITCHES.contains(&name) {
-                a.sw.insert(name.to_string());
+        if let Some(rest) = raw[i].strip_prefix("--") {
+            if let Some((name, val)) = rest.split_once('=') {
+                if name.is_empty() {
+                    return Err(format!("empty flag name in '--{rest}'"));
+                }
+                if SWITCHES.contains(&name) {
+                    return Err(format!("--{name} is a switch and takes no value (got --{name}={val})"));
+                }
+                a.kv.insert(name.to_string(), val.to_string());
+            } else if SWITCHES.contains(&rest) {
+                a.sw.insert(rest.to_string());
             } else {
                 i += 1;
-                let v = raw.get(i).cloned().unwrap_or_else(|| fail(&format!("--{name} needs a value")));
+                let v = raw.get(i).cloned().ok_or_else(|| format!("--{rest} needs a value"))?;
                 // a switch this build does not know would take the next flag as its value and drop both in silence
                 if v.starts_with("--") {
-                    fail(&format!("--{name} needs a value, not the flag {v}: is --{name} a switch this build does not know?"));
+                    return Err(format!("--{rest} needs a value, not the flag {v}: is --{rest} a switch this build does not know?"));
                 }
-                a.kv.insert(name.to_string(), v);
+                a.kv.insert(rest.to_string(), v);
             }
         } else {
             a.pos.push(raw[i].clone());
         }
         i += 1;
     }
-    a
+    Ok(a)
+}
+
+fn parse_args(raw: Vec<String>) -> Args {
+    try_parse_args(raw).unwrap_or_else(|msg| fail(&msg))
 }
 
 impl Args {
@@ -1070,6 +1090,16 @@ Audit server for a team of agents:
                 --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--self-contained] [--with-status] [--out <file>]
   audit-proof-verify  checks a quittance alone, without the journal: --proof <file> [--trusted-keys <file>] [--key <verifier>]
                 [--expect-seal <seal hash>] [--anchored-at YYYY-MM-DD]; exit 1 if refused
+  audit-consistency  builds an RFC 6962 / RFC 9162 consistency proof (yuce-consistency/1) between two seals of a journal:
+                --wal <run.wal> --from-seal <n1> --to-seal <n2> [--out <file>]; exit 1 if refused
+  audit-consistency-verify  checks a yuce-consistency/1 proof offline without the journal: --proof <file>
+                [--first-checkpoint <file>] [--second-checkpoint <file>] [--wal <run.wal>]; exit 1 if refused
+  audit-checkpoint  exports one seal of a journal as a C2SP tlog-checkpoint@v1.1.0 (raw 3-line body, or signed-note with --signing-key):
+                --wal <run.wal> [--seal <n>] [--signing-key <file>] [--out <file>]; exit 1 if refused
+  audit-witness-verify  checks C2SP tlog-cosignature@v1.1.0 (Ed25519) witness signature(s) on a checkpoint note:
+                --checkpoint <file> [--witness-key <vkey|file>] [--witness-keys <file>] [--quorum <k>]
+                [--expect-origin <origin>] [--expect-size <n>] [--expect-root <hex>] [--wal <run.wal>] [--seal <n>]
+                [--now <unix_sec>] [--max-skew <sec>]; exit 1 if refused
   audit-index   the SQLite index beside a journal, rebuilt from it at any time: --wal <run.wal> [--db <file>] (default
                 <run.wal>.index.sqlite); adds the rows of new frames to an index of the frames before them; --rebuild builds it
                 again; --check compares it with the journal row by row; exit 1 if refused or different
@@ -1221,6 +1251,22 @@ pub fn main() {
             audit_mcp::cmd_audit_proof_verify(&a);
             return;
         }
+        "audit-consistency" => {
+            audit_consistency::cmd_audit_consistency(&a);
+            return;
+        }
+        "audit-consistency-verify" => {
+            audit_consistency::cmd_audit_consistency_verify(&a);
+            return;
+        }
+        "audit-checkpoint" => {
+            audit_consistency::cmd_audit_checkpoint(&a);
+            return;
+        }
+        "audit-witness-verify" => {
+            audit_consistency::cmd_audit_witness_verify(&a);
+            return;
+        }
         "audit-index" => {
             audit_index::cmd_audit_index(&a);
             return;
@@ -1323,6 +1369,10 @@ mod flag_tests {
             "audit-sign",
             "audit-proof",
             "audit-proof-verify",
+            "audit-consistency",
+            "audit-consistency-verify",
+            "audit-checkpoint",
+            "audit-witness-verify",
             "audit-index",
             "audit-prov",
             "audit-stream",
@@ -1350,6 +1400,7 @@ mod flag_tests {
         let sources = [
             include_str!("main.rs"),
             include_str!("audit_mcp.rs"),
+            include_str!("audit_consistency.rs"),
             include_str!("audit_index.rs"),
             include_str!("audit_prov.rs"),
             include_str!("audit_stream.rs"),
@@ -1380,6 +1431,7 @@ mod flag_tests {
     fn each_command_lists_the_flags_of_its_own_function() {
         let main = include_str!("main.rs");
         let audit = include_str!("audit_mcp.rs");
+        let consistency_src = include_str!("audit_consistency.rs");
         let index = include_str!("audit_index.rs");
         let prov = include_str!("audit_prov.rs");
         let stream = include_str!("audit_stream.rs");
@@ -1412,6 +1464,10 @@ mod flag_tests {
             ("audit-sign", audit, "cmd_audit_sign"),
             ("audit-proof", audit, "cmd_audit_proof"),
             ("audit-proof-verify", audit, "cmd_audit_proof_verify"),
+            ("audit-consistency", consistency_src, "cmd_audit_consistency"),
+            ("audit-consistency-verify", consistency_src, "cmd_audit_consistency_verify"),
+            ("audit-checkpoint", consistency_src, "cmd_audit_checkpoint"),
+            ("audit-witness-verify", consistency_src, "cmd_audit_witness_verify"),
             ("audit-index", index, "cmd_audit_index"),
             ("audit-prov", prov, "cmd_audit_prov"),
             ("audit-stream", stream, "cmd_audit_stream"),
@@ -1433,5 +1489,40 @@ mod flag_tests {
     #[test]
     fn an_unknown_command_has_no_list() {
         assert!(known_flags("no-such-command").is_none());
+    }
+
+    #[test]
+    fn long_flags_accept_space_and_equals_forms_identically() {
+        let spaced =
+            try_parse_args(vec!["--docs".into(), "./docs".into(), "--ask".into(), "What is the policy?".into(), "--pretty".into(), "pos0".into()]).unwrap();
+        let equals = try_parse_args(vec!["--docs=./docs".into(), "--ask=What is the policy?".into(), "--pretty".into(), "pos0".into()]).unwrap();
+        let mixed = try_parse_args(vec!["--docs=./docs".into(), "--ask".into(), "What is the policy?".into(), "--pretty".into(), "pos0".into()]).unwrap();
+        for parsed in [&equals, &mixed] {
+            assert_eq!(parsed.kv, spaced.kv);
+            assert_eq!(parsed.sw, spaced.sw);
+            assert_eq!(parsed.pos, spaced.pos);
+        }
+    }
+
+    #[test]
+    fn equals_flag_splits_on_first_equals_and_allows_empty_value() {
+        let a = try_parse_args(vec!["--ask=a=b".into(), "--docs=c=d=e".into()]).unwrap();
+        assert_eq!(a.get("ask"), Some("a=b"));
+        assert_eq!(a.get("docs"), Some("c=d=e"));
+
+        let empty_eq = try_parse_args(vec!["--ask=".into()]).unwrap();
+        let empty_sp = try_parse_args(vec!["--ask".into(), "".into()]).unwrap();
+        assert_eq!(empty_eq.get("ask"), Some(""));
+        assert_eq!(empty_eq.kv, empty_sp.kv);
+    }
+
+    #[test]
+    fn switch_with_equals_and_empty_flag_name_are_refused() {
+        for bad in ["--pretty=true", "--pretty=false", "--pretty=", "--check=1", "--exclude-on-failure=true"] {
+            let err = try_parse_args(vec![bad.into()]).err().unwrap_or_else(|| panic!("{bad} must be refused"));
+            assert!(err.contains("takes no value"), "{bad}: {err}");
+        }
+        let empty_name = try_parse_args(vec!["--=val".into()]).err().expect("--=val must be refused");
+        assert!(empty_name.contains("empty flag name"), "{empty_name}");
     }
 }

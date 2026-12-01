@@ -19,9 +19,9 @@ use sbgk_core::audit::observation;
 use sbgk_core::audit::RecordId;
 use sbgk_core::error::KernelError;
 use sbgk_core::hash::{from_hex, sha256, to_hex, Hash};
-use sbgk_core::jcs::to_jcs;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 const STEPS: &str = "export or manifest";
@@ -192,6 +192,48 @@ fn write_out(out: &Path, bytes: &[u8], inputs: &[(PathBuf, &str)], what: &str) {
     write_aside(out, bytes).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", out.display())));
 }
 
+/// An atomic temporary file beside `out`, so a large observation report streams directly to disk without holding
+/// its full JSON in memory, and is only renamed into place after all checks (including `rest_replays`) pass.
+struct TempOut {
+    out: PathBuf,
+    tmp: PathBuf,
+}
+
+impl TempOut {
+    fn open(out: &Path, inputs: &[(PathBuf, &str)], what: &str) -> (Self, BufWriter<std::fs::File>) {
+        not_over_inputs(&out.display().to_string(), out, inputs, what);
+        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let mut tmp = out.as_os_str().to_owned();
+        tmp.push(format!(".{}-{nonce}.tmp", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let file =
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", out.display())));
+        (Self { out: out.to_path_buf(), tmp }, BufWriter::with_capacity(64 * 1024, file))
+    }
+
+    fn finish_file(&self, mut bw: BufWriter<std::fs::File>) {
+        let res = bw.flush().and_then(|()| bw.into_inner().map_err(|e| e.into_error())).and_then(|f| f.sync_all());
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&self.tmp);
+            fail(&format!("cannot write {}: {e}", self.out.display()));
+        }
+    }
+
+    fn commit(self) {
+        if let Err(e) = std::fs::rename(&self.tmp, &self.out) {
+            let _ = std::fs::remove_file(&self.tmp);
+            fail(&format!("cannot write {}: {e}", self.out.display()));
+        }
+    }
+
+    fn abort(self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
 pub fn cmd_audit_cut(a: &Args) {
     let step = a.pos(0, &format!("the step: {STEPS}"));
     match step.as_str() {
@@ -339,8 +381,26 @@ fn manifest_step(a: &Args) {
 /// the answer. A report is of a checked input (the specification, section 1). The manifest is read as it says, and the bundle
 /// is asked what the check of a bundle asks, the documents of each genesis record in `<journal>/docs` among it: a cut that does
 /// not pass is refused, exit 1, with the level it fails at. The failure itself is the verifier's to name.
+fn print_report_summary(out: &str, summary: &observation::ReportSummary, after: Option<Value>) {
+    let mut answer = json!({
+        "status": "OBSERVATION_REPORT",
+        "file": out,
+        "report_hash": to_hex(&summary.report_hash),
+        "cut_hash": summary.cut_hash.map(|h| to_hex(&h)),
+        "journals": summary.journals,
+        "claims": summary.claims,
+        "debt": summary.debt_total,
+        "bytes": summary.bytes,
+    });
+    if let Some(after) = after {
+        answer["frames_after_the_seal"] = after;
+    }
+    println!("{answer}");
+}
+
 pub fn cmd_audit_observation(a: &Args) {
-    let (report, inputs, after) = match (a.get("wal"), a.get("bundle")) {
+    let out_opt = a.get("out");
+    match (a.get("wal"), a.get("bundle")) {
         (Some(wal), None) => {
             if a.get("cut").is_some() {
                 fail("--cut goes with --bundle");
@@ -353,7 +413,10 @@ pub fn cmd_audit_observation(a: &Args) {
                 Some(n) => n,
                 None => journal.last_seal().unwrap_or_else(|| fail(&format!("{wal} has no seal: the report is of a journal up to a seal"))),
             };
+            let close_follows = journal.close_follows(seal);
             let part = journal.part(seal, Some(false), &BTreeSet::new()).unwrap_or_else(|e| refused(wal, &e));
+            // Drop the raw journal bytes before building or streaming the report.
+            drop(journal);
             // every file of --docs is read, and is a file of the input: the report is written over none of them
             let mut files = vec![PathBuf::from(wal)];
             let documents = a.get("docs").map(|dir| {
@@ -374,14 +437,59 @@ pub fn cmd_audit_observation(a: &Args) {
                 std::process::exit(1);
             }
             // a well-formed close right after the seal is no part of the input, and is not counted among the frames left out
-            let left = part.frames_after - usize::from(journal.close_follows(seal));
-            let (report, after) = (observation::of_journal(&part), (left > 0).then(|| json!({part.state.run_id(): left})));
-            if named.is_none() {
-                if let Err((frame, e)) = part.rest_replays() {
-                    rest_refused(wal, seal, frame, &e, &Named::Seal);
+            let left = part.frames_after - usize::from(close_follows);
+            let after = (left > 0).then(|| json!({part.state.run_id(): left}));
+            match out_opt {
+                Some(out) => {
+                    let inputs: Vec<(PathBuf, &str)> = files.into_iter().map(|path| (path, "a file it was made from")).collect();
+                    let (tmp, mut bw) = TempOut::open(Path::new(out), &inputs, "the report");
+                    let summary = match observation::write_journal(&part, &mut bw) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            drop(bw);
+                            tmp.abort();
+                            fail(&format!("cannot write {out}: {e}"));
+                        }
+                    };
+                    tmp.finish_file(bw);
+                    if named.is_none() {
+                        if let Err((frame, e)) = part.rest_replays() {
+                            tmp.abort();
+                            rest_refused(wal, seal, frame, &e, &Named::Seal);
+                        }
+                    }
+                    tmp.commit();
+                    print_report_summary(out, &summary, after);
+                }
+                None => {
+                    if named.is_some() || part.frames_after == 0 {
+                        if let Some(after) = after {
+                            eprintln!("{}", json!({"status": "note", "frames_after_the_seal": after, "note": FRAMES_AFTER}));
+                        }
+                        let stdout = std::io::stdout();
+                        let mut bw = BufWriter::with_capacity(64 * 1024, stdout.lock());
+                        observation::write_journal(&part, &mut bw)
+                            .and_then(|_| bw.write_all(b"\n"))
+                            .and_then(|()| bw.flush())
+                            .unwrap_or_else(|e| fail(&format!("cannot write stdout: {e}")));
+                    } else {
+                        let mut buf = Vec::new();
+                        observation::write_journal(&part, &mut buf).expect("writing to Vec cannot fail");
+                        if let Err((frame, e)) = part.rest_replays() {
+                            rest_refused(wal, seal, frame, &e, &Named::Seal);
+                        }
+                        if let Some(after) = after {
+                            eprintln!("{}", json!({"status": "note", "frames_after_the_seal": after, "note": FRAMES_AFTER}));
+                        }
+                        let stdout = std::io::stdout();
+                        let mut lock = stdout.lock();
+                        lock.write_all(&buf)
+                            .and_then(|()| lock.write_all(b"\n"))
+                            .and_then(|()| lock.flush())
+                            .unwrap_or_else(|e| fail(&format!("cannot write stdout: {e}")));
+                    }
                 }
             }
-            (report, files, after)
         }
         (None, Some(folder)) => {
             if a.get("seal").is_some() {
@@ -437,29 +545,36 @@ pub fn cmd_audit_observation(a: &Args) {
                 files.push(path);
             }
             let read = cut::read(&given, journals, exports).unwrap_or_else(|e| refused(&shown, &e));
-            (observation::of_cut(&read), files, frames_after(read.parts.iter().map(|(name, part)| (name.as_str(), part))))
+            let after = frames_after(read.parts.iter().map(|(name, part)| (name.as_str(), part)));
+            match out_opt {
+                Some(out) => {
+                    let inputs: Vec<(PathBuf, &str)> = files.into_iter().map(|path| (path, "a file it was made from")).collect();
+                    let (tmp, mut bw) = TempOut::open(Path::new(out), &inputs, "the report");
+                    let summary = match observation::write_cut(&read, &mut bw) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            drop(bw);
+                            tmp.abort();
+                            fail(&format!("cannot write {out}: {e}"));
+                        }
+                    };
+                    tmp.finish_file(bw);
+                    tmp.commit();
+                    print_report_summary(out, &summary, after);
+                }
+                None => {
+                    if let Some(after) = after {
+                        eprintln!("{}", json!({"status": "note", "frames_after_the_seal": after, "note": FRAMES_AFTER}));
+                    }
+                    let stdout = std::io::stdout();
+                    let mut bw = BufWriter::with_capacity(64 * 1024, stdout.lock());
+                    observation::write_cut(&read, &mut bw)
+                        .and_then(|_| bw.write_all(b"\n"))
+                        .and_then(|()| bw.flush())
+                        .unwrap_or_else(|e| fail(&format!("cannot write stdout: {e}")));
+                }
+            }
         }
         _ => fail("audit-observation takes --wal <run.wal> [--seal <n>] [--docs <folder>], or --bundle <folder> [--cut <file>]"),
-    };
-    match a.get("out") {
-        None => {
-            // the report is the whole answer: what was not read is said beside it
-            if let Some(after) = after {
-                eprintln!("{}", json!({"status": "note", "frames_after_the_seal": after, "note": FRAMES_AFTER}));
-            }
-            println!("{}", to_jcs(&report));
-        }
-        Some(out) => {
-            let inputs: Vec<(PathBuf, &str)> = inputs.into_iter().map(|path| (path, "a file it was made from")).collect();
-            let bytes = observation::report_bytes(&report);
-            write_out(Path::new(out), &bytes, &inputs, "the report");
-            let mut answer = json!({"status": "OBSERVATION_REPORT", "file": out, "report_hash": report["report_hash"], "cut_hash": report["cut_hash"],
-                                    "journals": report["journals"], "claims": report["claims"].as_array().map_or(0, Vec::len),
-                                    "debt": report["debt"]["total"], "bytes": bytes.len()});
-            if let Some(after) = after {
-                answer["frames_after_the_seal"] = after;
-            }
-            println!("{answer}");
-        }
     }
 }

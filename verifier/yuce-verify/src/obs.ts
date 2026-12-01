@@ -7,7 +7,7 @@ import { toHex, utf8 } from "./hash.ts";
 import type { Cascade, CascadeRecord, CascadeStatus, Link } from "./j4a.ts";
 import { cmp } from "./j4a.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
-import { fromPlain, isHashText, isObject, jcs, parseJson } from "./json.ts";
+import { fromPlain, isHashText, isObject, jcs, jcsPlainChunks, jcsString, parseJson } from "./json.ts";
 import type { Plain } from "./json.ts";
 import { domainHash } from "./trees.ts";
 import type { CutBundle } from "./cut.ts";
@@ -130,6 +130,33 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
     // Section 5: a triple some accepted relation record has, standing or not.
     const declared = new Set(records.filter((r) => r.kind === "relation" && r.ends !== null).map((r) => jcs([r.ends!.from, r.ends!.rel, r.ends!.to])));
 
+    // Indexes over the records and links, built once per journal (the task statement v7: a long journal made the
+    // filters over all records and links, run for every claim, quadratic). Each list keeps the order of the filter
+    // it replaces: records in record order, links in the order of `allLinks`.
+    const push = <T>(m: Map<string, T[]>, k: string, v: T): void => {
+      const list = m.get(k);
+      if (list === undefined) m.set(k, [v]);
+      else list.push(v);
+    };
+    const questionsAbout = new Map<string, string[]>();
+    const supersedingRelations = new Map<string, CascadeRecord[]>();
+    for (const r of records) {
+      if (r.kind === "question" && r.about !== null) push(questionsAbout, r.about, r.id);
+      if (r.kind === "relation" && r.ends !== null && r.ends.rel === "supersedes") push(supersedingRelations, r.ends.to, r);
+    }
+    const contradictsAt = new Map<string, Link[]>();
+    const supersedesTo = new Map<string, Link[]>();
+    const linkByTriple = new Map<string, Link>();
+    for (const l of links) {
+      if (l.rel === "contradicts") {
+        push(contradictsAt, l.from, l);
+        if (l.to !== l.from) push(contradictsAt, l.to, l);
+      }
+      if (l.rel === "supersedes") push(supersedesTo, l.to, l);
+      const key = jcs([l.from, l.rel, l.to]);
+      if (!linkByTriple.has(key)) linkByTriple.set(key, l);
+    }
+
     for (const c of records) {
       if (c.kind !== "claim") continue;
       const grounds = c.grounds.map((id) => cascade.record(id)).filter((g): g is CascadeRecord => g !== undefined);
@@ -150,7 +177,7 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
         }
       }
       const restsOnAcross = uniqueBy(across, (a) => jcs([a.journal, a.record])).sort((a, b) => cmp(a.journal, b.journal) || cmp(a.record, b.record));
-      const questions = [...new Set(records.filter((q) => q.kind === "question" && q.about === c.id).map((q) => q.id))].sort(cmp);
+      const questions = [...new Set(questionsAbout.get(c.id) ?? [])].sort(cmp);
 
       // Section 3: support and root causes.
       const isGrounded = status.grounded[c.index] === true;
@@ -158,8 +185,8 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
       if (!isGrounded) {
         const visited = new Set<string>();
         const stack = [...fallenBy(c)];
-        while (stack.length > 0) {
-          const id = stack.shift()!;
+        for (let at = 0; at < stack.length; at++) {
+          const id = stack[at]!;
           if (visited.has(id)) continue;
           visited.add(id);
           const r = cascade.record(id);
@@ -173,7 +200,7 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
       const rootCauses = causes.map((r) => ({ record: r.id, reason: cascade.revoked.get(r.obs!.anchor) ?? "version_replaced" }));
 
       // Section 4: dispute.
-      const K = links.filter((l) => l.rel === "contradicts" && (l.from === c.id || l.to === c.id));
+      const K = contradictsAt.get(c.id) ?? [];
       const other = (l: Link): string => (l.from === c.id ? l.to : l.from);
       let dispute: ClaimEntry["dispute"];
       if (K.some((l) => l.status === "accepted" && grounded(other(l)))) dispute = "contested";
@@ -182,7 +209,7 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
       const disputeLinks = K.map((l) => entryOf(l, other(l))).sort((a, b) => cmp(a.link, b.link));
 
       // Section 5: time.
-      const supersedes = links.filter((l) => l.rel === "supersedes" && l.to === c.id);
+      const supersedes = supersedesTo.get(c.id) ?? [];
       const R = supersedes.filter((l) => l.status !== "rejected");
       let time: ClaimEntry["time"];
       if (R.some((l) => grounded(l.from) && (l.status === "accepted" || declared.has(jcs([l.from, l.rel, l.to]))))) time = "stale";
@@ -210,9 +237,9 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
 
     // Section 6: exact-key conflicts, by the kernel's exact-key rule of an active claim.
     const supersededByKey = (c: CascadeRecord): boolean =>
-      records.some((r) => {
-        if (r.kind !== "relation" || r.ends === null || r.ends.rel !== "supersedes" || r.ends.to !== c.id || status.grounded[r.index] !== true) return false;
-        const l = links.find((x) => x.from === r.ends!.from && x.rel === r.ends!.rel && x.to === r.ends!.to);
+      (supersedingRelations.get(c.id) ?? []).some((r) => {
+        if (status.grounded[r.index] !== true) return false;
+        const l = linkByTriple.get(jcs([r.ends!.from, r.ends!.rel, r.ends!.to]));
         return l !== undefined && l.status !== "rejected";
       });
     const byKey = new Map<string, Set<string>>();
@@ -253,7 +280,7 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
   for (const d of debtBy.values()) for (const k of Object.keys(total) as (keyof Debt)[]) total[k] += d[k];
   keyConflicts.sort((a, b) => cmp(a.journal, b.journal) || cmp(a.subject, b.subject));
 
-  const body = fromPlain({
+  const body: { readonly [k: string]: Plain } = {
     format: OBS_REPORT_FORMAT,
     mode: "observe",
     cut_hash: input.cut_hash,
@@ -261,9 +288,53 @@ export async function observationReport(input: ObsInput, adapter: HashAdapter): 
     claims: claims as unknown as Plain,
     key_conflicts: keyConflicts as unknown as Plain,
     debt: { total, by_journal: Object.fromEntries([...debtBy.entries()]) } as unknown as Plain,
-  }) as JsonObject;
-  body.set("report_hash", await reportHash(adapter, body));
-  return { value: body, text: jcs(body) };
+  };
+  // The canonical text is written once. Every key of the body sorts before "report_hash", so the report's
+  // JCS is the body's JCS with that member added last: the same bytes as JCS of the whole object.
+  if (Object.keys(body).some((k) => cmp(k, "report_hash") >= 0)) throw new Error("report_hash must be the last key");
+  // H(d, x) = SHA-256(ASCII(d) || 0x00 || x), fed piece by piece as the text is written (no piece splits a
+  // surrogate pair).
+  const h = adapter.createSha256();
+  h.update(utf8(OBS_REPORT_DOMAIN + "\u0000"));
+  const pieces = jcsPlainChunks(body, (p) => h.update(utf8(p)));
+  const hash = toHex(await h.digest());
+  const last = pieces.length - 1;
+  pieces[last] = `${pieces[last]!.slice(0, -1)},${jcsString("report_hash")}:${jcsString(hash)}}`;
+  return reportOfText(pieces.join(""));
+}
+
+const encoder = new TextEncoder();
+
+/** True when the UTF-8 of `text` is exactly `bytes`, encoded a window at a time. */
+function sameUtf8(text: string, bytes: Uint8Array): boolean {
+  const window = new Uint8Array(65536);
+  let read = 0;
+  let at = 0;
+  while (read < text.length) {
+    // 16 K UTF-16 units take at most 48 KiB of UTF-8, so the window takes the whole slice; a slice never ends
+    // between the two halves of a surrogate pair (the report holds no lone surrogate: JCS refuses them).
+    let end = Math.min(read + 16384, text.length);
+    const c = text.charCodeAt(end - 1);
+    if (end < text.length && c >= 0xd800 && c <= 0xdbff) end--;
+    const r = encoder.encodeInto(text.slice(read, end), window);
+    if (at + r.written > bytes.length) return false;
+    for (let k = 0; k < r.written; k++) if (window[k] !== bytes[at + k]) return false;
+    at += r.written;
+    read += r.read;
+  }
+  return at === bytes.length;
+}
+
+/** A computed report: its canonical text, and its JSON value, parsed from the text only when asked for. */
+function reportOfText(text: string): { readonly value: JsonObject; readonly text: string } {
+  let value: JsonObject | null = null;
+  return {
+    text,
+    get value(): JsonObject {
+      if (value === null) value = (parseJson(text) as { value: JsonObject }).value;
+      return value;
+    },
+  };
 }
 
 /** report_hash = hex(H("YUCE-OBS-REPORT/1", JCS(report without "report_hash"))). */
@@ -276,6 +347,17 @@ export type ReportCheck = { verdict: "PASS"; code: null; path: null } | { verdic
 
 /** Section 7: the three checks of a given report, in order. `computed` is the report recomputed from the same input. */
 export async function checkReport(given: Uint8Array, computed: JsonObject, adapter: HashAdapter): Promise<ReportCheck> {
+  return checkReportText(given, jcs(computed), () => computed, adapter);
+}
+
+/**
+ * As checkReport, with the computed report given by its canonical text (and its value, asked for only when the
+ * bytes differ). Bytes equal to the computed text pass all three checks (that text is the canonical JSON of an
+ * object whose report_hash is its own hash), so they are not parsed; only a report that differs is, to find
+ * which check it fails first.
+ */
+export async function checkReportText(given: Uint8Array, computedText: string, computedValue: () => JsonObject, adapter: HashAdapter): Promise<ReportCheck> {
+  if (sameUtf8(computedText, given)) return { verdict: "PASS", code: null, path: null };
   // 1. The bytes as they are are the UTF-8 of a canonical JSON object whose report_hash is 64 lowercase hex
   // digits. A byte-order mark is kept by the decoder, so it is no JSON; the canonical form is compared as bytes.
   let text: string;
@@ -290,13 +372,14 @@ export async function checkReport(given: Uint8Array, computed: JsonObject, adapt
   }
   // 2. Its own hash.
   if (parsed.value.get("report_hash") !== (await reportHash(adapter, parsed.value))) return { verdict: "FAIL", code: "REPORT_HASH_MISMATCH", path: null };
-  // 3. Recomputed, byte for byte.
-  if (sameBytes(utf8(jcs(computed)), given)) return { verdict: "PASS", code: null, path: null };
-  return { verdict: "FAIL", code: "REPORT_MISMATCH", path: firstDifference(parsed.value, computed, "") };
+  // 3. Recomputed, byte for byte: the bytes differ from the computed text (checked above).
+  return { verdict: "FAIL", code: "REPORT_MISMATCH", path: firstDifference(parsed.value, computedValue(), "") };
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((x, k) => x === b[k]);
+  if (a.length !== b.length) return false;
+  for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false;
+  return true;
 }
 
 /** The first differing path: depth first, object keys in canonical order, array positions ascending. */
@@ -341,7 +424,16 @@ export function partThroughSeal(journal: Uint8Array, n: number): Uint8Array | nu
 export async function observationReportForJournal(journal: Uint8Array, documents: readonly Uint8Array[], sealFrame: number, adapter: HashAdapter): Promise<ObsOutcome> {
   const part = partThroughSeal(journal, sealFrame);
   if (part === null) return { ok: false, reason: `the journal has no frame ${sealFrame}` };
-  const { report, cascade } = await verifyJournalDetailed([part], { documents }, adapter);
+  // Fed in pieces of 64 KiB, as the journal command reads a file: one piece of the whole part held more memory.
+  const pieces: Uint8Array[] = [];
+  for (let at = 0; at < part.length; at += 65536) pieces.push(part.subarray(at, at + 65536));
+  // J4a computes the status at the seal of frame n over frames 0 .. n - 1; the seal frame changes no record,
+  // link or document, so that is the status after the part too. It is kept rather than computed twice.
+  let sealStatus: CascadeStatus | null = null;
+  const onSeal = (n: number, st: CascadeStatus): void => {
+    if (n === sealFrame) sealStatus = st;
+  };
+  const { report, cascade } = await verifyJournalDetailed(pieces, { documents, onSeal }, adapter);
   if (report.verdict !== "PASS" || report.levels.J4a.result !== "PASS" || cascade === null) {
     const f = report.first_failure;
     return { ok: false, reason: f !== null ? `the part fails at ${f.level}${f.frame === null ? "" : `, frame ${f.frame}`}: ${f.code}` : `the part is not verified through J4a (${report.verdict})` };
@@ -352,12 +444,12 @@ export async function observationReportForJournal(journal: Uint8Array, documents
   const genesis = parseJson(new TextDecoder().decode(part.subarray(0, firstLf)));
   const body = genesis.ok && isObject(genesis.value) ? genesis.value.get("body") : undefined;
   const runId = isObject(body) ? body.get("run_id") : undefined;
-  const status = await cascade.status();
+  const status = sealStatus ?? (await cascade.status());
   const r = await observationReport(
     { cut_hash: null, journals: [{ name: typeof runId === "string" ? runId : "", seal_hash: seal.seal_hash, log_size: sealFrame, cascade, status }], deliveries: [] },
     adapter,
   );
-  return { ok: true, ...r };
+  return okOutcome(r);
 }
 
 /** The report over a cut and its bundle; the cut must pass B0-B4. */
@@ -379,5 +471,16 @@ export async function observationReportForCut(bundle: CutBundle, adapter: HashAd
     source: sourceOf.get(d.delivery.export)!,
     paragraphs: d.paragraphs,
   }));
-  return { ok: true, ...(await observationReport({ cut_hash: cut.report.cut_hash, journals, deliveries }, adapter)) };
+  return okOutcome(await observationReport({ cut_hash: cut.report.cut_hash, journals, deliveries }, adapter));
+}
+
+/** An outcome that keeps the report's value unparsed until asked for (a spread would parse it). */
+function okOutcome(r: { readonly value: JsonObject; readonly text: string }): ObsOutcome {
+  return {
+    ok: true,
+    text: r.text,
+    get value(): JsonObject {
+      return r.value;
+    },
+  };
 }

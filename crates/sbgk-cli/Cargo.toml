@@ -10,6 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 sbgk-core = { path = "../sbgk-core" }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # the index beside a journal (SPEC_V02_STEP6_7, step 6), with the SQLite source built in
 rusqlite = { version = "0.32", features = ["bundled"] }

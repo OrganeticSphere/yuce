@@ -6,18 +6,29 @@
 //   yuce-verify report <journal> --seal-frame <n> [--docs <folder>] [--check <report>] [--json] [--quiet]
 //   yuce-verify report <cut folder> [--check <report>] [--json] [--quiet]
 //   yuce-verify vectors <file.json> [--json] [--quiet]
+//   yuce-verify consistency <proof.json> [--first-checkpoint <file>] [--second-checkpoint <file>]
+//                                        [--wal <file>] [--json] [--quiet]
+//   yuce-verify witness <checkpoint.txt> [--witness-key <vkey>]... [--witness-keys <file>]
+//                                        [--quorum <k>] [--expect-origin <origin>] [--expect-size <n>]
+//                                        [--expect-root <hex>] [--now <unix_sec>] [--max-skew <sec>]
+//                                        [--json] [--quiet]
+// (consistency and witness: SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1, section 7.2)
 
+import { consistencyHumanLine, verifyConsistency } from "./consistency.ts";
 import type { CutBundle } from "./cut.ts";
 import { checkManifest, cutHumanLine, parseManifest, verifyCut } from "./cut.ts";
+import type { Ed25519Adapter } from "./ed25519.ts";
+import { defaultEd25519Adapter } from "./ed25519.ts";
 import type { HashAdapter } from "./hash.ts";
 import { fromPlain, jcs, parseJson } from "./json.ts";
 import type { Plain } from "./json.ts";
 import type { ObsOutcome } from "./obs.ts";
-import { checkReport, observationReportForCut, observationReportForJournal } from "./obs.ts";
+import { checkReportText, observationReportForCut, observationReportForJournal } from "./obs.ts";
 import { EXIT, exitCodeFor, humanLine, reportToJcs } from "./report.ts";
 import { checkVectors } from "./vectors.ts";
 import type { ByteSource, ProjectionPoint } from "./verify.ts";
 import { ReadError, verifyJournal } from "./verify.ts";
+import { verifyWitness, witnessHumanLine } from "./witness.ts";
 
 export interface CliIo {
   stdout(text: string): void;
@@ -41,11 +52,18 @@ export const USAGE = [
   "  yuce-verify report <journal> --seal-frame <n> [--docs <folder>] [--check <report>] [--json] [--quiet]",
   "  yuce-verify report <cut folder> [--check <report>] [--json] [--quiet]",
   "  yuce-verify vectors <file.json> [--json] [--quiet]",
+  "  yuce-verify consistency <proof.json> [--first-checkpoint <file>] [--second-checkpoint <file>]",
+  "                                       [--wal <file>] [--json] [--quiet]",
+  "  yuce-verify witness <checkpoint.txt> [--witness-key <vkey>]... [--witness-keys <file>]",
+  "                                       [--quorum <k>] [--expect-origin <origin>] [--expect-size <n>]",
+  "                                       [--expect-root <hex>] [--now <unix_sec>] [--max-skew <sec>]",
+  "                                       [--json] [--quiet]",
 ].join("\n");
 
 class UsageError extends Error {}
 
-type Command = "journal" | "vectors" | "cut" | "report";
+type Command = "journal" | "vectors" | "cut" | "report" | "consistency" | "witness";
+const COMMANDS: readonly string[] = ["journal", "vectors", "cut", "report", "consistency", "witness"];
 
 interface ParsedArgs {
   command: Command;
@@ -59,6 +77,17 @@ interface ParsedArgs {
   dumpProjections?: string;
   sealFrame?: number;
   check?: string;
+  firstCheckpoint?: string;
+  secondCheckpoint?: string;
+  wal?: string;
+  witnessKeys: string[];
+  witnessKeysFile?: string;
+  quorum?: number;
+  expectOrigin?: string;
+  expectSize?: number;
+  expectRoot?: string;
+  now?: number;
+  maxSkew?: number;
   json: boolean;
   quiet: boolean;
 }
@@ -69,12 +98,14 @@ const VALUE_FLAGS: Record<Command, ReadonlySet<string>> = {
   vectors: new Set(),
   cut: new Set(),
   report: new Set(["--docs", "--seal-frame", "--check"]),
+  consistency: new Set(["--first-checkpoint", "--second-checkpoint", "--wal"]),
+  witness: new Set(["--witness-key", "--witness-keys", "--quorum", "--expect-origin", "--expect-size", "--expect-root", "--now", "--max-skew"]),
 };
-const REPEATABLE = new Set(["--quittance"]);
+const REPEATABLE = new Set(["--quittance", "--witness-key"]);
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const [command, ...rest] = argv;
-  if (command !== "journal" && command !== "vectors" && command !== "cut" && command !== "report") {
+  if (command === undefined || !COMMANDS.includes(command)) {
     throw new UsageError(command === undefined ? "missing command" : `unknown command ${JSON.stringify(command)}`);
   }
   const values = new Map<string, string[]>();
@@ -92,7 +123,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     }
     const eqAt = arg.indexOf("=");
     const name = eqAt < 0 ? arg : arg.slice(0, eqAt);
-    if (VALUE_FLAGS[command].has(name)) {
+    if (VALUE_FLAGS[command as Command].has(name)) {
       let value: string | undefined;
       if (eqAt >= 0) value = arg.slice(eqAt + 1);
       else value = rest[++k];
@@ -108,7 +139,14 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   if (positional.length !== 1) throw new UsageError(`expected exactly one ${command === "cut" ? "folder" : "file"}, got ${positional.length}`);
 
   const one = (name: string): string | undefined => values.get(name)?.[0];
-  const parsed: ParsedArgs = { command, file: positional[0]!, quittances: values.get("--quittance") ?? [], json: switches.has("--json"), quiet: switches.has("--quiet") };
+  const parsed: ParsedArgs = {
+    command: command as Command,
+    file: positional[0]!,
+    quittances: values.get("--quittance") ?? [],
+    witnessKeys: values.get("--witness-key") ?? [],
+    json: switches.has("--json"),
+    quiet: switches.has("--quiet"),
+  };
   const docs = one("--docs");
   if (docs !== undefined) {
     if (docs === "") throw new UsageError("--docs needs a folder");
@@ -135,7 +173,38 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     if (check === "") throw new UsageError("--check needs a file");
     parsed.check = check;
   }
+  for (const [flag, key] of [
+    ["--first-checkpoint", "firstCheckpoint"],
+    ["--second-checkpoint", "secondCheckpoint"],
+    ["--wal", "wal"],
+    ["--witness-keys", "witnessKeysFile"],
+  ] as const) {
+    const v = one(flag);
+    if (v === undefined) continue;
+    if (v === "") throw new UsageError(`${flag} needs a file`);
+    parsed[key] = v;
+  }
+  const quorum = one("--quorum");
+  if (quorum !== undefined) parsed.quorum = nonNegativeInt("--quorum", quorum);
+  const origin = one("--expect-origin");
+  if (origin !== undefined) parsed.expectOrigin = origin;
+  const size = one("--expect-size");
+  if (size !== undefined) parsed.expectSize = nonNegativeInt("--expect-size", size);
+  const root = one("--expect-root");
+  if (root !== undefined) parsed.expectRoot = hashArg("--expect-root", root);
+  const now = one("--now");
+  if (now !== undefined) parsed.now = nonNegativeInt("--now", now);
+  const skew = one("--max-skew");
+  if (skew !== undefined) parsed.maxSkew = nonNegativeInt("--max-skew", skew);
   return parsed;
+}
+
+/** An integer from 0 to 2^53 - 1 in plain digits (section 4.3: now, max_skew). */
+function nonNegativeInt(name: string, value: string): number {
+  if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new UsageError(`${name} must be an integer from 0 to 2^53-1`);
+  }
+  return Number(value);
 }
 
 /** SPEC section 3: lowercased, then it must be [0-9a-f]{64}. */
@@ -156,7 +225,7 @@ function positiveInt(name: string, value: string): number {
 class InputError extends Error {}
 
 /** Runs one command and returns the exit code. */
-export async function runCli(argv: readonly string[], io: CliIo, adapter: HashAdapter): Promise<number> {
+export async function runCli(argv: readonly string[], io: CliIo, adapter: HashAdapter, ed?: Ed25519Adapter): Promise<number> {
   const quiet = argv.includes("--quiet");
   const say = (text: string): void => {
     if (!quiet) io.stdout(text + "\n");
@@ -183,6 +252,8 @@ export async function runCli(argv: readonly string[], io: CliIo, adapter: HashAd
     if (args.command === "vectors") return await runVectors(args, io, adapter, say, complain);
     if (args.command === "cut") return await runCut(args, io, adapter, say);
     if (args.command === "report") return await runReport(args, io, adapter, say, complain, quiet);
+    if (args.command === "consistency") return await runConsistency(args, io, adapter, say);
+    if (args.command === "witness") return await runWitness(args, io, adapter, ed ?? (await defaultEd25519Adapter()), say, complain);
     return await runJournal(args, io, adapter, say);
   } catch (e) {
     if (e instanceof InputError) {
@@ -311,11 +382,63 @@ async function runReport(
     if (!quiet) io.stdout(out.text);
     return EXIT.pass;
   }
-  const check = await checkReport(given, out.value, adapter);
+  const computed = out;
+  const check = await checkReportText(given, computed.text, () => computed.value, adapter);
   if (args.json) say(jcs(fromPlain(check as unknown as Plain)));
   else if (check.verdict === "PASS") say("Report PASS: the given report equals the report recomputed from the journals.");
   else say(`Report FAIL: ${check.code}${check.path === null ? "" : ` at ${check.path}`}.`);
   return check.verdict === "PASS" ? EXIT.pass : EXIT.fail;
+}
+
+async function runConsistency(args: ParsedArgs, io: CliIo, adapter: HashAdapter, say: (t: string) => void): Promise<number> {
+  const proof = await read(io, args.file);
+  const firstCheckpoint = args.firstCheckpoint === undefined ? undefined : await read(io, args.firstCheckpoint);
+  const secondCheckpoint = args.secondCheckpoint === undefined ? undefined : await read(io, args.secondCheckpoint);
+  const wal = args.wal === undefined ? undefined : await read(io, args.wal);
+  const report = await verifyConsistency({ proof, firstCheckpoint, secondCheckpoint, wal }, adapter);
+  say(args.json ? jcs(fromPlain(report as unknown as Plain)) : consistencyHumanLine(report));
+  return report.verdict === "PASS" ? EXIT.pass : EXIT.fail;
+}
+
+/**
+ * The file of --witness-keys: one verifier key per line; blank lines and lines
+ * starting with '#' are skipped, spaces, tabs and CR at either end trimmed (section 7.2).
+ */
+export function witnessKeysOf(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, ""))
+    .filter((l) => l !== "" && !l.startsWith("#"));
+}
+
+async function runWitness(
+  args: ParsedArgs,
+  io: CliIo,
+  adapter: HashAdapter,
+  ed: Ed25519Adapter,
+  say: (t: string) => void,
+  complain: (t: string) => void,
+): Promise<number> {
+  const note = await read(io, args.file);
+  const witnesses = [...args.witnessKeys];
+  if (args.witnessKeysFile !== undefined) {
+    const bytes = await read(io, args.witnessKeysFile);
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new InputError(`${args.witnessKeysFile} is not UTF-8`);
+    }
+    witnesses.push(...witnessKeysOf(text));
+  }
+  const expect = { origin: args.expectOrigin, size: args.expectSize, root: args.expectRoot };
+  const out = await verifyWitness({ note, witnesses, quorum: args.quorum, expect, now: args.now, maxSkew: args.maxSkew }, adapter, ed);
+  if ("usage" in out) {
+    complain(`${out.usage}\n${USAGE}`);
+    return EXIT.usage;
+  }
+  say(args.json ? jcs(fromPlain(out.report as unknown as Plain)) : witnessHumanLine(out.report));
+  return out.report.verdict === "PASS" ? EXIT.pass : EXIT.fail;
 }
 
 async function runVectors(

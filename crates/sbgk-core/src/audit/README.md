@@ -59,6 +59,23 @@ An output is written over no file of its input. The inputs are: for an export, t
 
 The report of one journal (`--wal`) is of the journal with its documents, up to the seal: a close after the seal is no part of that input. The documents of the genesis record are asked for in the folder of `--docs`, each known by its bytes whatever its file is called; a document that came by a `put_document` frame is in its frame. Without them the journal cannot be checked from outside, and gets no report. One replay of a part keeps who stood at every seal its exports name.
 
+## Concepts, definitions and a scoped `same_as` (0.3.2, rules 4)
+
+Three more kinds of record and one more field of a claim, fixed in `verifier/spec/SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1.md` and admitted only under `r2r-audit-rules/4`. The rules version, the frames, the seal, the cascade of withdrawals and the observation report are what they were.
+
+- **`concept`** declares a concept. It is named by the id of its record and never by its label: two concepts may share a label and stay two.
+- **`definition`** says what a concept is, and rests on quotes only.
+- **`claim.concept_refs`** names the concepts a claim speaks of. Each entry has a `polarity` (`asserted`, `negated`, `excluded`) and a `scope`: a map of axes to values that the kernel compares and does not interpret. No axis name is known to the code.
+- **`same_as`** says that two claims speak of one concept in one scope, and gives its grounds. It is refused unless both claims name that concept in exactly that scope as `asserted`, and every ground is a quote or a definition marked `asserted`. Two scopes are one when their axes and the bytes of their values are the same: no case is folded and no Unicode form is normalized.
+
+No text is read anywhere in this: the author of a line says which scope and which polarity, and the kernel compares what was said. A `same_as` across two organs, or one that rests on a source naming the substance only to exclude it, is refused because its author marked the scope or the polarity so, not because the kernel understood the sentence.
+
+The checks of a line run in the order of section 5.2 of the specification, which the independent verifier follows too: the form of the line (`records::parse_under`), its local id, then the grounds, scopes and polarities (`records::check_grounds_scopes_polarities`), then every reference of the line is resolved, and only then is any of them judged (`Core::concept_references`). On top of that the kernel has rules of admission of its own: what a definition and a `same_as` rest on stands when they are admitted, and every record a line names is visible to its task. A concept rests on nothing and is bound to no document, so every task of a run sees it; a task that was issued its records sees the concepts it was issued and its own.
+
+None of the three decides anything. A concept never stands. A definition and a `same_as` stand or fall on their grounds, and a `same_as` on its two claims too; none is ever established, none supports an answer, none is an end of a relation or of a link, and a `same_as` makes no link though it has two ends (`RecordKind::is_concept_kind`). The observation report has no row and no counter for them.
+
+The builder's own `add_link` with the relation `same_as` is what it was and is deprecated: it goes with the rules 5.
+
 ## Durability and commitments
 
 One `sbgk-session-log/2` frame commits the staged engine changes, audit changes, request/outcome receipt and coordinator checkpoint. Storage writes and synchronizes the frame before publishing the new in-memory state. A write/sync failure poisons that writer; reopen and retry the same submission ID to resolve an uncertain outcome.
