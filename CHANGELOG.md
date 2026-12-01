@@ -34,7 +34,7 @@
   cosignatures (`yuce-verify witness`). Its check of the observation report of a long journal now takes about the time of the
   check of the journal, with the same bytes (in 0.3.1 ten times as long). `yuce-verify` 0.3.1 refuses a journal that holds the
   new records.
-* **The server through pip.** On Windows (x86_64), Linux (x86_64, glibc 2.34 or later) and macOS (arm64, x86_64)
+* **The server through pip.** On Windows (x86_64), Linux (x86_64, glibc 2.35 or later) and macOS (arm64, x86_64)
   `pip install organetic-yuce` installs the `yuce` command with the Python client; elsewhere it installs the client only.
   `server.json` describes the server for the MCP registry.
 * **Changed.**

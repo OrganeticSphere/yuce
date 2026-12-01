@@ -201,7 +201,7 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
 
 The shortest way is a release: binaries for Linux, macOS and Windows, with SHA-256 sums, are on the
 [releases page](https://github.com/OrganeticSphere/yuce/releases). Check the sum, unpack, and run `sbgk --help` (or `yuce --help`,
-the same commands). Or take the server from PyPI: on Windows (x86_64), Linux (x86_64, glibc 2.34 or later) and macOS (arm64,
+the same commands). Or take the server from PyPI: on Windows (x86_64), Linux (x86_64, glibc 2.35 or later) and macOS (arm64,
 x86_64) this installs the `yuce` command with the Python client; elsewhere it installs the client only.
 
 ```bash
