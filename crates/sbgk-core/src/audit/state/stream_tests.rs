@@ -606,6 +606,52 @@ fn the_scope_of_lines_names_the_documents_they_need_and_a_scope_too_wide_is_refu
     assert_eq!(told(&AuditState::open(&path.0).unwrap()), held);
 }
 
+/// The review of the port of 0.3.2 (P2): the grounds of a same_as are records it rests on, so the documents under them are in
+/// the scope of its line. A line of another kind with a field of that name, and a same_as under rules 3, keep the scope 0.3.1
+/// gave them.
+#[test]
+fn the_scope_of_a_same_as_names_the_documents_of_its_grounds() {
+    let (new, old) = (TempPath::new(), TempPath::new());
+    let (mut s, mut t) = (stream(&new.0), stream_under_rules_3(&old.0));
+    for j in [&mut s, &mut t] {
+        j.put_document(
+            "feed",
+            "a",
+            b"Baicalin is a flavonoid glycoside.
+",
+        )
+        .unwrap();
+        j.put_document(
+            "feed",
+            "b",
+            b"Baicalin inhibited ferroptosis in heart cells.
+",
+        )
+        .unwrap();
+    }
+    let quotes = [quote("oa", "a", "Baicalin is a flavonoid glycoside."), quote("ob", "b", "Baicalin inhibited ferroptosis in heart cells.")];
+    let refs = json!([{"concept": "k", "polarity": "asserted", "scope": {"area": "x"}}]);
+    let claim = |local: &str| json!({"kind":"claim","local_id":local,"text":"Baicalin is a glycoside.","subject":"b","stance":"reported","based_on":["oa"],"concept_refs":refs});
+    let mut lines = quotes.to_vec();
+    lines.extend([json!({"kind":"concept","local_id":"k","label":"baicalin"}), claim("c1"), claim("c2")]);
+    let ids = submit(&mut s, "t0", &lines);
+    let grounds = json!([{"record": at(&ids[1]), "polarity": "asserted"}]);
+    let same_as = json!({"kind":"same_as","local_id":"sa","from":at(&ids[3]),"to":at(&ids[4]),"concept":at(&ids[2]),"scope":{"area":"x"},"grounds":grounds});
+    let scope = s.scope_of_lines("agent", "t1", std::slice::from_ref(&same_as));
+    assert_eq!(scope.docs, ["a", "b"]);
+    let taken = s.submit_records_id(&fresh_id("same_as"), "agent", "t1", &scope, &[same_as]);
+    assert!(taken.error.is_none(), "{:?}", taken.error.map(|e| e.to_json()));
+    // a claim with a field named grounds: the scope of 0.3.1 (the kernel refuses the field)
+    let mut odd = fact("odd", "odd", "1", &[&at(&ids[0])]);
+    odd["grounds"] = grounds;
+    assert_eq!(s.scope_of_lines("agent", "t2", &[odd]).docs, ["a"]);
+    // rules 3: a same_as is no kind of record, and its grounds add nothing
+    let obs = submit(&mut t, "t0", &quotes);
+    let line = json!({"kind":"same_as","local_id":"sa","from":at(&obs[0]),"to":at(&obs[0]),"concept":at(&obs[0]),"scope":{"area":"x"},
+                      "grounds":[{"record": at(&obs[1]), "polarity": "asserted"}]});
+    assert_eq!(t.scope_of_lines("agent", "t1", &[line]).docs, ["a"]);
+}
+
 /// Finding 3. A source put while the run goes on took a name of any length an identifier has, and the task that read it could
 /// not be closed: its key holds the name. The bound of a name the journal starts with holds for a source that comes later.
 #[test]
