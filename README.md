@@ -16,35 +16,41 @@ clients. Deterministic here means that the kernel's answers follow from its inpu
 runs of a team differ, in their timestamps and in what their models write. An agent sends the text of a quote, not offsets: the
 kernel itself finds its bytes in the section the agent was leased.
 
-## What 0.2 adds
+## What 0.3 adds
 
-* **What fell, and why.** `sbgk audit-read fallen --wal run.wal` names each record that lost a ground, the quotes that went (by their
-  bytes, not their text) and why, the quotes under it that still stand, claims on other sources that say much the same, and what
-  to reread.
-* **A quittance for one conclusion.** `sbgk audit-proof` cuts one file with a record and everything it rests on, down to its quotes,
-  under the signed checkpoint of a seal: 7 to 24 KB in the control runs. `sbgk audit-proof-verify` checks it alone, with no journal
-  and no model.
-* **A journal anyone can check.** The server seals the journal as it goes, and the seals are signed as C2SP checkpoints (Ed25519).
-  `sbgk audit-verify` checks a journal against a receipt or a checkpoint kept elsewhere. Checking is always free.
-* **Nothing skipped in silence.** `sbgk audit-read coverage` says, from the journal and with no model, what each list item,
-  paragraph and table row of the documents came to: quoted, and by which records, left by the reading budget, withdrawn, given up
-  by its readers, or not read. The gap pass (`--gap-pass`, off by default) can hand the parts no quote covers back to the agents
-  as narrow tasks; it hands them out in the order of the documents' ids, and no run has shown it to improve the answers
-  (BENCHMARKS.md, LIMITATIONS.md).
-* **An index beside the journal.** `sbgk audit-index` builds a SQLite file any tool reads, rebuilt from the journal at any time.
-* **Provenance in the W3C standard.** `sbgk audit-prov` writes the journal as W3C PROV-O, one JSON-LD file any RDF tool reads,
-  rebuilt from the journal at any time: who wrote each record, on which bytes of which document version it stands, what it rests
-  on, and when it stood and stopped standing. The same journal gives the same bytes. A sample: [examples/prov-export](examples/prov-export).
+* **Concepts with a scope (0.3.2).** Under the rules `r2r-audit-rules/4` a journal takes `concept`, `definition` and `same_as`
+  records, and a claim can name the concepts it speaks of, each with a scope (named axes, such as an organ or a cell line) and a
+  polarity: `asserted`, `negated` or `excluded`. The kernel compares what the author of a line wrote and reads no text: a
+  `same_as` between two claims is refused unless both name the concept as `asserted` in the same scope. A concept record decides
+  nothing yet: a `same_as` is a record that stands or falls, and it joins no claims in the cascade of withdrawals.
+* **A later seal that extends an earlier one (0.3.2).** `yuce audit-consistency` proves, by RFC 6962 / RFC 9162, that the tree of
+  a later seal extends the tree of an earlier one, and `yuce audit-consistency-verify` checks the proof without the journal.
+  `yuce audit-checkpoint` writes a seal as a C2SP `tlog-checkpoint`, and `yuce audit-witness-verify` checks the cosignatures of
+  witnesses on it (`tlog-cosignature`, Ed25519) against the keys you trust. This protects a receiver who keeps an earlier seal out
+  of the writer's reach; the kernel runs no witness.
+* **A cut of several journals and the observation report (0.3.1).** Several parties keep journals of their own; `yuce audit-cut`
+  binds them at named seals, with the exports from one journal to another, and a receiver checks the whole bundle offline.
+  `yuce audit-observation` gives every claim three separate axes (support, dispute, time), never merged into one score.
+* **A journal that takes its sources as they come (0.3.0).** `yuce audit-stream` writes a journal one step at a time without a
+  server; a source may arrive later, or again in a new version under its name, and is then read again. Under the rules
+  `r2r-audit-rules/4`, the default since 0.3.0, a claim may also rest on other claims.
+* **`yuce-verify` 0.3.2.** The independent verifier checks all of this: the new records, consistency proofs, witness
+  cosignatures, a bundle and an observation report, and it recomputes the cascade of withdrawals at every seal.
+* **The server through pip.** `pip install organetic-yuce` installs the `yuce` command on Windows, Linux and macOS
+  ([Quick start](#quick-start)).
 
-The full list is in [CHANGELOG.md](CHANGELOG.md).
+What 0.2 brought stays: what fell and why (`yuce audit-read fallen`), a quittance for one conclusion (`yuce audit-proof`,
+`yuce audit-proof-verify`), the coverage of the documents (`yuce audit-read coverage`), an index beside the journal
+(`yuce audit-index`) and provenance in W3C PROV-O (`yuce audit-prov`). The full list is in [CHANGELOG.md](CHANGELOG.md), the
+limits in [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Source revoked: one minute, no model, no API key
 
 ```bash
-python examples/revoke-and-replay/demo.py --bin path/to/sbgk --html inspector_report.html
+python examples/revoke-and-replay/demo.py --bin path/to/yuce --html inspector_report.html
 ```
 
-`path/to/sbgk` is the binary of a release (see [Quick start](#quick-start)), or `cargo build --release` builds it and the script
+`path/to/yuce` is the binary of a release (see [Quick start](#quick-start)), or `cargo build --release` builds it and the script
 finds it without `--bin`.
 
 Three readers and an owner work on one page of the MCP specification through the real audit server, in six checked steps:
@@ -54,14 +60,215 @@ Three readers and an owner work on one page of the MCP specification through the
 3. The owner revokes the first quote: the claim on it loses its support, the claim on the other quote keeps it.
 4. The server is stopped and started on the same journal: the replay reaches the same roots and the same two states.
 5. A copy of the journal with one letter changed is refused on start.
-6. Without the server, `sbgk audit-verify` checks the journal against the receipt saved before the stop: verified; the
+6. Without the server, `yuce audit-verify` checks the journal against the receipt saved before the stop: verified; the
    edited copy: refused.
 
 Open `inspector_report.html` to see what the kernel answered at each step: the quotes found byte for byte in the section
 the reader was handed, the claims before and after the revocation, and both journal checks. The page works offline and
 shows only the kernel's recorded answers ([examples/revoke-and-replay/](examples/revoke-and-replay/README.md)).
 
+## Quick start
+
+The shortest way is a release: binaries for Linux, macOS and Windows, with SHA-256 sums, are on the
+[releases page](https://github.com/OrganeticSphere/yuce/releases). Check the sum, unpack, and run `yuce --help`. Or take the
+server from PyPI: on Windows (x86_64), Linux (x86_64, glibc 2.35 or later) and macOS (arm64,
+x86_64) this installs the `yuce` command with the Python client; elsewhere it installs the client only.
+
+```bash
+pip install organetic-yuce
+```
+
+`yuce` and `sbgk` are the same program with the same commands: the release archives carry both, `pip install` gives `yuce`, and
+the examples below use `yuce`.
+
+### One agent on your own folder
+
+A folder of UTF-8 text files, one question, one agent. Add one entry to your MCP client's configuration (Claude Code's
+`.mcp.json`, Claude Desktop, Cursor or any client that starts servers over stdio), with the path of your folder:
+
+```json
+{"mcpServers": {"yuce": {"command": "yuce", "args": ["mcp", "--docs", "/path/to/my-docs",
+                                                     "--ask", "What do these documents say about refunds?"]}}}
+```
+
+The client starts the server itself; there is nothing else to run and no token to copy. Then ask your agent to do the audit
+as the server's reading agent. What happens:
+
+* **The run.** The first start reads the folder and keeps the journal in `my-docs/.yuce/run.wal`, a hidden folder the scan leaves
+  out. Every later start resumes the same run, with the documents and the question it started with.
+* **The tools.** Your agent gets the reading agent's tools (`audit_acquire`, `audit_submit`, ...) and your reading tools as the
+  owner: `audit_status`, `audit_active_claims`, `audit_record`, `audit_fallen`, `audit_coverage`, and `audit_withdraw_preview`,
+  which shows what a withdrawal would make fall without writing it. Withdrawing text, sealing and closing stay closed to the
+  model unless you start the server with `--owner-tools all`.
+* **Long answers.** A long answer comes in parts, because MCP clients cap the size of one tool result.
+  The first part names a handle, and `audit_more` gives the rest. A part holds at most 16,000 characters, counted as characters,
+  not bytes: in Chinese or Japanese that is up to 48 KB. If your client keeps less of a tool result, lower the limit, for
+  example `--max-result-chars 8000`.
+* **The topic.** The topic words come from the question. Give them yourself with `--about "refund,return window"`, which a
+  question in Chinese or Japanese needs: it has no spaces to find words by. For several questions, use
+  `--questions questions.json`.
+
+To run the server yourself, with a socket that more agents can join:
+
+```bash
+cat > questions.json <<'EOF'
+[{"id": "q1", "text": "What do these documents say about refunds?", "about": ["refund"]}]
+EOF
+yuce audit-serve --profile solo --docs ./my-docs --questions questions.json --run-id mine --wal mine.wal --listen 127.0.0.1:8787
+```
+
+`--profile solo` runs one reading agent without a graph builder. Without `--subjects` the server writes `mine.wal.subjects.json`
+beside the journal with two tokens, `agent` for your agent and `owner` for you, and never prints them. Join your MCP client as
+`agent` with the bridge entry below (`--agent-id agent`, its token in `SBGK_MCP_TOKEN`). `about` names the words your documents
+use for the topic: if no document holds any of them, the server says so at the start and in `audit_status`.
+
+`--unit-is-task` (off by default) is for a run whose documents are a plan: each unit is a task to do, and an answer that leaves a
+unit with nothing accepted does not close it; the unit is handed out again until the run's attempts run out. Leave it off for a
+reading run, where it would turn an honest "nothing here" into retries. A run pins the switch, on or off, with its other settings.
+
+`--reading-only` runs a shard that reads and records only: no summary task is issued, the run closes once its reading is done, and
+its terminal receipt says that its answers are made outside the journal. It is meant for a run split into one journal per agent or
+per document, whose summary is made from the shards.
+
+The same flags fit in one file: `yuce audit-serve --settings settings.json`, with relative paths taken from the file's folder.
+`examples/settings/` holds one you can run as it is.
+
+The examples below are in this repository, not in the release archives. To build from source with a current stable Rust
+toolchain and run the tests:
+
+```bash
+cargo build --workspace --release
+cargo test --workspace --release
+```
+
+The build puts `yuce` and `sbgk` in `target/release/`.
+
+### A minimal example
+
+`examples/quickstart/` holds an ontology, one policy document and a five-step JSONL stream: two exact quotes, two facts
+resting on them, and one derivation.
+
+```bash
+Q=examples/quickstart
+
+# Apply the stream: every quote must occur byte for byte in the document, or the step is refused
+# (QUOTE_NOT_FOUND_IN_BYTES, with the nearest candidates from the document)
+./target/release/yuce apply --ontology $Q/ontology.json --docs $Q/docs --stream $Q/stream.jsonl --out graph.sbgk
+./target/release/yuce apply --ontology $Q/ontology.json --docs $Q/docs --stream $Q/stream_prefix.jsonl --out graph_prefix.sbgk
+
+# Check the container: header, chunks, node table, hash chain of the log, quote anchors (exit code 1 if a check fails)
+./target/release/yuce verify graph.sbgk
+
+# The support cone of one entity: only what its conclusions rest on
+./target/release/yuce cone graph.sbgk --entity svc_auth --out cone.json
+
+# What differs between two states, and the state after step 3
+./target/release/yuce diff graph_prefix.sbgk graph.sbgk
+./target/release/yuce timetravel graph.sbgk --seq 3
+```
+
+### An audit server on the open corpus
+
+`benchmarks/corpora/mcp-spec-2026-07-28/` holds 22 pages of the Model Context Protocol specification across its five
+released versions, pinned to an upstream commit. To start a run on it, write a subjects file (one token per agent, at
+least 16 bytes each) and a questions file:
+
+```bash
+C=benchmarks/corpora/mcp-spec-2026-07-28
+
+cat > subjects.json <<'EOF'
+{"subjects": [
+  {"id": "reader-1", "role": "swarm", "token": "replace-with-a-secret-1"},
+  {"id": "reader-2", "role": "swarm", "token": "replace-with-a-secret-2"},
+  {"id": "reader-3", "role": "swarm", "token": "replace-with-a-secret-3"},
+  {"id": "owner",    "role": "owner", "token": "replace-with-a-secret-4"}
+]}
+EOF
+cat > questions.json <<'EOF'
+[{"id": "q1", "text": "Which transports does the latest specification define, and which earlier transports did it replace?",
+  "about": ["transport"]}]
+EOF
+
+./target/release/yuce audit-serve --manifest $C/manifest.json --repo $C --select $C/reports.txt \
+  --run-id demo --wal demo.wal --subjects subjects.json --questions questions.json --listen 127.0.0.1:8787
+```
+
+Without further flags the server runs the measured v0.1 profile: no graph builder, reading in circles with dynamic roles,
+stale suspects and the dated summary. It needs at least three reading agents, as above; `--profile solo` is the same for one agent,
+without circles and dynamic roles. `--profile custom` takes every flag as
+given instead (for example a dedicated `builder` subject with the experimental `--build-scope full`).
+
+The first line of output gives the address and the initial `audit_root`. Each new run needs a new `--wal` path; started
+again on an existing journal without `--manifest` or `--docs`, the server resumes that run: give it the same `--questions` and the
+same profile, as neither is in the journal.
+
+Your own documents need no manifest: `--docs` takes the UTF-8 text files of a folder, such as contracts, policies, logs or code.
+
+```bash
+./target/release/yuce audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
+  --subjects subjects.json --questions questions.json --listen 127.0.0.1:8787
+```
+
+A document is named by its path inside the folder. The server leaves out hidden files such as `.env`, service folders, links and
+its own files with their copies, and prints on stderr what it took and what it left. A file that is not UTF-8 text stops the start, by name: convert
+PDF and Word files to text first, or name the files to take with `--select` (one path per line). The journal keeps the full text of
+what was taken, and whoever checks it gets that text: see [LIMITATIONS.md](LIMITATIONS.md).
+
+A recorded run can be checked without a model and without the server: `yuce audit-verify --wal demo.wal` replays the
+journal as a resumed server would (frame hashes, source identities, every entry to its committed outcome and roots),
+reading the file once and read-only, and prints the record count, the audit, engine and session roots and the chain head.
+With `--expect receipt.json`, the receipt's roots must name a state the journal passed through (a phase receipt or the
+final one), and its `wal_head`, if it has one, the chain up to that state; a refused journal or a receipt that names no
+state of it exits 1. With `--at-end` that state must also be the journal's last. `VERIFIED` without `--expect` says that the chain
+and every entry check out, not that this is the journal a receipt names: only `--expect` says that. Keep the receipt where the journal's writer cannot change it, for example in a
+protected git commit or a CI artifact: a party that can rewrite the whole journal can also rewrite its hash chain.
+
+A server started with `--signing-key` (made by `yuce keygen`) signs every seal into a checkpoint beside the journal, in the
+C2SP `signed-note` format; `yuce audit-verify --wal demo.wal --checkpoint <file> --trusted-keys <file>` checks the signature and
+that the checkpoint names this journal's frames. Keep the checkpoint where the journal's writer cannot change it. A seal can also
+be written as a C2SP `tlog-checkpoint` for witnesses to cosign (`yuce audit-checkpoint`, checked by `yuce audit-witness-verify`),
+and `yuce audit-consistency` proves that a later seal extends an earlier one (RFC 6962 / RFC 9162); what each of them proves is in
+[LIMITATIONS.md](LIMITATIONS.md).
+
+`yuce audit-read <tool> --wal demo.wal` reads a recorded journal after the same check: `status`, `dependents --record <id>` (or
+`--doc-id`), `active-claims`, `diff --from <n> [--to <n>]`, `record --record <id>`, `fallen [--since <n>]` and `coverage
+[--doc-id] [--unit-status <status>]`, where a point `<n>` is a number of frames, as in a seal. They answer as the owner's tools of
+the live server do. `coverage` says what each list item, paragraph and table row of the documents came to: quoted, answered empty
+by a pack of the gap pass, left by its budget, given up by its first readers, or not read.
+
+An MCP client joins as one agent through the bridge, for example with this `.mcp.json` entry:
+
+```json
+{"mcpServers": {"r2r-reader-1": {
+  "command": "/path/to/yuce",
+  "args": ["mcp-bridge", "--connect", "127.0.0.1:8787", "--agent-id", "reader-1",
+           "--allow-tools", "audit_acquire,audit_submit,audit_renew,audit_release"],
+  "env": {"SBGK_MCP_TOKEN": "replace-with-a-secret-1"}}}}
+```
+
+The owner joins the same way with the owner's token and its tools:
+
+```json
+{"mcpServers": {"r2r-owner": {
+  "command": "/path/to/yuce",
+  "args": ["mcp-bridge", "--connect", "127.0.0.1:8787", "--agent-id", "owner",
+           "--allow-tools", "audit_status,audit_record,audit_fallen,audit_revoke,audit_withdraw_text,audit_terminal_receipt"],
+  "env": {"SBGK_MCP_TOKEN": "replace-with-a-secret-4"}}}}
+```
+
+The bridge adds the token to every message, so the token stays in the bridge's environment and out of the model's prompt.
+It refuses `shutdown` unless started with `--allow-shutdown`, so a worker cannot stop the shared server. The agent calls `audit_acquire`, does what the directive asks, and sends its JSON lines with
+`audit_submit`. The owner's token gives `audit_status`, `audit_leases`, `audit_record`, `audit_dependents`, `audit_active_claims`,
+`audit_diff`, `audit_fallen`, `audit_coverage`, `audit_withdraw_preview`, `audit_revoke`, `audit_withdraw_text`, `audit_seal` and
+`audit_close`. The reading tools write nothing; `audit_leases` lists the tasks out now (task id, kind and key of the work, agent,
+milliseconds left) without their text. `audit_status` also moves the run on, so it can write the server's own entries; with
+`telemetry` it is a snapshot that writes nothing.
+
+More on the audit layer: [crates/sbgk-core/src/audit/README.md](crates/sbgk-core/src/audit/README.md).
+
 ## Results
+
+These runs were made with versions 0.1 to 0.2 of the kernel; no run of 0.3 with a model is in this table yet.
 
 The same team of agents with the kernel (K) and without it, on native [Temporal](https://temporal.io/) (T) and native
 [LangGraph](https://www.langchain.com/langgraph) (L), on 22 pages of the MCP specification across five revisions. Share of
@@ -117,21 +324,22 @@ pass. 0.2.1 fixes the rule, and no run with a model has measured it yet.
 
 ## What the kernel does
 
-The environment for agent teams is the audit server, `sbgk audit-serve`:
+The environment for agent teams is the audit server, `yuce audit-serve`:
 
 * **Shared records with exact quotes.** Agents submit records: `observe`, `claim`, `relation`, `hypothesis`, `question`,
-  `done`. An `observe` must quote its source byte for byte, inside the document range issued with the task; otherwise it
+  `done`, and under the rules `r2r-audit-rules/4` also `concept`, `definition` and `same_as`. An `observe` must quote its source byte for byte, inside the document range issued with the task; otherwise it
   is rejected. Each source document is pinned by repository, commit, path and SHA-256 of its raw bytes, as listed in a
   manifest, or, for your own files, by its path in a folder and the SHA-256 of its bytes.
 * **Grounds.** A claim names the quotes it is based on (`based_on`), and every one of them is required. The kernel
-  tracks whether each claim is still grounded: all its quotes must stand. A claim cannot rest on another claim here;
-  chains of derivations belong to the engine below.
+  tracks whether each claim is still grounded: all its quotes must stand. Under the rules `r2r-audit-rules/4`, the default since
+  0.3.0, a claim may also rest on other claims, and it stands while every ground of it stands. Chains of rule derivations belong
+  to the engine below.
 * **Withdrawal with cascade.** The owner can withdraw an `observe` record (`audit_revoke`) or a text of a document, quoted
   or not (`audit_withdraw_text`). That closes those bytes in the document: every stored quote overlapping them goes with it,
   and a new quote overlapping them is refused. Every record whose
   required grounds include one of those quotes loses its support at once; since all entries of `based_on` are required,
   one withdrawn quote is enough. Records grounded independently of it stay available, and history is not rewritten. The report of
-  what fell (`audit_fallen`, or `sbgk audit-read fallen` over the journal) names each record that lost a ground, the quotes that went
+  what fell (`audit_fallen`, or `yuce audit-read fallen` over the journal) names each record that lost a ground, the quotes that went
   (by their bytes, without their text), the quotes under it that still stand, and claims on other sources that say much the same.
   The same report comes before a withdrawal, with nothing written: `audit_withdraw_preview` shows what it would make fall. A claim in an answer also
   carries a time label for its reader: `CURRENT_UNCERTAIN` (a claim that rested on an earlier and a later report lost the
@@ -151,13 +359,13 @@ The environment for agent teams is the audit server, `sbgk audit-serve`:
   receive `DONE`.
 * **MCP access.** The server answers MCP-style JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) over TCP. Each
   agent has its own token from a subjects file, and the token's role (`swarm`, `builder` or `owner`) decides which tools
-  it sees and may call. `sbgk mcp-bridge` lets an MCP client that starts its servers as stdio child processes join the
+  it sees and may call. `yuce mcp-bridge` lets an MCP client that starts its servers as stdio child processes join the
   shared server.
 
-Underneath is the engine (`sbgk apply`, `serve`, `mcp-serve`). It binds evidence to exact byte spans of a document
+Underneath is the engine (`yuce apply`, `serve`, `mcp-serve`). It binds evidence to exact byte spans of a document
 version split into content-defined chunks, keeps facts and rule derivations, withdraws conclusions whose evidence is
 revoked while re-deriving those that have another valid derivation, and stores the state as a `.sbgk` container with a
-hash-chained log and a Merkle root. The minimal example below uses the engine.
+hash-chained log and a Merkle root. [The minimal example](#a-minimal-example) of the Quick start uses the engine.
 
 **Experimental, off by default.** A graph builder (`--build-scope full`, with a dedicated `builder` subject) proposes links between records of
 different agents (`supports`, `contradicts`, `qualifies`, `supersedes`, `depends_on`, `same_as`, `duplicate_of`), each
@@ -171,7 +379,7 @@ see [LIMITATIONS.md](LIMITATIONS.md).
 * **It checks bytes and structure, not meaning.** The kernel checks that a quote occurs in the source and that a claim
   names live grounds. It does not check that a claim says what its quotes say; two agents can agree on a wrong reading.
 * **A hash chain alone does not authenticate history.** Detecting a rehashed history, or a journal cut back to a valid
-  prefix, needs a checkpoint trusted from outside the journal. `sbgk audit-verify` says so in its report: without
+  prefix, needs a checkpoint trusted from outside the journal. `yuce audit-verify` says so in its report: without
   `--checkpoint` it carries `"external_checkpoint": false` and names the unchecked cut in `not_checked`.
 * **The bridge restricts only what it is configured to.** Without `--allow-tools`, `mcp-bridge` passes every tool
   through, and the server's role check is the only filter. The agent id and the token come from the bridge's
@@ -186,209 +394,16 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
 
 ## Three ways to use it
 
-* **On its own.** Run `sbgk audit-serve` on your corpus (a folder of text files, or a manifest of sources pinned by commit and SHA-256) and let
+* **On its own.** Run `yuce audit-serve` on your corpus (a folder of text files, or a manifest of sources pinned by commit and SHA-256) and let
   your agents call its MCP tools, each with its own token, from any language or through the
   [Python client](clients/python). See [An audit server on the open corpus](#an-audit-server-on-the-open-corpus).
 * **With a team you run.** The benchmark runner (`benchmarks/run_pilot_ac.py`) drives a team of readers and a checker
   through the kernel on DeepSeek, on Claude through Claude Code, or on a stub model that makes no calls, and runs the same
   team without the kernel for comparison. `python benchmarks/run_pilot_ac.py --help` lists its options.
-* **Next to the tools you use.** An MCP client such as Claude Code joins as one agent through `sbgk mcp-bridge` (below).
+* **Next to the tools you use.** An MCP client such as Claude Code joins as one agent through `yuce mcp-bridge` ([Quick start](#an-audit-server-on-the-open-corpus)).
   An orchestrator calls the same MCP tools from its own steps: the runner's native Temporal and LangGraph sides show the
   same team on those frameworks (`benchmarks/sbgk_bench/arm_a_temporal.py`, `arm_a_langgraph.py`; their packages:
   `benchmarks/requirements-baselines.txt`). There is no dedicated adapter yet.
-
-## Quick start
-
-The shortest way is a release: binaries for Linux, macOS and Windows, with SHA-256 sums, are on the
-[releases page](https://github.com/OrganeticSphere/yuce/releases). Check the sum, unpack, and run `sbgk --help` (or `yuce --help`,
-the same commands). Or take the server from PyPI: on Windows (x86_64), Linux (x86_64, glibc 2.35 or later) and macOS (arm64,
-x86_64) this installs the `yuce` command with the Python client; elsewhere it installs the client only.
-
-```bash
-pip install organetic-yuce
-```
-
-### One agent on your own folder
-
-A folder of UTF-8 text files, one question, one agent. Add one entry to your MCP client's configuration (Claude Code's
-`.mcp.json`, Claude Desktop, Cursor or any client that starts servers over stdio), with the path of your folder:
-
-```json
-{"mcpServers": {"yuce": {"command": "yuce", "args": ["mcp", "--docs", "/path/to/my-docs",
-                                                     "--ask", "What do these documents say about refunds?"]}}}
-```
-
-The client starts the server itself; there is nothing else to run and no token to copy. Then ask your agent to do the audit
-as the server's reading agent. What happens:
-
-* **The run.** The first start reads the folder and keeps the journal in `my-docs/.yuce/run.wal`, a hidden folder the scan leaves
-  out. Every later start resumes the same run, with the documents and the question it started with.
-* **The tools.** Your agent gets the reading agent's tools (`audit_acquire`, `audit_submit`, ...) and your reading tools as the
-  owner: `audit_status`, `audit_active_claims`, `audit_record`, `audit_fallen`, `audit_coverage`, and `audit_withdraw_preview`,
-  which shows what a withdrawal would make fall without writing it. Withdrawing text, sealing and closing stay closed to the
-  model unless you start the server with `--owner-tools all`.
-* **Long answers.** A long answer comes in parts, because MCP clients cap the size of one tool result.
-  The first part names a handle, and `audit_more` gives the rest. A part holds at most 16,000 characters, counted as characters,
-  not bytes: in Chinese or Japanese that is up to 48 KB. If your client keeps less of a tool result, lower the limit, for
-  example `--max-result-chars 8000`.
-* **The topic.** The topic words come from the question. Give them yourself with `--about "refund,return window"`, which a
-  question in Chinese or Japanese needs: it has no spaces to find words by. For several questions, use
-  `--questions questions.json`.
-
-To run the server yourself, with a socket that more agents can join:
-
-```bash
-cat > questions.json <<'EOF'
-[{"id": "q1", "text": "What do these documents say about refunds?", "about": ["refund"]}]
-EOF
-sbgk audit-serve --profile solo --docs ./my-docs --questions questions.json --run-id mine --wal mine.wal --listen 127.0.0.1:8787
-```
-
-`--profile solo` runs one reading agent without a graph builder. Without `--subjects` the server writes `mine.wal.subjects.json`
-beside the journal with two tokens, `agent` for your agent and `owner` for you, and never prints them. Join your MCP client as
-`agent` with the bridge entry below (`--agent-id agent`, its token in `SBGK_MCP_TOKEN`). `about` names the words your documents
-use for the topic: if no document holds any of them, the server says so at the start and in `audit_status`.
-
-`--unit-is-task` (off by default) is for a run whose documents are a plan: each unit is a task to do, and an answer that leaves a
-unit with nothing accepted does not close it; the unit is handed out again until the run's attempts run out. Leave it off for a
-reading run, where it would turn an honest "nothing here" into retries. A run pins the switch, on or off, with its other settings.
-
-`--reading-only` runs a shard that reads and records only: no summary task is issued, the run closes once its reading is done, and
-its terminal receipt says that its answers are made outside the journal. It is meant for a run split into one journal per agent or
-per document, whose summary is made from the shards.
-
-The same flags fit in one file: `sbgk audit-serve --settings settings.json`, with relative paths taken from the file's folder.
-`examples/settings/` holds one you can run as it is.
-
-The examples below are in this repository, not in the release archives. To build from source with a current stable Rust
-toolchain and run the tests:
-
-```bash
-cargo build --workspace --release
-cargo test --workspace --release
-```
-
-The build puts `sbgk` and `yuce` in `target/release/`.
-
-### A minimal example
-
-`examples/quickstart/` holds an ontology, one policy document and a five-step JSONL stream: two exact quotes, two facts
-resting on them, and one derivation.
-
-```bash
-Q=examples/quickstart
-
-# Apply the stream: every quote must occur byte for byte in the document, or the step is refused
-# (QUOTE_NOT_FOUND_IN_BYTES, with the nearest candidates from the document)
-./target/release/sbgk apply --ontology $Q/ontology.json --docs $Q/docs --stream $Q/stream.jsonl --out graph.sbgk
-./target/release/sbgk apply --ontology $Q/ontology.json --docs $Q/docs --stream $Q/stream_prefix.jsonl --out graph_prefix.sbgk
-
-# Check the container: header, chunks, node table, hash chain of the log, quote anchors (exit code 1 if a check fails)
-./target/release/sbgk verify graph.sbgk
-
-# The support cone of one entity: only what its conclusions rest on
-./target/release/sbgk cone graph.sbgk --entity svc_auth --out cone.json
-
-# What differs between two states, and the state after step 3
-./target/release/sbgk diff graph_prefix.sbgk graph.sbgk
-./target/release/sbgk timetravel graph.sbgk --seq 3
-```
-
-### An audit server on the open corpus
-
-`benchmarks/corpora/mcp-spec-2026-07-28/` holds 22 pages of the Model Context Protocol specification across its five
-released versions, pinned to an upstream commit. To start a run on it, write a subjects file (one token per agent, at
-least 16 bytes each) and a questions file:
-
-```bash
-C=benchmarks/corpora/mcp-spec-2026-07-28
-
-cat > subjects.json <<'EOF'
-{"subjects": [
-  {"id": "reader-1", "role": "swarm", "token": "replace-with-a-secret-1"},
-  {"id": "reader-2", "role": "swarm", "token": "replace-with-a-secret-2"},
-  {"id": "reader-3", "role": "swarm", "token": "replace-with-a-secret-3"},
-  {"id": "owner",    "role": "owner", "token": "replace-with-a-secret-4"}
-]}
-EOF
-cat > questions.json <<'EOF'
-[{"id": "q1", "text": "Which transports does the latest specification define, and which earlier transports did it replace?",
-  "about": ["transport"]}]
-EOF
-
-./target/release/sbgk audit-serve --manifest $C/manifest.json --repo $C --select $C/reports.txt \
-  --run-id demo --wal demo.wal --subjects subjects.json --questions questions.json --listen 127.0.0.1:8787
-```
-
-Without further flags the server runs the measured v0.1 profile: no graph builder, reading in circles with dynamic roles,
-stale suspects and the dated summary. It needs at least three reading agents, as above; `--profile solo` is the same for one agent,
-without circles and dynamic roles. `--profile custom` takes every flag as
-given instead (for example a dedicated `builder` subject with the experimental `--build-scope full`).
-
-The first line of output gives the address and the initial `audit_root`. Each new run needs a new `--wal` path; started
-again on an existing journal without `--manifest` or `--docs`, the server resumes that run: give it the same `--questions` and the
-same profile, as neither is in the journal.
-
-Your own documents need no manifest: `--docs` takes the UTF-8 text files of a folder, such as contracts, policies, logs or code.
-
-```bash
-./target/release/sbgk audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
-  --subjects subjects.json --questions questions.json --listen 127.0.0.1:8787
-```
-
-A document is named by its path inside the folder. The server leaves out hidden files such as `.env`, service folders, links and
-its own files with their copies, and prints on stderr what it took and what it left. A file that is not UTF-8 text stops the start, by name: convert
-PDF and Word files to text first, or name the files to take with `--select` (one path per line). The journal keeps the full text of
-what was taken, and whoever checks it gets that text: see [LIMITATIONS.md](LIMITATIONS.md).
-
-A recorded run can be checked without a model and without the server: `sbgk audit-verify --wal demo.wal` replays the
-journal as a resumed server would (frame hashes, source identities, every entry to its committed outcome and roots),
-reading the file once and read-only, and prints the record count, the audit, engine and session roots and the chain head.
-With `--expect receipt.json`, the receipt's roots must name a state the journal passed through (a phase receipt or the
-final one), and its `wal_head`, if it has one, the chain up to that state; a refused journal or a receipt that names no
-state of it exits 1. With `--at-end` that state must also be the journal's last. `VERIFIED` without `--expect` says that the chain
-and every entry check out, not that this is the journal a receipt names: only `--expect` says that. Keep the receipt where the journal's writer cannot change it, for example in a
-protected git commit or a CI artifact: a party that can rewrite the whole journal can also rewrite its hash chain.
-
-A 0.2 server started with `--signing-key` (made by `sbgk keygen`) signs every seal into a checkpoint beside the journal, in the
-C2SP `signed-note` format; `sbgk audit-verify --wal demo.wal --checkpoint <file> --trusted-keys <file>` checks the signature and
-that the checkpoint names this journal's frames. Keep the checkpoint where the journal's writer cannot change it.
-
-`sbgk audit-read <tool> --wal demo.wal` reads a recorded journal after the same check: `status`, `dependents --record <id>` (or
-`--doc-id`), `active-claims`, `diff --from <n> [--to <n>]`, `record --record <id>`, `fallen [--since <n>]` and `coverage
-[--doc-id] [--unit-status <status>]`, where a point `<n>` is a number of frames, as in a seal. They answer as the owner's tools of
-the live server do. `coverage` says what each list item, paragraph and table row of the documents came to: quoted, answered empty
-by a pack of the gap pass, left by its budget, given up by its first readers, or not read.
-
-An MCP client joins as one agent through the bridge, for example with this `.mcp.json` entry:
-
-```json
-{"mcpServers": {"r2r-reader-1": {
-  "command": "/path/to/sbgk",
-  "args": ["mcp-bridge", "--connect", "127.0.0.1:8787", "--agent-id", "reader-1",
-           "--allow-tools", "audit_acquire,audit_submit,audit_renew,audit_release"],
-  "env": {"SBGK_MCP_TOKEN": "replace-with-a-secret-1"}}}}
-```
-
-The owner joins the same way with the owner's token and its tools:
-
-```json
-{"mcpServers": {"r2r-owner": {
-  "command": "/path/to/sbgk",
-  "args": ["mcp-bridge", "--connect", "127.0.0.1:8787", "--agent-id", "owner",
-           "--allow-tools", "audit_status,audit_record,audit_fallen,audit_revoke,audit_withdraw_text,audit_terminal_receipt"],
-  "env": {"SBGK_MCP_TOKEN": "replace-with-a-secret-4"}}}}
-```
-
-The bridge adds the token to every message, so the token stays in the bridge's environment and out of the model's prompt.
-It refuses `shutdown` unless started with `--allow-shutdown`, so a worker cannot stop the shared server. The agent calls `audit_acquire`, does what the directive asks, and sends its JSON lines with
-`audit_submit`. The owner's token gives `audit_status`, `audit_leases`, `audit_record`, `audit_dependents`, `audit_active_claims`,
-`audit_diff`, `audit_fallen`, `audit_coverage`, `audit_withdraw_preview`, `audit_revoke`, `audit_withdraw_text`, `audit_seal` and
-`audit_close`. The reading tools write nothing; `audit_leases` lists the tasks out now (task id, kind and key of the work, agent,
-milliseconds left) without their text. `audit_status` also moves the run on, so it can write the server's own entries; with
-`telemetry` it is a snapshot that writes nothing.
-
-More on the audit layer: [crates/sbgk-core/src/audit/README.md](crates/sbgk-core/src/audit/README.md).
 
 ## Repository
 
@@ -397,14 +412,15 @@ More on the audit layer: [crates/sbgk-core/src/audit/README.md](crates/sbgk-core
   `mcp-bridge`).
 * `examples/quickstart/`: the minimal example above.
 * `examples/revoke-and-replay/`: the no-LLM demo of the audit server and its offline inspector page.
-* `examples/live-journal/`: YuCe Live, the journal of a run as one page: followed while it is written (`sbgk audit-watch`), or a
+* `examples/live-journal/`: YuCe Live, the journal of a run as one page: followed while it is written (`yuce audit-watch`), or a
   recorded run played back frame by frame as one offline page.
 * `examples/findings-gate/`: a security review's findings on code files through the kernel: a made-up finding, a lost agent, a
   file that changes.
 * `benchmarks/`: the benchmark runner and its tests, and the open corpus in `benchmarks/corpora/`.
-* `verifier/`: `yuce-verify`, an independent verifier of 0.2 journals: a standalone implementation in TypeScript, for Node.js and
-  the browser, written from the open specification of the format and sharing no code and no dependencies with the kernel, with that
-  specification and its test journals.
+* `verifier/`: `yuce-verify` 0.3.2, an independent verifier of YuCe journals (with the concept records, consistency proofs and
+  witness cosignatures, a bundle of several journals and the observation report): a standalone implementation in TypeScript,
+  written from the open specifications and sharing no code and no dependencies with the kernel, with those specifications and their
+  test journals. It runs under Node.js; what has been checked in a browser is in its README.
 * `scripts/check_no_cyrillic.py`: the repository language check; `scripts/check_snapshot.py`: the check of an unpacked
   release snapshot.
 * [BENCHMARKS.md](BENCHMARKS.md), [LIMITATIONS.md](LIMITATIONS.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md).
