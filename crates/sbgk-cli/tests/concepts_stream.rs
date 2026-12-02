@@ -210,3 +210,30 @@ fn a_scope_that_names_an_axis_twice_is_refused_before_the_line_is_read() {
     let taken = done(&wal, "submit", &["--task", "read", "--lines", &dir.file("ok.json", &text.replace(r#""area":"north""#, r#""zone":"north""#))]);
     assert_eq!(taken["status"], "COMMITTED", "{taken}");
 }
+
+/// The review of the port of 0.3.2 (P2): a `same_as` written in a submission of its own, whose ground is a quote of another
+/// document than the quotes under its two claims. The command takes the documents of the grounds into the scope of the line, so
+/// the record is taken; before, the ground was outside the scope and the line was refused.
+#[test]
+fn a_same_as_on_a_quote_of_another_document_is_taken_in_a_submission_of_its_own() {
+    let dir = Folder::new("grounds_scope");
+    let wal = dir.0.join("run.wal").to_str().unwrap().to_string();
+    done(&wal, "start", &["--run-id", "grounds-scope"]);
+    done(&wal, "put", &["--doc-id", "study-a", "--file", &dir.file("a.txt", A)]);
+    done(&wal, "put", &["--doc-id", "study-b", "--file", &dir.file("b.txt", B)]);
+    let lines = json!([
+        {"kind": "observe", "local_id": "o1", "doc_id": "study-a", "exact_quote": "In hypoxic heart cells baicalin inhibited ferroptosis.", "terms": []},
+        {"kind": "observe", "local_id": "o2", "doc_id": "study-b", "exact_quote": "Treatment with baicalin attenuated ferroptosis in heart cells.", "terms": []},
+        {"kind": "concept", "local_id": "cpt", "label": "baicalin"},
+        claim("c1", "Baicalin inhibited ferroptosis in hypoxic heart cells.", "o1", "asserted", heart()),
+        claim("c2", "Baicalin acts on ferroptosis in heart cells.", "o1", "asserted", heart()),
+    ]);
+    let taken = done(&wal, "submit", &["--task", "read", "--lines", &dir.file("lines.json", &lines.to_string())]);
+    let ids: Vec<String> = taken["accepted"].as_array().unwrap().iter().map(|v| format!("@{}", v.as_str().unwrap())).collect();
+    let line = json!([{"kind": "same_as", "local_id": "sa", "from": ids[3], "to": ids[4], "concept": ids[2], "scope": heart(),
+                        "grounds": [{"record": ids[1], "polarity": "asserted"}]}]);
+    let taken = done(&wal, "submit", &["--task", "join", "--lines", &dir.file("same_as.json", &line.to_string())]);
+    assert_eq!(taken["status"], "COMMITTED", "{taken}");
+    assert_eq!(done(&wal, "seal", &[])["status"], "SEALED");
+    assert_eq!(sbgk(&["audit-verify", "--wal", &wal]).0, 0);
+}

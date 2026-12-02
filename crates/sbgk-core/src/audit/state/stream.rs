@@ -342,8 +342,14 @@ impl AuditState {
             docs.extend(line["doc_id"].as_str().map(str::to_string));
             let single = ["from", "to", "about_record"].into_iter().filter_map(|field| line[field].as_str());
             let listed = ["based_on", "answer_ids"].into_iter().flat_map(|field| line[field].as_array().into_iter().flatten()).filter_map(Value::as_str);
+            // 0.3.2: the grounds of a same_as are records it rests on (a review of the port, P2). Only for a same_as of a journal
+            // that takes the concept records: a line of another kind keeps the scope 0.3.1 gave it
+            let same_as = self.core.data.rules >= 4 && line["kind"] == "same_as";
+            let grounds = line["grounds"].as_array().filter(|_| same_as).into_iter().flatten().filter_map(|ground| ground["record"].as_str());
             // a name an earlier line of these gave is a record of these lines: what it rests on is named by its own line
-            stack.extend(single.chain(listed).filter(|name| !local.contains(name)).filter_map(|name| self.core.resolve(name, actor, directive).ok()));
+            stack.extend(
+                single.chain(listed).chain(grounds).filter(|name| !local.contains(name)).filter_map(|name| self.core.resolve(name, actor, directive).ok()),
+            );
             local.extend(line["local_id"].as_str());
         }
         let mut walked: BTreeSet<RecordId> = BTreeSet::new();
