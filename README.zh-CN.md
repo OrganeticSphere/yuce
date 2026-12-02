@@ -16,22 +16,21 @@ YuCe 处理的是后半段：**某条证据被撤回后，哪些已被接受的�
 
 内核用 Rust 编写，本身不调用任何模型。任何模型驱动的智能体都可以作为 MCP 客户端接入。
 
-## 0.2 新增
+## 0.3 新增
 
-- **什么失去了依据，以及原因。** `sbgk audit-read fallen --wal run.wal` 列出每条失去依据的记录、被撤回的引用（按字节，而不是按文本）及原因、其下仍然有效的引用、其他来源上意思相近的结论，以及应当重新阅读的位置。
-- **单条结论的凭证。** `sbgk audit-proof` 为一条记录及其全部依据（直到引用本身）切出一个文件，置于某个封印的签名检查点之下；在对照运行中为 7–24 KB。`sbgk audit-proof-verify` 无需日志、无需模型即可单独核验它。
-- **任何人都能核验的日志。** 封印签名为 C2SP 检查点（Ed25519）。`sbgk audit-verify` 用保存在别处的回执或检查点核验日志。核验始终免费。
-- **没有任何内容被静默跳过。** `sbgk audit-read coverage` 根据日志、无需模型，说明文档中每个列表项、段落和表格行的结果：已被引用（由哪些记录引用）、因阅读预算未覆盖、被撤回、首次阅读被放弃，或未读。补漏阅读（`--gap-pass`，默认关闭）可以把没有引用覆盖的部分作为窄任务重新分给智能体；它按文档 id 的顺序分派，目前没有任何一次运行表明它能提升回答（见 [BENCHMARKS.md](BENCHMARKS.md) 和 [LIMITATIONS.md](LIMITATIONS.md)）。
-- **日志旁的索引。** `sbgk audit-index` 生成任何工具都能读取的 SQLite 文件，可随时由日志重建。
-- **W3C 标准的来源记录。** `sbgk audit-prov` 把日志写成 W3C PROV-O：一个任何 RDF 工具都能读取的 JSON-LD 文件，可随时由日志重建。它说明每条记录由谁写下、立足于哪个文档版本的哪些字节、依据什么，以及何时成立、何时不再成立。同一份日志总是得到相同的字节。示例见 [examples/prov-export](examples/prov-export)。
-- **独立核验器。** `verifier/` 中的 `yuce-verify`：按公开的格式规范独立实现的 TypeScript 程序，与内核不共享代码，也不共享依赖；在 Node.js 和浏览器中检查 J0、J1 两级。
+- **带作用范围的概念（0.3.2）。** 在规则 `r2r-audit-rules/4` 下，日志可以接收 `concept`、`definition` 和 `same_as` 记录；结论可以标明它所谈的概念，每个概念带有作用范围（具名的轴，例如器官或细胞系）和极性：`asserted`、`negated` 或 `excluded`。内核只比较写入者写下的内容，不阅读文本：除非两条结论都在同一作用范围内把该概念标为 `asserted`，否则它们之间的 `same_as` 会被拒绝。概念记录目前不决定任何事：`same_as` 只是一条会成立或失效的记录，不会在撤回的级联中把结论合并。
+- **后来的封印延续先前的封印（0.3.2）。** `yuce audit-consistency` 按 RFC 6962 / RFC 9162 证明后一个封印的树延续了前一个封印的树，`yuce audit-consistency-verify` 无需日志即可核验该证明。`yuce audit-checkpoint` 把封印写成 C2SP `tlog-checkpoint`，`yuce audit-witness-verify` 用你信任的密钥核验见证者在其上的联署（`tlog-cosignature`，Ed25519）。它保护的是把先前封印保存在写入者无法触及之处的接收方；内核本身不运行见证服务。
+- **多份日志的切面与观察报告（0.3.1）。** 多方各自保存日志；`yuce audit-cut` 在指定的封印处把它们连同彼此之间的导出绑定在一起，接收方可以离线核验整个包。`yuce audit-observation` 为每条结论给出三条相互独立的轴（依据、争议、时间），从不合并为一个分数。
+- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起为默认）下，结论也可以依据其他结论。
+- **`yuce-verify` 0.3.2。** 独立核验器检查以上全部内容：新记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
+- **通过 pip 安装服务器。** `pip install organetic-yuce` 在 Windows、Linux 和 macOS 上安装 `yuce` 命令（见[快速开始](#快速开始)）。
 
-完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+0.2 带来的功能仍然保留：什么失去了依据及原因（`yuce audit-read fallen`）、单条结论的凭证（`yuce audit-proof`、`yuce audit-proof-verify`）、文档的覆盖情况（`yuce audit-read coverage`）、日志旁的 SQLite 索引（`yuce audit-index`），以及 W3C PROV-O 来源记录（`yuce audit-prov`）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，限制见 [LIMITATIONS.md](LIMITATIONS.md)。
 
 ## 一分钟演示：撤回一条来源，无需模型，无需 API 密钥
 
 ```bash
-python examples/revoke-and-replay/demo.py --bin path/to/sbgk --html inspector_report.html
+python examples/revoke-and-replay/demo.py --bin path/to/yuce --html inspector_report.html
 ```
 
 三个读者智能体和一个所有者，围绕 MCP 规范中的一页内容走完六个步骤：
@@ -41,16 +40,36 @@ python examples/revoke-and-replay/demo.py --bin path/to/sbgk --html inspector_re
 3. 所有者撤回第一条引用：基于第一条引用的结论失去依据，基于另一条引用的结论保持不变。
 4. 停止服务并在同一份日志上重启：重放后根哈希相同，两个状态也相同。
 5. 改动了一个字母的日志副本在启动时被拒绝。
-6. 无需启动服务，`sbgk audit-verify` 用停止前保存的回执核验日志：原日志通过，被改动的副本被拒绝。
+6. 无需启动服务，`yuce audit-verify` 用停止前保存的回执核验日志：原日志通过，被改动的副本被拒绝。
 
 打开 `inspector_report.html`，可离线查看内核在每一步的响应。
+
+## 快速开始
+
+- 发布页提供 Linux、macOS 和 Windows 的二进制文件及 SHA-256 校验值：校验并解压后运行 `yuce --help`。
+- 或从 PyPI 安装服务器：在 Windows（x86_64）、Linux（x86_64，glibc 2.35 及以上）和 macOS（arm64、x86_64）上，它会安装 `yuce` 命令和 Python 客户端；其他平台只安装客户端。
+
+```bash
+pip install organetic-yuce
+```
+
+- `yuce` 与 `sbgk` 是同一个程序，命令相同：发布包中两者都有，`pip install` 安装的是 `yuce`；本文的示例使用 `yuce`。
+
+- 从源码构建（需要当前稳定版 Rust 工具链）：
+
+```bash
+cargo build --workspace --release
+cargo test --workspace --release
+```
+
+详细用法（MCP 接入、所有者工具、日志核验、签名与凭证）请参阅英文 [README](README.md)。
 
 ## 使用自己的文档
 
 `--docs` 可直接指向一个存放 UTF-8 文本文件的目录（合同、制度、日志、代码等），不需要手写清单：
 
 ```bash
-sbgk audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
+yuce audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
   --subjects subjects.json --questions questions.json --listen 127.0.0.1:8787
 ```
 
@@ -83,6 +102,8 @@ sbgk audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
 
 ## 测试结果
 
+以下运行使用的是内核 0.1 至 0.2 版本；表中还没有 0.3 的模型运行。
+
 同一组智能体分别在接入内核和不接入内核（原生 Temporal、原生 LangGraph）的条件下，阅读 MCP 规范五个版本中的 22 页，并经历两次来源撤回；答案由其他模型盲评。
 
 **我们并不声称提升了回答质量。** 样本量很小，各组差异大多在统计误差范围内。内核增加的是**记录**，不是分数：每条被接受的引用都逐字节一致，每条结论都写明了依据，撤回影响了哪些结论，可以直接从这些链接中读出，而不必询问模型。
@@ -91,24 +112,6 @@ sbgk audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
 - 在第二个语料（A2A 规范）上，开启补漏阅读的一侧按预注册规则表现更差：把已结束的事实说成仍然有效的次数更多。日志显示，内核为“哪些结论已过时”这一问题挑选记录的规则漏掉了更新日志中以 “removed”“renamed” 表述的变更；这一比较无法区分该缺陷与补漏阅读各自对差异的影响。0.2.1 已修正这条规则，但尚未用模型重新测量。
 
 **代价：** 在 Haiku 上耗时是 2.3 到 2.5 倍，成本是 1.4 倍；在 DeepSeek 上耗时是 1.2 到 1.3 倍，成本是 1.5 到 1.6 倍。完整数据见 [BENCHMARKS.md](BENCHMARKS.md) 和 [LIMITATIONS.md](LIMITATIONS.md)。
-
-## 快速开始
-
-- 发布页提供 Linux、macOS 和 Windows 的二进制文件及 SHA-256 校验值：校验并解压后运行 `sbgk --help`（`yuce --help` 是同样的命令）。
-- 或从 PyPI 安装服务器：在 Windows（x86_64）、Linux（x86_64，glibc 2.35 及以上）和 macOS（arm64、x86_64）上，它会安装 `yuce` 命令和 Python 客户端；其他平台只安装客户端。
-
-```bash
-pip install organetic-yuce
-```
-
-- 从源码构建（需要当前稳定版 Rust 工具链）：
-
-```bash
-cargo build --workspace --release
-cargo test --workspace --release
-```
-
-详细用法（MCP 接入、所有者工具、日志核验、签名与凭证）请参阅英文 [README](README.md)。
 
 ## 名字：玉策 → 玉冊
 
