@@ -32,10 +32,10 @@ def ask(yuce, *args):
 
 
 def all_records(yuce, wal):
-    """Every record of the journal by its id, and the document each quote was taken from, all from one export."""
+    """Every record of the journal by its id, the document each quote was taken from, and the last entry of the journal, from one export."""
     with tempfile.TemporaryDirectory() as folder:
         export = Path(folder) / "journal.jsonld"
-        ask(yuce, "audit-prov", "--wal", wal, "--out", str(export))
+        head = ask(yuce, "audit-prov", "--wal", wal, "--out", str(export))["wal_head"]
         graph = json.loads(export.read_text(encoding="utf-8"))["@graph"]
     nodes = {node["@id"]: node for node in graph}
     records, quotes = {}, {}
@@ -49,7 +49,7 @@ def all_records(yuce, wal):
             if "prov:wasQuotedFrom" in node:
                 version = nodes[node["prov:wasQuotedFrom"]]
                 quotes[node["yuce:recordId"]] = nodes[version["prov:specializationOf"]]["yuce:docId"]
-    return records, quotes
+    return records, quotes, head
 
 
 def plain(text):
@@ -110,7 +110,10 @@ def main():
     fallen = ask(yuce, "audit-read", "fallen", "--wal", args.wal, "--limit", LIMIT)
     if active.get("truncated") or fallen.get("truncated"):
         sys.exit("The journal is too large for this report: yuce cut the list of claims. No report written.")
-    records, quotes = all_records(yuce, args.wal)
+    records, quotes, head = all_records(yuce, args.wal)
+    # entries are only added, so the same last entry before and after means that every answer above is about one journal
+    if head != check["wal_head"]:
+        sys.exit("The journal was written to while it was being read. No report written: run the script again.")
 
     standing = [record_id for group in active["groups"] for record_id in group["ids"]]
     rows = [row for row in fallen["rows"] if row["kind"] == "claim"]

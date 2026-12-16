@@ -3,7 +3,10 @@ keep reading what the kernel writes. Needs the kernel binary; without it the tes
 No provider is called."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -12,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from sbgk_bench import common as C  # noqa: E402
@@ -148,6 +152,25 @@ class EvidenceReport(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn("audit-verify was refused", done.stderr)
         self.assertFalse((self.dir / "report.md").exists())
+
+    def test_a_journal_written_to_while_it_is_read_gives_no_report(self):
+        spec = importlib.util.spec_from_file_location("evidence_report", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ask = module.ask
+        argv = [str(SCRIPT), "--wal", str(self.dir / "run.wal"), "--out", str(self.dir / "report.md"), "--yuce", str(C.BIN)]
+        for step in ("audit-verify", "active-claims", "fallen"):  # something is written after this read and before the next one
+            def then_write(yuce, *args):
+                answer = ask(yuce, *args)
+                if step in args:
+                    self.put("notice.txt", f"Written after {step}.\n")
+                return answer
+
+            with self.subTest(step), mock.patch.object(module, "ask", then_write), mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), self.assertRaisesRegex(SystemExit, "run the script again"):
+                module.main()
+            self.assertFalse((self.dir / "report.md").exists())
+        self.report(3, 0)  # nobody writes: the report is there
 
     def test_a_new_version_of_the_file_takes_down_every_claim_on_the_old_one(self):
         self.put("policy.txt", f"Return window: 14 days.\n{CARDS}\n")

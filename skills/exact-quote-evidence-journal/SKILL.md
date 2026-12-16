@@ -4,7 +4,7 @@ description: Keeps an evidence journal while you research documents. Every claim
 license: Apache-2.0
 compatibility: Needs an agent that can run terminal commands, and Python 3.10 or later with pip. The engine runs on Windows x86_64, Linux x86_64 (glibc 2.35 or later) and macOS.
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   summary: Research your own documents with every claim tied to an exact quote, and see which conclusions fall when a source is withdrawn or changed.
   tags: research, citations, evidence, fact-checking, audit-trail, provenance
 ---
