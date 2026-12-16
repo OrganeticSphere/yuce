@@ -3,9 +3,10 @@ name: exact-quote-evidence-journal
 description: Keeps an evidence journal while you research documents. Every claim must rest on an exact quote that really occurs in the source file, a quote that is not there is refused, and when a source is withdrawn or replaced the journal lists which conclusions lost their support. Use it when the user asks for research, a review, a summary or a report from files where each statement must be traceable to its source, or when a source changed and they ask what is still valid. Not for free writing, or for answers without source files.
 license: Apache-2.0
 compatibility: Needs an agent that can run terminal commands, and Python 3.10 or later with pip. The engine runs on Windows x86_64, Linux x86_64 (glibc 2.35 or later) and macOS.
-version: 1.0.0
-summary: Research your own documents with every claim tied to an exact quote, and see which conclusions fall when a source is withdrawn or changed.
-tags: [research, citations, evidence, fact-checking, audit-trail, provenance]
+metadata:
+  version: "1.0.2"
+  summary: Research your own documents with every claim tied to an exact quote, and see which conclusions fall when a source is withdrawn or changed.
+  tags: research, citations, evidence, fact-checking, audit-trail, provenance
 ---
 
 # Exact-quote evidence journal
@@ -28,7 +29,7 @@ you cannot do reliably yourself:
 
 ## 1. Set up
 
-Run `yuce --version`. If it prints a version, go on. If the command is not found, it is not installed yet.
+Run `yuce --version`. If it prints 0.3.2 or later, go on. If the command is not found or the version is older, install it as shown here.
 
 Then ask the user first, in words like these: "This needs the open-source program YuCe (package organetic-yuce 0.3.2 from PyPI). May
 I install it into a separate Python environment in this folder?" After a yes:
@@ -46,7 +47,7 @@ Install only `organetic-yuce`. The package named `yuce` on PyPI is an unrelated 
 
 ## 2. Open the journal and add the sources
 
-Keep everything in one folder, for example `evidence/`:
+Keep everything in one folder, for example `evidence/`. Create the folder first: `start` does not make it.
 
 ```bash
 yuce audit-stream start --wal evidence/run.wal --run-id my-review --actor agent
@@ -93,7 +94,9 @@ together with the lines after it, not the whole file again. Go on only when the 
 | `QUOTE_NOT_FOUND_IN_BYTES` | These exact characters are not in the source | Reopen the file and copy again. Check line breaks, dashes and quotation marks. Not there at all? Drop the claim. |
 | `AMBIGUOUS_QUOTE_SPAN` | The quote occurs more than once | Take a longer piece around the right place |
 | `UNKNOWN_LOCAL_ID` | `based_on` names something this task has not stored | Check the name, and that the line it names was accepted |
-| `DUPLICATE_LOCAL_ID` | This line is already stored | Leave it out; send only the lines not yet accepted |
+| `DUPLICATE_LOCAL_ID` | This task already has a record with that name | The same line sent again? Leave it out. A different line? Give it a new `local_id` and send it. |
+| `UNKNOWN_DOC` | No source was added under this `doc_id` | Check the name, or add the file with `put` |
+| `EVIDENCE_REVOKED` | This quote, or a part of it, was withdrawn earlier | Do not use it again. Tell the user; see section 5 |
 | `BAD_FIELD`, `MISSING_FIELD` | A field is wrong or absent | `expected_by_kernel` shows what is allowed |
 
 Never change the meaning of a claim only to get it accepted, and never attach a quote that does not support it.
@@ -106,6 +109,9 @@ python <skill folder>/scripts/evidence_report.py --wal evidence/run.wal --out ev
 
 Run it from the user's folder, like every other command, with the real path of the script and, after `--yuce`, of the program from step 1. Give
 each report a new name, so the user can compare.
+
+The report repeats the text of fallen claims and of the quotes they rested on, withdrawn or from a replaced file. If a text must not be passed
+on, tell the user before the report goes to anyone.
 
 Make the report when every file has been `COMMITTED`: the report cannot know about lines you have not sent again. The script first has YuCe
 check the journal, then writes every standing claim with its exact quotes and their ids, every claim that lost its support with the reason,
@@ -128,11 +134,24 @@ yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.
   --exact-quote "within 30 days of delivery" --reason-source-id notice.txt
 ```
 
+**The whole source is withdrawn and no new version replaces it:** add the reason with `put` in the same way, and tell the user that every
+claim that rests on this file will fall. After the user agrees, withdraw the file in one step, with the same file you added:
+
+```bash
+yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.txt \
+  --file docs/policy.txt --reason-source-id notice.txt
+```
+
+From then on YuCe refuses every quote from this file. If a new version of it comes later, YuCe can accept words from it that also stood in
+the withdrawn file: ask the user before you use them.
+
 **The whole file was replaced by a new version:** run `put` again with the same `--doc-id` and the new file. Every quote from the old version
 stops counting, also where the words did not change. Look for each passage in the new file and record again, under new `local_id`s, only what is still
-there. Tell the user in plain words: a claim fell because its file was replaced, and it is back if the same words stand in the new file.
+there. Tell the user in plain words: a claim fell because its file was replaced, and it can be recorded again if the same words stand in the
+new file. The exception is a quote that was withdrawn earlier: the withdrawal also holds for later versions of the file, and YuCe answers
+`EVIDENCE_REVOKED`. Then find another passage for the claim, or leave it fallen.
 
-After either change record what the new source says as new quotes and claims, make the report again, and start your answer with what changed:
+After any of these changes record what the new source says as new quotes and claims, make the report again, and start your answer with what changed:
 which conclusions fell, why, and which still stand. If a conclusion fell only in part, record the part that still holds as a new claim.
 
 ## 6. Check the journal
@@ -146,4 +165,4 @@ such a receipt the check cannot see missing last entries.
 - It does not prove that a source is true, or that a quote was read correctly. A person still judges that.
 - It finds lost support only through the links recorded in `based_on`.
 - It does not watch the web for retractions. Someone has to bring the notice.
-- A withdrawal is not an erasure: the old text stays in the journal.
+- A withdrawal is not an erasure: the old text stays in the journal, and the report can repeat it.
