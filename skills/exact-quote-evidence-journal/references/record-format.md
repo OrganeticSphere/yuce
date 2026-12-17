@@ -22,7 +22,7 @@ piece that lies on one line.
 | `local_id` | yes | your short name for it |
 | `text` | yes | one full sentence, understandable without the source |
 | `subject` | yes | what it is about, for example `"return window"` |
-| `object` | yes | what is said about it, for example `"30 days"` |
+| `object` | recommended | what is said about it, for example `"30 days"` |
 | `stance` | yes | see below |
 | `based_on` | yes | 1 to 256 names of quotes or claims |
 

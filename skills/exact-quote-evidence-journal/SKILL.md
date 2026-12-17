@@ -4,7 +4,7 @@ description: Keeps an evidence journal while you research documents. Every claim
 license: Apache-2.0
 compatibility: Needs an agent that can run terminal commands, and Python 3.10 or later with pip. The engine runs on Windows x86_64, Linux x86_64 (glibc 2.35 or later) and macOS.
 metadata:
-  version: "1.0.3"
+  version: "1.0.4"
   summary: Research your own documents with every claim tied to an exact quote, and see which conclusions fall when a source is withdrawn or changed.
   tags: research, citations, evidence, fact-checking, audit-trail, provenance
 ---
@@ -41,23 +41,25 @@ python -m venv .yuce-env
 ```
 
 The program is then `.yuce-env/bin/yuce`, on Windows `.yuce-env/Scripts/yuce`. The commands below say `yuce`: put this
-path in its place. If the install finishes but there is no `yuce` program, this computer is not supported: tell the user and stop.
+path in its place. Where `python` is not found, use `python3`. If the install finishes but there is no `yuce` program, this computer is not supported: tell the user and stop.
 
 Install only `organetic-yuce`. The package named `yuce` on PyPI is an unrelated project.
 
 ## 2. Open the journal and add the sources
 
-Keep everything in one folder, for example `evidence/`. Create the folder first: `start` does not make it.
+Keep everything in one folder, for example `evidence/`. Create it first, with a folder `sources` in it: `start` does not make them.
 
 ```bash
 yuce audit-stream start --wal evidence/run.wal --run-id my-review --actor agent
-yuce audit-stream put --wal evidence/run.wal --actor agent --doc-id policy.txt --file docs/policy.txt
+yuce audit-stream put --wal evidence/run.wal --actor agent --doc-id policy.txt --file evidence/sources/policy.txt
 ```
 
 - Use `start` once. If `evidence/run.wal` already exists, continue it: run `yuce audit-read status --wal evidence/run.wal` and go on.
 - Run `put` once for each file. `--doc-id` is the name the report will show.
-- Sources must be UTF-8 text. Convert PDF, Word or web pages to text first, save the text in `evidence/sources/`, add that text, and
-  tell the user that quotes are checked against the converted text.
+- Copy each source into `evidence/sources/`, add the copy and do not change it: to withdraw a whole file later you need exactly the file
+  you added. Save a new version of a source under a new file name there.
+- Sources must be UTF-8 text. Convert PDF, Word or web pages to text first, add that text, and tell the user that quotes are checked
+  against the converted text.
 - The journal keeps the full text of every source. Tell the user once, so they do not pass it on with confidential documents.
 
 ## 3. Record quotes and claims
@@ -94,6 +96,7 @@ together with the lines after it, not the whole file again. Go on only when the 
 | `QUOTE_NOT_FOUND_IN_BYTES` | These exact characters are not in the source | Reopen the file and copy again. Check line breaks, dashes and quotation marks. Not there at all? Drop the claim. |
 | `AMBIGUOUS_QUOTE_SPAN` | The quote occurs more than once | Take a longer piece around the right place |
 | `UNKNOWN_LOCAL_ID` | `based_on` names something this task has not stored | Check the name, and that the line it names was accepted |
+| `NOT_AN_EVIDENCE` | `based_on` names a question | Name only quotes and claims |
 | `DUPLICATE_LOCAL_ID` | This task already has a record with that name | The same line sent again? Leave it out. A different line? Give it a new `local_id` and send it. |
 | `UNKNOWN_DOC` | No source was added under this `doc_id` | Check the name, or add the file with `put` |
 | `EVIDENCE_REVOKED` | This quote, or a part of it, was withdrawn earlier | Do not use it again. Tell the user; see section 5 |
@@ -108,16 +111,17 @@ python <skill folder>/scripts/evidence_report.py --wal evidence/run.wal --out ev
 ```
 
 Run it from the user's folder, like every other command, with the real path of the script and, after `--yuce`, of the program from step 1. Give
-each report a new name, so the user can compare.
+each report a new name, so the user can compare: the script does not write over an existing file.
 
 The report repeats the text of fallen claims and of the quotes they rested on, withdrawn or from a replaced file. If a text must not be passed
 on, tell the user before the report goes to anyone.
 
 Make the report when every file has been `COMMITTED`: the report cannot know about lines you have not sent again. The script first has YuCe
-check the journal, then writes every standing claim with its exact quotes and their ids, every claim that lost its support with the reason,
-and the recorded questions. It only reads the journal and uses no network.
+check the journal, then writes every standing claim with its stance, its exact quotes and their ids, every claim that lost its support with
+the reason, and the recorded questions. It only reads the journal and uses no network.
 
-Build your answer from the standing claims of this report and name the source of each one. Then say plainly: how many claims stand, how
+Build your answer from the standing claims of this report and name the source of each one. A claim stands when its support stands, whatever
+its stance is: say so when a stance is not `reported`, above all when it is `refuted`. Then say plainly: how many claims stand, how
 many fell, which quotes were refused and dropped, and which questions the documents do not answer.
 
 ## 5. When a source is withdrawn or changed
@@ -125,31 +129,35 @@ many fell, which quotes were refused and dropped, and which questions the docume
 **One statement is withdrawn** (a correction, a retraction, the user says it is wrong):
 
 1. Add the reason as a source with `put`: the notice, or a short text file with the user's own words and the date.
-2. Show the user what depends on the statement: `yuce audit-read dependents --wal evidence/run.wal --record @<id>`. The report
-   shows the id of each quote; write it with the `@`.
-3. After the user agrees, withdraw it:
+2. Write the exact words of the wrong statement to `evidence/withdraw-1.txt` with your file tool, without a line break at the end. Take
+   words that stand on one line: a line break inside them must be the one of the source file, `\n` or `\r\n`. Do not put the words on the
+   command line: a shell can change quotation marks, and then other words are withdrawn.
+3. Try it on a copy, because a withdrawal cannot be undone. It covers the words wherever they occur in the file, and with them every
+   recorded quote that shares any of that text. Copy `evidence/run.wal` to `evidence/try.wal`, run the command below with
+   `--wal evidence/try.wal`, and make a report from the copy, `evidence/try-report.md`. Compare it with a report of the journal itself:
+   is the withdrawn quote the one the user means, and which claims fall now that stood before? Show the user these claims.
+4. If more falls than the user means, delete the copy and its report, take a longer passage that stands only in the wrong statement and
+   does not reach into other quotes, and try again.
+5. After the user agrees, run the command on the journal itself. Then delete the copy and its report: they are not a result.
 
 ```bash
-yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.txt \
-  --exact-quote "within 30 days of delivery" --reason-source-id notice.txt
+yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.txt --file evidence/withdraw-1.txt --reason-source-id notice.txt
 ```
 
 **The whole source is withdrawn and no new version replaces it:** add the reason with `put` in the same way, and tell the user that every
-claim that rests on this file will fall. After the user agrees, withdraw the file in one step, with the same file you added:
+claim that rests on this file will fall and that this cannot be undone. After the user agrees, run the same command with the copy of the
+whole file that you added, `--file evidence/sources/policy.txt`. After that YuCe refuses every quote from this file. If a new version of
+it comes later, YuCe can accept words from it that also stood in the withdrawn file: ask the user before you use them.
 
-```bash
-yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.txt \
-  --file docs/policy.txt --reason-source-id notice.txt
-```
-
-From then on YuCe refuses every quote from this file. If a new version of it comes later, YuCe can accept words from it that also stood in
-the withdrawn file: ask the user before you use them.
+If `withdraw` answers `QUOTE_NOT_FOUND_IN_BYTES`, nothing was withdrawn: these exact characters do not stand in the version of the file
+that was added last. Check the line breaks too.
 
 **The whole file was replaced by a new version:** run `put` again with the same `--doc-id` and the new file. Every quote from the old version
 stops counting, also where the words did not change. Look for each passage in the new file and record again, under new `local_id`s, only what is still
 there. Tell the user in plain words: a claim fell because its file was replaced, and it can be recorded again if the same words stand in the
 new file. The exception is a quote that was withdrawn earlier: the withdrawal also holds for later versions of the file, and YuCe answers
-`EVIDENCE_REVOKED`. Then find another passage for the claim, or leave it fallen.
+`EVIDENCE_REVOKED`. Then find another passage for the claim, or leave it fallen. If the old text is added again later, its quotes count
+again, except the withdrawn ones.
 
 After any of these changes record what the new source says as new quotes and claims, make the report again, and start your answer with what changed:
 which conclusions fell, why, and which still stand. If a conclusion fell only in part, record the part that still holds as a new claim.
@@ -157,8 +165,9 @@ which conclusions fell, why, and which still stand. If a conclusion fell only in
 ## 6. Check the journal
 
 `yuce audit-verify --wal evidence/run.wal` replays the journal and answers `VERIFIED` or `REFUSED`. Anyone with YuCe can run it without a
-model. Save the output of the last check outside the folder if the user needs to show later that nothing was cut off the end: without
-such a receipt the check cannot see missing last entries.
+model. Without a receipt the check cannot see missing last entries. If the user needs to show later that nothing was cut off the end, make the
+check after the last entry and save its output with your file tool (UTF-8, without a byte order mark) as a file outside the folder. Then run
+`yuce audit-verify --wal evidence/run.wal --expect <receipt file> --at-end` once, to see that the receipt works: it must answer `VERIFIED`.
 
 ## What this does not do
 

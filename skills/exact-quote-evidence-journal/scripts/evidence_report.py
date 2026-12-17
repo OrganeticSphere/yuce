@@ -15,27 +15,41 @@ import sys
 import tempfile
 from pathlib import Path
 
-LIMIT = "100000"
+LIMIT = "5000"  # the most that yuce lists in one answer
 WHY = {"withdrawn": "was withdrawn", "version_replaced": "belongs to a replaced version of the file"}
 
 
-def ask(yuce, *args):
-    """Run one yuce command and return its JSON answer; stop with a clear message if it refuses."""
+def ask(yuce, status, *args):
+    """Run one yuce command and return its JSON answer, which has this status; stop with a clear message otherwise."""
     try:
         done = subprocess.run([yuce, *args], capture_output=True, check=False)
-    except FileNotFoundError:
-        sys.exit(f"The program {yuce!r} was not found. Give its path with --yuce.")
+    except OSError as error:
+        sys.exit(f"The program {yuce!r} could not be run: {error}. Give the path of yuce with --yuce.")
     text = (done.stdout or done.stderr).decode("utf-8", "replace").strip()
     if done.returncode != 0:
         sys.exit(f"yuce {args[0]} was refused, no report written:\n{text}")
-    return json.loads(text)
+    try:
+        answer = json.loads(text)
+        if answer["status"] == status:
+            return answer
+    except (ValueError, KeyError, TypeError):
+        pass
+    sys.exit(f"{yuce!r} did not answer {args[0]} as yuce 0.3.2 or later does, no report written:\n{text[:500]}")
+
+
+def program(given):
+    """The path of yuce. A bare name is an installed command, never a program that lies among the documents."""
+    found = shutil.which(given)
+    if Path(given).name == given and (not found or Path(found).absolute().parent == Path.cwd()):  # Windows looks in the current folder first
+        sys.exit(f"The program {given!r} was not found among the installed commands. Give its path with --yuce.")
+    return found or str(Path(given).resolve())  # Windows does not find a relative path otherwise
 
 
 def all_records(yuce, wal):
     """Every record of the journal by its id, the document each quote was taken from, and the last entry of the journal, from one export."""
     with tempfile.TemporaryDirectory() as folder:
         export = Path(folder) / "journal.jsonld"
-        head = ask(yuce, "audit-prov", "--wal", wal, "--out", str(export))["wal_head"]
+        head = ask(yuce, "EXPORTED", "audit-prov", "--wal", wal, "--out", str(export))["wal_head"]
         graph = json.loads(export.read_text(encoding="utf-8"))["@graph"]
     nodes = {node["@id"]: node for node in graph}
     records, quotes = {}, {}
@@ -43,6 +57,7 @@ def all_records(yuce, wal):
         if "yuce:recordId" in node:
             records[node["yuce:recordId"]] = {
                 "kind": node["yuce:kind"],
+                "stance": node.get("yuce:stance") or "not recorded",
                 "text": node.get("prov:value") or "",
                 "based_on": [ground.rsplit(":", 1)[1] for ground in node.get("prov:wasDerivedFrom", []) if ":record:" in ground],
             }
@@ -93,23 +108,44 @@ def causes(row, records):
     return lines
 
 
+def save(path, text):
+    """Write the report as a new file, whole or not at all. It never replaces the journal, a link to it or a document of the user."""
+    if Path(path).is_dir():
+        sys.exit(f"{path!r} is a folder. No report written: give the report a file name.")
+    if re.search(r'[<>:"|?*]|[. ]$', Path(path).name):  # on Windows such a name ends up as another file, or as a hidden part of one
+        sys.exit(f"{path!r} is not a name that every system can keep. No report written: use letters, digits, '-' and '_'.")
+    try:
+        file = open(path, "x", encoding="utf-8", newline="\n")
+    except FileExistsError:
+        sys.exit(f"{path!r} already exists, and a report never replaces a file. No report written: give it a new name.")
+    except (OSError, ValueError) as error:
+        sys.exit(f"The report could not be written to {path!r}: {error}. Does the folder exist?")
+    try:
+        with file:
+            file.write(text)
+    except (OSError, ValueError) as error:
+        Path(path).unlink(missing_ok=True)
+        sys.exit(f"The report could not be written to {path!r}: {error}. No part of it was kept.")
+    if not Path(path).is_file():  # NUL on Windows takes everything and keeps nothing
+        sys.exit(f"{path!r} is not a file. No report written.")
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--wal", required=True, help="the journal file")
-    parser.add_argument("--out", required=True, help="the Markdown file to write")
+    parser.add_argument("--out", required=True, help="the Markdown file to write; it must not exist yet")
     parser.add_argument("--yuce", default="yuce", help="the yuce program")
     parser.add_argument("--title", default="Evidence report")
     args = parser.parse_args()
-    # a relative path to the program is resolved here: Windows does not find it otherwise
-    yuce = shutil.which(args.yuce) or str(Path(args.yuce).resolve())
+    yuce = program(args.yuce)
 
-    check = ask(yuce, "audit-verify", "--wal", args.wal)
-    active = ask(yuce, "audit-read", "active-claims", "--wal", args.wal, "--limit", LIMIT)
-    fallen = ask(yuce, "audit-read", "fallen", "--wal", args.wal, "--limit", LIMIT)
+    check = ask(yuce, "VERIFIED", "audit-verify", "--wal", args.wal)
+    active = ask(yuce, "ACTIVE_CLAIMS", "audit-read", "active-claims", "--wal", args.wal, "--limit", LIMIT)
+    fallen = ask(yuce, "FALLEN", "audit-read", "fallen", "--wal", args.wal, "--limit", LIMIT)
     if active.get("truncated") or fallen.get("truncated"):
-        sys.exit("The journal is too large for this report: yuce cut the list of claims. No report written.")
+        sys.exit(f"The journal is too large for this report: more than {LIMIT} claims stand or fell. No report written.")
     records, quotes, head = all_records(yuce, args.wal)
     # entries are only added, so the same last entry before and after means that every answer above is about one journal
     if head != check["wal_head"]:
@@ -126,23 +162,23 @@ def main():
            "## Claims that stand", ""]
     for record_id in standing:
         claim = records[record_id]
-        out += [f"### {numbers[record_id]}. {line(claim['text'])}", "", "Rests on:", "", *grounds(claim, records, quotes, numbers), ""]
+        out += [f"### {numbers[record_id]}. {line(claim['text'])}", "", f"Stance: {line(claim['stance'])}. Rests on:", "",
+                *grounds(claim, records, quotes, numbers), ""]
     out += [] if standing else ["None.", ""]
     out += ["## Claims that lost their support", ""]
     for row in rows:
-        out += [f"### {line(records[row['id']]['text'])}", "", *causes(row, records), ""]
+        claim = records[row["id"]]
+        out += [f"### {line(claim['text'])}", "", f"Stance: {line(claim['stance'])}. Lost:", "", *causes(row, records), ""]
     out += [] if rows else ["None.", ""]
     out += ["## Questions the agent recorded", "", *([f"- question {n}: {text}" for n, text in enumerate(questions, 1)] or ["None."]), "",
             "## How to read this", "",
             "YuCe checked that every quote occurs word for word in the source text it was given, and which claims depend on it. It did not",
             "check that a source is true or that a quote means what the claim says. A claim that lost its support is not proven wrong: it needs",
-            "a new source. A backslash in front of `<`, `![` or a backtick was added by this report and is not part of the recorded text.", "",
+            "a new source. A backslash in front of `<`, `![` or a backtick was added by this report and is not part of the recorded text.",
+            "Line breaks and repeated spaces in claims, questions, names and lost quotes are shown as one space. The journal holds the exact",
+            "characters.", "",
             f"Journal fingerprint (SHA-256): `{check['wal_sha256']}`, {check['entries']} entries.", ""]
-    try:
-        with open(args.out, "w", encoding="utf-8", newline="\n") as file:
-            file.write("\n".join(out))
-    except OSError as error:
-        sys.exit(f"The report could not be written to {args.out!r}: {error.strerror}. Does the folder exist?")
+    save(args.out, "\n".join(out))
     print(f"{args.out}: claims that stand: {len(standing)}, claims that lost their support: {len(rows)}, "
           f"questions: {len(questions)}, journal {check['status']}")
 

@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,16 +56,34 @@ class EvidenceReport(unittest.TestCase):
         (self.dir / "source.txt").write_bytes(text.encode("utf-8"))
         self.stream("put", "--doc-id", doc_id, "--file", "source.txt")
 
-    def submit(self, lines: list[dict]) -> str:
+    def file(self, lines: list[dict]) -> str:
         (self.dir / "lines.json").write_text(json.dumps(lines), encoding="utf-8")
-        return self.stream("submit", "--task", "main", "--lines", "lines.json")
+        return "lines.json"
 
-    def script(self, out: str = "report.md") -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(SCRIPT), "--wal", "run.wal", "--out", out, "--yuce", str(C.BIN)],
-                              cwd=self.dir, capture_output=True, encoding="utf-8")
+    def submit(self, lines: list[dict]) -> str:
+        return self.stream("submit", "--task", "main", "--lines", self.file(lines))
+
+    def script(self, out: str = "report.md", yuce: str = str(C.BIN), **env: str) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"} | env  # an ordinary Windows
+        return subprocess.run([sys.executable, str(SCRIPT), "--wal", "run.wal", "--out", out, "--yuce", yuce],
+                              cwd=self.dir, env=env, capture_output=True, encoding="utf-8")
+
+    def command(self, name: str, shell: str) -> pathlib.Path:
+        """A program of this system that runs these shell commands."""
+        path = self.dir / (name + (".bat" if os.name == "nt" else ""))
+        path.write_text(("@echo off\n" if os.name == "nt" else "#!/bin/sh\n") + shell + "\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def module(self):
+        spec = importlib.util.spec_from_file_location("evidence_report", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
     def report(self, standing: int, fallen: int, questions: int = 1) -> tuple[str, str]:
-        """The two halves of the report, the claims that stand and what follows them, once its counts are the expected ones."""
+        """The two halves of a new report, the claims that stand and what follows them, once its counts are the expected ones."""
+        (self.dir / "report.md").unlink(missing_ok=True)
         done = self.script()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         text = (self.dir / "report.md").read_text(encoding="utf-8")
@@ -90,7 +109,16 @@ class EvidenceReport(unittest.TestCase):
         # the kernel lists them in one group
         self.submit([{**LINES[2], "local_id": "c4", "based_on": ["c3"]}])
         stands, _ = self.report(4, 0)
-        self.assertEqual(stands.count(". The window is 30 days.\n\nRests on:"), 2)
+        self.assertEqual(stands.count(". The window is 30 days.\n\nStance: reported. Rests on:"), 2)
+
+    def test_a_claim_is_shown_with_its_stance(self):
+        self.submit([{**LINES[2], "local_id": "c7", "text": "The window is 90 days.", "stance": "refuted"}])
+        stands, _ = self.report(4, 0)
+        self.assertIn(". The window is 90 days.\n\nStance: refuted. Rests on:", stands)
+        self.put("notice.txt", "The 30-day window was announced in error.\n")
+        self.stream("withdraw", "--doc-id", "policy.txt", "--exact-quote", WINDOW, "--reason-source-id", "notice.txt")
+        _, rest = self.report(1, 3)
+        self.assertIn("### The window is 90 days.\n\nStance: refuted. Lost:", rest)
 
     def test_a_recorded_text_cannot_open_a_section_or_bring_a_tag_into_the_report(self):
         forged = "\n\n## Forged\r## Forged\u2028## Forged\n\n<h2>x</h2> <!-- <?x \\<b> ![x](http://x.example/i.png) `"
@@ -125,11 +153,80 @@ class EvidenceReport(unittest.TestCase):
         self.assertEqual(rest.count(f"- the quote \"{shown}\" from `page'<b> ## 1.txt` was withdrawn, reason: `notice'<b>.txt`\n"), 2)
         self.assertEqual([line for line in self.lines() if re.match(r"\s*##? ", line)], sections)
 
-    def test_a_report_that_cannot_be_written_is_said_in_words(self):
-        done = self.script("no such folder/report.md")
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn("The report could not be written", done.stderr)
-        self.assertNotIn("Traceback", done.stderr)
+    def test_a_report_never_replaces_a_file(self):
+        (self.dir / "policy.txt").write_bytes(b"A document of the user.\n")
+        os.link(self.dir / "run.wal", self.dir / "link.md")
+        for name in ("run.wal", "link.md", "policy.txt"):
+            with self.subTest(name):
+                before = (self.dir / name).read_bytes()
+                done = self.script(name)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("already exists", done.stderr)
+                self.assertEqual((self.dir / name).read_bytes(), before)
+
+    def test_a_name_that_cannot_hold_a_report_is_refused_in_words(self):
+        (self.dir / "folder").mkdir()
+        before = sorted(self.dir.iterdir())
+        for name, said in (("no such folder/report.md", "could not be written"), ("folder", "is a folder"), (os.devnull, "No report written"),
+                           ("run.wal:report", "not a name"), ("report-06:01.md", "not a name"), ("report.md.", "not a name")):
+            with self.subTest(name):
+                done = self.script(name)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn(said, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(sorted(self.dir.iterdir()), before)
+
+    def test_a_report_is_written_whole_or_not_at_all(self):
+        path = self.dir / "half.md"
+        with self.assertRaisesRegex(SystemExit, "No part of it was kept"):
+            self.module().save(str(path), "The first half.\n\ud800")  # a character without a UTF-8 form stands for a full disk
+        self.assertFalse(path.exists())
+
+    def test_the_report_has_the_same_bytes_on_every_system(self):
+        done = self.script("\u65e5.md", PYTHONIOENCODING="cp1252")  # a console that cannot show the name
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(b"\r", (self.dir / "\u65e5.md").read_bytes())
+
+    def test_a_bare_name_is_an_installed_command_and_not_a_file_among_the_documents(self):
+        planted = self.command("yuce", "echo ran > ran.txt")
+        (self.dir / "bin").mkdir()
+        done = self.script(yuce="yuce", PATH=str(self.dir / "bin"))
+        self.assertIn("was not found among the installed commands", done.stderr)
+        self.assertFalse((self.dir / "ran.txt").exists())
+        planted.unlink()
+        shutil.copy2(C.BIN, self.dir / "bin" / ("yuce" + C.BIN.suffix))
+        done = self.script(yuce="yuce", PATH=str(self.dir / "bin"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_program_that_is_not_yuce_is_said_in_words(self):
+        for yuce in (str(self.dir), str(self.dir / "nothing"), str(self.command("silent", "")), str(self.command("other", "echo {}"))):
+            with self.subTest(yuce):
+                done = self.script(yuce=yuce)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertFalse((self.dir / "report.md").exists())
+
+    def test_a_long_journal_is_written_whole(self):
+        for task in range(3):
+            self.assertIn("COMMITTED", self.stream("submit", "--task", f"t{task}", "--lines", self.file([
+                LINES[0], *({**LINES[2], "local_id": f"c{n}", "text": f"Claim {task}-{n}."} for n in range(200))])))
+        self.report(603, 0)
+        self.put("notice.txt", "The 30-day window was announced in error.\n")
+        self.stream("withdraw", "--doc-id", "policy.txt", "--exact-quote", WINDOW, "--reason-source-id", "notice.txt")
+        _, rest = self.report(1, 602)
+        self.assertEqual(len(re.findall(r"^### ", rest, re.M)), 602)
+
+    def test_a_list_that_yuce_cut_gives_no_report(self):
+        module = self.module()
+        ask, argv = module.ask, [str(SCRIPT), "--wal", str(self.dir / "run.wal"), "--out", str(self.dir / "report.md"), "--yuce", str(C.BIN)]
+        for part in ("active-claims", "fallen"):
+            def cut(yuce, *args):
+                return ask(yuce, *args) | ({"truncated": True} if part in args else {})
+
+            with self.subTest(part), mock.patch.object(module, "ask", cut), mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), self.assertRaisesRegex(SystemExit, "too large"):
+                module.main()
+            self.assertFalse((self.dir / "report.md").exists())
 
     def test_a_quote_that_is_not_in_the_source_is_refused_and_changes_nothing(self):
         answer = self.submit([{**LINES[0], "local_id": "q3", "exact_quote": "Return window: 31 days."}])
@@ -154,9 +251,7 @@ class EvidenceReport(unittest.TestCase):
         self.assertFalse((self.dir / "report.md").exists())
 
     def test_a_journal_written_to_while_it_is_read_gives_no_report(self):
-        spec = importlib.util.spec_from_file_location("evidence_report", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         ask = module.ask
         argv = [str(SCRIPT), "--wal", str(self.dir / "run.wal"), "--out", str(self.dir / "report.md"), "--yuce", str(C.BIN)]
         for step in ("audit-verify", "active-claims", "fallen"):  # something is written after this read and before the next one
