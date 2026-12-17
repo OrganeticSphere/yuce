@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* **A skill for coding agents**, `skills/exact-quote-evidence-journal/`: the agent keeps an evidence journal over the user's documents
+  with `yuce audit-stream`, and a script writes a report of the claims that stand and the claims that lost their support. It uses the
+  released `organetic-yuce` 0.3.2; the kernel is not changed.
+
 ## 0.3.2 (2026-12-02)
 
 * **A consistency proof between two seals.** A receiver who holds an earlier seal of a journal checks, without the journal, that

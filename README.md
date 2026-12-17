@@ -143,6 +143,13 @@ cargo test --workspace --release
 
 The build puts `yuce` and `sbgk` in `target/release/`.
 
+### As a skill for your coding agent
+
+`skills/exact-quote-evidence-journal/` is a skill for coding agents that can run terminal commands. Copy the folder into your agent's
+skills folder (for Claude Code `~/.claude/skills/`, or `.claude/skills/` in a project) and ask for a review of your documents. The
+agent asks before it installs `organetic-yuce`, then keeps a journal in which every claim rests on an exact quote, and writes a report
+from it. When a source is withdrawn or replaced, the report lists the claims that lost their support. No server is needed.
+
 ### A minimal example
 
 `examples/quickstart/` holds an ontology, one policy document and a five-step JSONL stream: two exact quotes, two facts
@@ -416,6 +423,8 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
   recorded run played back frame by frame as one offline page.
 * `examples/findings-gate/`: a security review's findings on code files through the kernel: a made-up finding, a lost agent, a
   file that changes.
+* `skills/exact-quote-evidence-journal/`: a skill for coding agents that keeps an evidence journal with `yuce audit-stream`, without a
+  server, and writes a report from it.
 * `benchmarks/`: the benchmark runner and its tests, and the open corpus in `benchmarks/corpora/`.
 * `verifier/`: `yuce-verify` 0.3.2, an independent verifier of YuCe journals (with the concept records, consistency proofs and
   witness cosignatures, a bundle of several journals and the observation report): a standalone implementation in TypeScript,
