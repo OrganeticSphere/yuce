@@ -10,7 +10,7 @@ impl Core {
             .doc_ids()
             .map(|id| {
                 let text = String::from_utf8(self.session.arena.doc(id).expect("listed").bytes.clone()).expect("UTF-8 genesis");
-                let label = self.data.source_documents[id]["path"].as_str().unwrap_or(id).to_string();
+                let label = self.data.source_documents.get(id).and_then(|d| d["path"].as_str()).unwrap_or(id).to_string();
                 (id.to_string(), (label, text))
             })
             .collect::<BTreeMap<_, _>>();

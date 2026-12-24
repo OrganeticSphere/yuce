@@ -524,6 +524,10 @@ fn withdrawn_newest_evidence_leaves_the_state_after_the_standing_date_unconfirme
     let t = d.acquire(&s, "reader", true, 0);
     assert_eq!(t["kind"], "INVESTIGATE", "{t}");
     assert!(t["prompt"].as_str().unwrap().contains("doc_id=\"d3\""), "{t}");
+    // the report that held the withdrawn evidence is reread without it: the withdrawn bytes are a mark, as in any section
+    let prompt = t["prompt"].as_str().unwrap();
+    assert!(!prompt.contains("Reactor state 3."), "the reread shows the withdrawn bytes: {prompt}");
+    assert!(prompt.contains("WITHDRAWN TEXT:") && prompt.contains("scope common. [withdrawn: 16 bytes] common"), "{prompt}");
     drop(s);
     let s = AuditState::open(&w.0).unwrap();
     assert_eq!(quality::annotate(&s, x), a);
@@ -1176,6 +1180,7 @@ fn a_builder_card_shows_known_functions_by_use_and_an_evolution_card_hides_the_f
         ontology: None,
         review: None,
         functions: None,
+        sources: Default::default(),
     };
     let shown = c.to_json()["pair_metadata"]["metadata"]["pairs"].clone();
     assert_eq!((shown[0].get("channel"), shown[0].get("similarity_per_mille")), (None, None), "{shown}");

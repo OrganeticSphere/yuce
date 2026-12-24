@@ -1,10 +1,95 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-21)
 
-* **A skill for coding agents**, `skills/exact-quote-evidence-journal/`: the agent keeps an evidence journal over the user's documents
-  with `yuce audit-stream`, and a script writes a report of the claims that stand and the claims that lost their support. It uses the
-  released `organetic-yuce` 0.3.2; the kernel is not changed.
+* **The rules `r2r-audit-rules/5`, the rules of a new journal.** Two limits found on outside data (ChronoMedKG 2.5) are
+  closed. Journals of the rules 3 and 4 are replayed as before and refuse both fields; `--rules r2r-audit-rules/4` still
+  starts a journal for the tools of 0.3.2, whose `yuce-verify` refuses a journal of the rules 5 at its genesis.
+  * **The occurrence a quote names.** An observation may give `quote_at`, the byte offset where its quote starts in the
+    current version of its document: a quote that occurs more than once is taken at that occurrence, and only where the bytes
+    there are the quote. A withdrawal of text may name one occurrence the same way (`sbgk audit-stream withdraw --quote-at`,
+    `quote_at` of `audit_withdraw_text` and `audit_withdraw_preview`): the other occurrences stay open. Withdrawing an
+    observation that named its occurrence withdraws that occurrence only.
+  * **A claim on alternatives.** A claim may give `basis_rule: "any"` with two grounds or more: it stands while one of them
+    stands and falls when all have fallen. A lost ground is shown: in the sealed status row of the claim, as `lost_grounds`
+    of `audit-read record` and in the list `weakened` of `audit-read fallen`. Without the field a claim needs every ground,
+    as before.
+  * The independent verifier checks both (`SPEC_INDEPENDENT_VERIFIER/10`, amendment 7), with the input
+    `verifier/inputs/valid/rules5-pinned-any.wal` written by the command line.
+  * Fixed in review, before any release of these rules:
+    * A self-contained quittance is refused where a chunk it would carry touches a withdrawn occurrence, as it is for a text
+      withdrawn whole.
+    * A claim with `basis_rule: "any"` needs two distinct grounds once its references are resolved: one record named twice,
+      or by two spellings of its id, is one ground.
+    * Withdrawn ranges that share a start are separate withdrawals. The leaf `[doc, version, start]` of the state root keeps
+      its value where one range starts there and holds the ordered list of their hashes where several do.
+    * A quote that names its occurrence belongs to the section of that occurrence: in the records a second reading lists as
+      recorded from its section, and in the section the builder's requests board gives for the quote. It was placed in the
+      section where its text first occurs.
+    * The tasks of the swarm take `quote_at` (`audit_submit`, and every answer that goes through the dispatcher). The
+      dispatcher's check of a line before the kernel read every quote without its occurrence, so a repeated quote that named
+      one was refused `AMBIGUOUS_QUOTE_SPAN` and never reached the kernel. A line with `quote_at` is now checked at that
+      occurrence, with the kernel's own refusals for a wrong offset and for an occurrence outside the task's sections; the
+      rules of a quote cut from its clause are read at the place named; the quote is not rewritten over a line break on the
+      way. Under the rules 5 the refusal of an ambiguous quote names the other way out: `quote_at_one_of` lists where the
+      quote starts in the task's sections, withdrawn occurrences left out, and a suggestion of bytes for a line that named an
+      occurrence comes with `suggested_quote_at`. Under the rules 3 and 4 these refusals are what they were.
+    * `expected_by_kernel.candidate_spans` in the refusals of an ambiguous quote (under any rules) and of a wrong `quote_at`
+      offset (under the rules 5) omits occurrences that overlap withdrawn text or withdrawn single occurrences before taking
+      the first eight candidates.
+    * A negative, fractional, non-numeric, or out-of-range (`> 2^53 - 1`) `quote_at` is refused on field `"quote_at"` across
+      the kernel, the dispatcher, the command line, batch mode, and MCP withdrawal tools.
+    * Inside a batch of operations a reference to a claim with `basis_rule: "any"` that lost a ground and still stands was
+      refused `EVIDENCE_NOT_ACTIVE`: the check of a record by its own grounds asked for every ground. It reads the claim by
+      its rule, as the state does.
+    * The reading tools see the withdrawal of one occurrence. The summary (`audit-read status`, `audit_status`) counted the
+      texts withdrawn whole only and `audit-read diff` named those only, so such a withdrawal showed as nothing where nobody
+      had quoted the occurrence. The summary counts it in `withdrawn.texts` and `withdrawn.by_document` and adds
+      `withdrawn.whole_texts` and `withdrawn.occurrences` so whole-text and single-occurrence withdrawals are also counted
+      apart; `withdrawn_added` of the diff names it after the texts withdrawn whole, with `version` and `span`, so two
+      occurrences of one text are two rows. A text withdrawn whole is named as it was, and so is every withdrawal of a
+      journal of the rules 3 and 4.
+* **Withdrawn text in the sections a task shows.** The sections of a version transition reading (CHANGE: `old`, `new`, and
+  `changelog`), of a link check (VERIFY_LINK), of a coverage check (CHECK_COVERAGE), of a second reading (REREAD, with its
+  control reading) and of the reread after a withdrawal (INVESTIGATE) show withdrawn bytes and withdrawn single occurrences
+  as `[withdrawn: N bytes]`, as a first reading (EXTEND) does. Before, they showed them as text: a quote of them was refused,
+  a retelling of them was not.
+  * A link check takes the sections of standing grounds only.
+  * A coverage check takes no section withdrawn whole. Where sections are chosen by the words of a question (a coverage
+    check, an investigation, a link check), a section is weighed by its standing text: withdrawn bytes count for nothing,
+    and neither do the words of a mark.
+  * The hints of a refused quote say no withdrawn bytes. The extension offered for an ambiguous quote is the shortest one
+    of standing bytes. The bytes of a quote that differs only in spacing, and the whole clause of a quote cut from it, are
+    not offered where they hold withdrawn bytes. The lead of a negation cut off is shown by its marks. The refusals
+    themselves are what they were.
+  * A second reading lists no record that fell with a withdrawal. A `reread_gap` request is refused for a section withdrawn
+    whole (`BAD_FIELD`, field `section`) and for a focus term that stands only in withdrawn bytes (`BAD_FIELD`, field `focus`).
+    A term withdrawn after its request was accepted is not said by the task. The control reading takes no section withdrawn
+    whole.
+  * This holds under any rules: the directives of these tasks change in runs of the rules 3 and 4 too, wherever text was
+    withdrawn. What the kernel accepts, refuses and seals does not change: these are choices of the dispatcher, which a
+    journal does not replay.
+* **Batch stream writes and 256-way copy-on-write state sharding.**
+  * `sbgk audit-stream batch --wal <journal> --steps <steps.jsonl|-> [--sync step|batch]` runs a sequence of stream steps in
+    one process without reopening or replaying the journal between steps. `--sync step` syncs every WAL frame; `--sync batch`
+    (the default) syncs before printing acknowledgements at batch completion, at intermediate buffer flushes, and fail-closed
+    on any step error. Static arguments and external input files (`lines_file`, `content_file`, `manifest_file`) are validated
+    before creating or recovering the journal, duplicate CLI flags are refused before touching the WAL, `withdraw` accepts
+    `--record` alongside `--observation`, and a single-pass RFC 8259 lexical check rejects duplicate top-level step keys and
+    reserved `$serde_json::private::*` keys.
+  * `Arena`, `Engine`, `AuditData`, and `RootCache` shard their maps across 256 `Arc`-backed copy-on-write buckets and track
+    dirty record, link, and concept ids per transaction, eliminating the quadratic per-frame cloning bottleneck on large
+    journals while producing identical WAL bytes and roots.
+* **`yuce-verify` 0.3.3** checks `r2r-audit-rules/5` (`SPEC_INDEPENDENT_VERIFIER/10`, amendment 7): `quote_at` on observations
+  and withdrawals, `basis_rule: "any"` on claims, standing J4a status rows with `fallen` grounds, and exports (`yuce-export/1`)
+  that list only the grounds standing at the seal. `yuce-verify` 0.3.2 refuses a journal of the rules 5 at J2 with
+  `GENESIS_FORMAT`.
+* **A skill for coding agents**, `skills/exact-quote-evidence-journal/` (1.0.5): the agent keeps an evidence journal over the user's
+  documents with `yuce audit-stream` (including `quote_at` for repeated quotes and single-occurrence withdrawals, and `basis_rule: "any"`
+  for claims on alternatives), and a script writes a report of the claims that stand (showing weakened alternatives), the claims that lost
+  their support, and the open questions. It uses `organetic-yuce` 0.3.3.
+* **Not changed.** The journal format (`sbgk-session-log/3`), the state root format (`r2r-state-root/2`), and the seal format
+  (`r2r-seal/2`).
 
 ## 0.3.2 (2026-12-02)
 

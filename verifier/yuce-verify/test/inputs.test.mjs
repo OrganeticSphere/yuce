@@ -49,7 +49,8 @@ for (const [name, want] of Object.entries(EXPECTED.valid)) {
     assert.deepEqual(report.levels.J3, want.J3);
     assert.deepEqual(report.input.sources, { given: true, files: docsOf(want.docs).length });
     // J4a (amendment 6, set A)
-    const j4a = J4A[`valid/${name}`];
+    // amendment 7: an input after set A of amendment 6 names its J4a outcome in its own entry
+    const j4a = J4A[`valid/${name}`] ?? { J4a: want.J4a.result, cascade: want.J4a.cascade };
     assert.deepEqual(report.levels.J4a, { result: j4a.J4a });
     assert.deepEqual(report.cascade, j4a.cascade);
     assert.deepEqual(report.not_verified, notVerifiedAfterJ4a(j4a.cascade));
@@ -92,7 +93,8 @@ test("B5: on every input, accept or refuse equals the kernel (sbgk audit-verify)
       assert.equal(accepted, kernelAccepted, rows.at(-1));
     }
   }
-  assert.equal(rows.length, 9 + 12 + 2);
+  // amendment 7 added valid/rules5-pinned-any.wal
+  assert.equal(rows.length, 10 + 12 + 2);
 });
 
 test("B4: corrupt/forger-full-rehash.wal: delivery 1 passed it; J0-J2 pass it without documents; J3 refuses it", async () => {

@@ -4,9 +4,9 @@
 import { fromPlain, jcs } from "./json.ts";
 
 export const VERIFIER_NAME = "yuce-verify";
-export const VERIFIER_VERSION = "0.3.2";
-/** SPEC v3 with amendments 1 ... 6 and SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1 (its "Identifier"). */
-export const SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/9";
+export const VERIFIER_VERSION = "0.3.3";
+/** SPEC v3 with amendments 1 ... 7 and SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1 (the "Identifier" of amendment 7). */
+export const SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/10";
 
 /** What is not verified when J3 did not pass (SPEC 8.1, `not_verified`). */
 export const NOT_VERIFIED = ["quotes_against_sources", "withdrawal_cascade", "signatures"] as const;

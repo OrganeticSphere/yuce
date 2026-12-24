@@ -24,7 +24,7 @@ OrganeticSphere, 1 December 2026.
 
 **Open Core / IP Gate boundary.**
 - **Open (this specification):** record schemas, canonical `scope` and `polarity` syntax, deterministic J3/J4a validation rules, leaf/ID/root formulas, and test vectors.
-- **Closed (`yuce-pro`, out of scope):** entity extraction, candidate generation, matching/scoring algorithms, domain axis profiles, and graph-traversal recipes.
+- **Closed (out of scope):** entity extraction, candidate generation, matching/scoring algorithms, domain axis profiles, and graph-traversal recipes.
 
 ---
 

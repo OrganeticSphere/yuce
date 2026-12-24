@@ -71,7 +71,7 @@ fn same_as(local: &str, from: &str, to: &str, scope: Value, grounds: Value) -> V
 fn a_journal_with_concept_records_is_written_verified_read_and_reported_by_the_commands() {
     let dir = Folder::new("stream");
     let wal = dir.0.join("run.wal").to_str().unwrap().to_string();
-    assert_eq!(done(&wal, "start", &["--run-id", "concepts"])["rules_version"], "r2r-audit-rules/4");
+    assert_eq!(done(&wal, "start", &["--run-id", "concepts"])["rules_version"], "r2r-audit-rules/5");
     for (doc, text) in [("study-a", A), ("study-b", B), ("study-c", C)] {
         done(&wal, "put", &["--doc-id", doc, "--file", &dir.file(&format!("{doc}.txt"), text)]);
     }

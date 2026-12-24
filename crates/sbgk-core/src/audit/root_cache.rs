@@ -227,9 +227,12 @@ impl Core {
                 .collect();
             rows.locals.extend(missing);
         }
-        fill(&mut rows.receipts, &self.data.receipts, |(a, id), receipt| {
-            Arc::from(to_jcs(&json!([a, id, to_hex(&receipt.request_hash), receipt.outcome.value()])))
-        });
+        if rows.receipts.len() != self.data.receipts.len() {
+            for ((a, id), receipt) in self.data.receipts.iter_unsorted() {
+                let key = (a.clone(), id.clone());
+                rows.receipts.entry(key).or_insert_with(|| Arc::from(to_jcs(&json!([a, id, to_hex(&receipt.request_hash), receipt.outcome.value()]))));
+            }
+        }
         for decision in &self.data.decisions[rows.decisions.len()..] {
             rows.decisions.push(Arc::from(to_jcs(decision)));
         }
@@ -281,7 +284,7 @@ impl Core {
                             "run_id" => json!(self.data.run_id),
                             "manifest_hash" => json!(to_hex(&self.data.manifest_hash)),
                             "source_mode" => json!(self.data.source_mode),
-                            "source_documents" => json!(self.data.source_documents.as_ref()),
+                            "source_documents" => json!(self.data.source_documents.to_btree()),
                             "ontology" => self.data.ontology.to_value(),
                             "mappings" => json!(self.data.mappings.iter().map(|((r, t, c), s)| json!([to_hex(&r.0), t, to_hex(&c.0), s])).collect::<Vec<_>>()),
                             "links" => json!(self.data.links.values().map(link_value).collect::<Vec<_>>()),

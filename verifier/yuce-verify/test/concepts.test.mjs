@@ -422,7 +422,7 @@ test("a real journal of the rules 4 with concept, definition, concept_refs and s
     ["same_as", false],
   ]);
   assert.equal(kinds[0][2], false, "a concept is never grounded");
-  assert.equal(r.verifier.spec, "SPEC_INDEPENDENT_VERIFIER/9");
+  assert.equal(r.verifier.spec, "SPEC_INDEPENDENT_VERIFIER/10");
 });
 
 test("the observation report of that journal: the claims of the original journal are unchanged (concepts change no other record)", async () => {

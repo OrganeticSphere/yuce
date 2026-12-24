@@ -77,6 +77,36 @@ class CheckSnapshot(unittest.TestCase):
             found, _, _ = CS.check(root, "0.1.0", ["WORD"])
         self.assertEqual(found, ["notes.md:3: a word of what stays out of a snapshot"])
 
+    def test_compound_word_separators_and_token_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snapshot(
+                root,
+                {
+                    "notes.md": (
+                        "alpha-modproof is open\n"
+                        "alpha-modv is open\n"
+                        "alpha-mod is held\n"
+                        "alpha_mod is held\n"
+                        "AlphaMod is held\n"
+                    )
+                },
+            )
+            found, _, _ = CS.check(root, "0.1.0", ["alpha-mod"])
+        self.assertEqual(
+            found,
+            [
+                "notes.md:3: a word of what stays out of a snapshot",
+                "notes.md:4: a word of what stays out of a snapshot",
+                "notes.md:5: a word of what stays out of a snapshot",
+            ],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snapshot(root, {"notes.md": "alphabet is fine\nalpha_new_module is held\n"})
+            found, _, _ = CS.check(root, "0.1.0", ["alpha"])
+        self.assertEqual(found, ["notes.md:2: a word of what stays out of a snapshot"])
+
 
 if __name__ == "__main__":
     unittest.main()

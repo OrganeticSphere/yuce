@@ -23,7 +23,7 @@ OrganeticSphere, 29 November 2026.
 **What this specification does not prove and does not include.**
 - A consistency proof alone, without a trusted earlier checkpoint (or a trusted witness cosignature), does not prevent a writer from rewriting the whole journal with both seals replaced. The receiver's security rests on holding an earlier checkpoint or a witness cosignature outside the writer's control.
 - Neither a consistency proof nor a witness cosignature recomputes the withdrawal cascade (level J4a) or judges the meaning of records.
-- **Out of scope (closed / `yuce-pro`):** operating a witness service, RFC 3161 timestamping authorities, and HSM key custody.
+- **Out of scope (closed):** operating a witness service, RFC 3161 timestamping authorities, and HSM key custody.
 
 ---
 
@@ -623,5 +623,5 @@ Deterministic test keys (never used in production):
 ## 9. Open questions for the architect
 
 1. **Post-quantum witness algorithm (`ML-DSA-44`):** `c2sp.org/tlog-cosignature@v1.1.0` recommends ML-DSA-44 for new deployments. YuCe's operator checkpoints (`audit-sign`, `audit-proof`) and existing `ed25519-dalek` dependency use Ed25519 (`0x01`), and `yuce-verify` targets Node.js built-in `node:crypto` without third-party cryptographic packages. This draft specifies Ed25519 (`0x04`) for v0.3.2 so both `sbgk` and `yuce-verify` stay zero-new-dependency and consistent with operator keys. Question: confirm Ed25519-only for v0.3.2, and decide whether ML-DSA-44 cosignatures belong in a later 0.3.x / 0.4 milestone once Rust and Node standard libraries stabilize ML-DSA support.
-2. **Checkpoint origin prefix for public multi-tenant witnesses:** `c2sp.org/tlog-checkpoint@v1.1.0` recommends (SHOULD) a domain-qualified schema-less URL origin (e.g. `example.org/yuce/<run_id>`). Existing YuCe checkpoints (`sign.rs::origin`) use `yuce/<run_id>` (satisfies MUST). This draft keeps `yuce/<run_id>` to preserve 100% compatibility with v0.2–v0.3.1 checkpoints and quittances. Question: confirm keeping `yuce/<run_id>` in v0.3.2 (with an optional domain prefix deferred until a hosted witness service exists in `yuce-pro`).
+2. **Checkpoint origin prefix for public multi-tenant witnesses:** `c2sp.org/tlog-checkpoint@v1.1.0` recommends (SHOULD) a domain-qualified schema-less URL origin (e.g. `example.org/yuce/<run_id>`). Existing YuCe checkpoints (`sign.rs::origin`) use `yuce/<run_id>` (satisfies MUST). This draft keeps `yuce/<run_id>` to preserve 100% compatibility with v0.2–v0.3.1 checkpoints and quittances. Question: confirm keeping `yuce/<run_id>` in v0.3.2 (with an optional domain prefix deferred until a hosted witness service exists).
 3. **Checkpoint extension lines:** `sign.rs::parse_checkpoint` currently rejects extension lines (strictly 3 lines). This draft preserves that rule. Question: confirm strict 3-line checkpoints for v0.3.2, or allow arbitrary `tlog-checkpoint@v1.1.0` extension lines on input while still emitting 3 lines.

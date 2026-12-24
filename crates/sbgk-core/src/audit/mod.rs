@@ -158,6 +158,22 @@ pub struct RecordView {
     pub body: Value,
 }
 
+impl RecordView {
+    /// Rules 5: a claim on alternatives (`basis_rule: "any"`), which stands while one of its grounds stands.
+    pub fn rests_on_any(&self) -> bool {
+        self.kind == RecordKind::Claim && self.body.get("basis_rule").and_then(Value::as_str) == Some("any")
+    }
+
+    /// Whether the grounds of the record hold it by its rule: every ground, or one for a claim on alternatives.
+    pub fn grounds_hold(&self, mut holds: impl FnMut(&RecordId) -> bool) -> bool {
+        if self.rests_on_any() {
+            self.based_on.iter().any(&mut holds)
+        } else {
+            self.based_on.iter().all(&mut holds)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConceptView {
     pub id: ConceptId,
@@ -226,6 +242,11 @@ pub trait AuditStore {
     /// 0.3.2: the store takes the concept records (`concept`, `definition`, `same_as`, `claim.concept_refs`), as the rules 4 of
     /// the kernel do. The dispatcher reads the lines of those forms only then; under the rules 3 it reads every line as 0.3.1.
     fn concept_records(&self) -> bool {
+        false
+    }
+    /// The store takes the occurrence an observe line names for its quote (`quote_at`), as the rules 5 of the kernel do. The
+    /// dispatcher reads the field only then; under earlier rules the line is the kernel's to refuse.
+    fn quote_occurrences(&self) -> bool {
         false
     }
     fn document_label(&self, id: &str) -> String {

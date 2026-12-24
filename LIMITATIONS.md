@@ -68,12 +68,16 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
 * The research questions are not in the journal: it holds a hash of their set in a few entries, not their text. A server reopened on
   a journal with another `--questions` file takes the work up again for the new set, and `audit-verify` still passes, as it checks
   what the journal holds. Keep the questions file with its journal.
-* **What a withdrawal reaches.** A withdrawal closes text of one document: those bytes wherever they stand in it, in any version.
+* **What a withdrawal reaches.** A whole-text withdrawal closes text of one document: those bytes wherever they stand in it, in any version.
   Every stored quote that overlaps them goes with it, and a new quote that overlaps them is refused, even when most of it is other
-  text. So no claim stays grounded on those bytes of that document. The owner names a stored quote (`audit_revoke`) or the text
-  itself, quoted or not (`audit_withdraw_text`); to withdraw a sentence that repeats in a document, name the sentence, as a quote
+  text. Under `r2r-audit-rules/5` (from 0.3.3), a withdrawal that names `quote_at` (or revoking an observation that named `quote_at` on the
+  current version) closes that byte span of the current version alone and leaves other occurrences of the same text open; if the document
+  later gets new bytes (`put_document`), any single-occurrence withdrawal from an earlier version closes its text whole so withdrawn text
+  cannot return at shifted offsets. So no claim stays grounded on closed bytes of that document. The owner names a stored quote (`audit_revoke`) or the text
+  itself, quoted or not (`audit_withdraw_text`); to withdraw a sentence that repeats in a document, name its occurrence (`quote_at` under
+  `r2r-audit-rules/5`) or a wider unique passage, as a quote
   with its list number closes those bytes and not the other line. The same sentence in another document is another source and
-  is not touched. So a withdrawal can take more than the claims that needed the text: a claim on a wide quote falls when the quote
+  is not touched. So a whole-text withdrawal can take more than the claims that needed the text: a claim on a wide quote falls when the quote
   overlaps the withdrawn bytes, though the rest of the quote still stands, and every place in the document where the same bytes
   stand is closed with them. The text an agent writes is another matter: a later answer can repeat withdrawn content in other
   words, and how often it does is measured, not prevented. A note that a claim lost its later quote speaks for that claim: another record may
@@ -196,8 +200,10 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   binary source has to be put as text (hex or base64) by its owner.
 * **Not with a version map.** A run that pins a version map (`--build-scope versions`) freezes its documents: it takes no new
   source and no new bytes of a known one.
-* **A claim on a claim is still AND.** A claim stands while every ground of it stands; a formula of support (this ground or that
-  one) is not in 0.3.0. A number in a claim that rests on claims only has no quote of its own: the status of a run counts such
+* **A claim on a claim is AND under rules 4, with flat OR (`basis_rule: "any"`) under rules 5.** Under `r2r-audit-rules/4` (0.3.0)
+  a claim stands while every ground of it stands; from 0.3.3, under `r2r-audit-rules/5`, a claim may give `basis_rule: "any"` over
+  at least two distinct grounds so it stands while at least one ground stands. Nested boolean formulas still have to be written as a
+  chain of claims. A number in a claim that rests on claims only has no quote of its own: the status of a run counts such
   claims (`claim_chains`), and nothing checks their arithmetic.
 * **Conflicts and missing keys are read, not refused.** Two active claims of one key with different values (`VALUE_CONFLICT`)
   and a required key no active claim says (`MISSING_REQUIRED_KEY`) are found by the reads `key`, `keys` and `checkpoint`. The
@@ -230,10 +236,11 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   of rules 4: a withdrawal without a reason is accepted there. The Python client sends it when it is given (`revoke` and
   `withdraw_text`, `reason_source_id`, from 0.3.1). What tells a planned change from a withdrawal is the relation `supersedes`,
   not the reason.
-* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.2 checks the bytes of a journal of rules
-  3 or 4 (levels J0 to J3) and recomputes the status rows and the dependency pairs at every seal (J4a); it does not judge the
-  reason of a withdrawal, the meaning of a claim or a context checkpoint. `yuce-verify` 0.2.1 refuses a journal of rules 4 at
-  J2: it does not know the rules the journal names.
+* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.3 checks the bytes of a journal of rules
+  3, 4 or 5 (levels J0 to J3, `SPEC_INDEPENDENT_VERIFIER/10`) and recomputes the status rows and the dependency pairs at every seal
+  (J4a); it does not judge the reason of a withdrawal, the meaning of a claim or a context checkpoint. `yuce-verify` 0.2.1 refuses a
+  journal of rules 4 at J2, and `yuce-verify` 0.3.2 refuses a journal of rules 5 at J2 (`GENESIS_FORMAT`): neither knows a newer
+  rules version than its own.
 * **Measured once, on one laptop, on synthetic journals of rules 4 (0.3.1).** On a journal of 101 000 records, opened in 5.6 s:
   the chains of claims its status counts, 4 ms; the scope of a submission that rests on a chain of 998 claims, under 1 ms; a
   context checkpoint of 51 000 records, 0.15 s to write and 22 ms to read back. With 2 000 readings done, looking for the
@@ -345,6 +352,26 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
 * **Measured on one laptop, on a journal of a few hundred records.** A claim with 64 references to concepts was admitted in
   3 ms against 2.3 ms with one, and a `same_as` with 256 grounds in 5 ms against 2.4 ms with one: each a submission of one line,
   with its write to the journal. Not measured: how these costs grow with the size of a journal.
+
+## Repeated quotes, alternative grounds, and batch stream writes (0.3.3)
+
+* **`quote_at` is an offset of one version.** Under `r2r-audit-rules/5` an observation or a text withdrawal may name the byte
+  offset where its quote starts in the current version of its document. While that version stays current, other occurrences of
+  the same bytes remain open. When `put_document` replaces the document with different bytes, any single-occurrence withdrawal
+  recorded against the earlier version closes its text whole across the document: an offset of the earlier bytes cannot tell
+  which occurrence in the new bytes corresponds to it, so closing whole prevents withdrawn text from returning.
+* **`basis_rule: "any"` is one flat disjunction.** A claim with `basis_rule: "any"` must resolve to at least two distinct
+  grounds; naming the same record twice counts as one ground and is refused. While at least one ground stands, the claim stands
+  and its fallen alternatives appear in `lost_grounds` / `weakened`; `audit-cut export` (`yuce-export/1`, amendment 7 P7-8)
+  exports only the grounds of an `"any"` claim that stand at the seal so withdrawn alternatives do not cross into another
+  party's export. Arbitrary boolean formulas (AND of ORs) require composing separate claims.
+* **`audit-stream batch` durability modes.** `sbgk audit-stream batch` defaults to `--sync batch`: frames are appended in order
+  and synced to disk before their acknowledgements are printed (at batch completion, at intermediate buffer flushes, and
+  fail-closed when any step is refused). A power loss mid-batch before an acknowledgement is printed leaves unsynced frames to
+  normal WAL recovery. Pass `--sync step` when each step must be synced to disk before the next step executes in memory.
+* **256-way copy-on-write state sharding.** Sharding `Arena`, `Engine`, `AuditData`, and `RootCache` into 256 `Arc`-backed
+  buckets with per-transaction dirty tracking removes quadratic map-cloning overhead during long stream and server runs while
+  keeping single-writer concurrency and the WAL, state root, and seal formats unchanged.
 
 ## Off by default, experimental
 

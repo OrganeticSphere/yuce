@@ -286,14 +286,22 @@ fn a_record_written_after_the_seal_needs_a_later_seal() {
 
 #[test]
 fn a_self_contained_quittance_hands_out_no_chunk_that_holds_withdrawn_text() {
-    let r = run("withdrawn", |s, _| {
-        s.withdraw_text("owner", "d", "A third line is withdrawn later.").unwrap();
-    });
-    let refused = build_of(&r, &r.claim, ProofOptions { self_contained: true, with_status: false }).unwrap_err();
-    assert!(refused.message.contains("withdrawn text"), "{}", refused.message);
-    let proof = build_of(&r, &r.claim, ProofOptions::default()).unwrap();
-    assert!(!to_jcs(&proof).contains("A third line"), "an inclusion quittance carries no chunk");
-    verify(&proof, &[], None, None, None).unwrap();
+    let text = "A third line is withdrawn later.";
+    let start = std::str::from_utf8(DOC).unwrap().find(text).unwrap();
+    for pinned in [false, true] {
+        let r = run("withdrawn", |s, _| {
+            if pinned {
+                s.withdraw_text_at("owner", "d", text, start).unwrap();
+            } else {
+                s.withdraw_text("owner", "d", text).unwrap();
+            }
+        });
+        let refused = build_of(&r, &r.claim, ProofOptions { self_contained: true, with_status: false }).unwrap_err();
+        assert!(refused.message.contains("withdrawn text"), "{}", refused.message);
+        let proof = build_of(&r, &r.claim, ProofOptions::default()).unwrap();
+        assert!(!to_jcs(&proof).contains("A third line"), "an inclusion quittance carries no chunk");
+        verify(&proof, &[], None, None, None).unwrap();
+    }
 }
 
 /// Codex review of 3fda096c, S5-01: a model's hypothesis enters no quittance (SPEC_V02_STEP5 section 0): the build refuses one, and

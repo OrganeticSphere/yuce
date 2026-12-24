@@ -3,7 +3,7 @@
   "name": "io.github.OrganeticSphere/yuce",
   "title": "YuCe",
   "description": "Checkable agent memory: claims bound to exact quotes, dropped when the source is withdrawn",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "websiteUrl": "https://github.com/OrganeticSphere/yuce",
   "repository": {
     "url": "https://github.com/OrganeticSphere/yuce",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "organetic-yuce",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

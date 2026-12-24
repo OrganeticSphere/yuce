@@ -34,7 +34,7 @@ def ask(yuce, status, *args):
             return answer
     except (ValueError, KeyError, TypeError):
         pass
-    sys.exit(f"{yuce!r} did not answer {args[0]} as yuce 0.3.2 or later does, no report written:\n{text[:500]}")
+    sys.exit(f"{yuce!r} did not answer {args[0]} as yuce 0.3.3 or later does, no report written:\n{text[:500]}")
 
 
 def program(given):
@@ -60,6 +60,8 @@ def all_records(yuce, wal):
                 "stance": node.get("yuce:stance") or "not recorded",
                 "text": node.get("prov:value") or "",
                 "based_on": [ground.rsplit(":", 1)[1] for ground in node.get("prov:wasDerivedFrom", []) if ":record:" in ground],
+                "start": node.get("yuce:start"),
+                "end": node.get("yuce:end"),
             }
             if "prov:wasQuotedFrom" in node:
                 version = nodes[node["prov:wasQuotedFrom"]]
@@ -86,16 +88,41 @@ def short(record_id):
     return "@" + record_id[:16]
 
 
-def grounds(claim, records, quotes, numbers):
-    """The lines that say what a claim rests on."""
+def span_note(ground, repeated):
+    """Byte range of a pinned/repeated quote when the same words were quoted at more than one place in the same file."""
+    if repeated and ground.get("start") is not None and ground.get("end") is not None:
+        return f" (bytes {ground['start']}..{ground['end']})"
+    return ""
+
+
+def grounds(claim, records, quotes, numbers, repeated, lost=()):
+    """The lines that say what a standing claim currently rests on."""
     lines = []
     for ground_id in claim["based_on"]:
+        if ground_id in lost:
+            continue
         ground = records[ground_id]
         if ground["kind"] == "observe":
             quote = "\n".join("  > " + part for part in plain(ground["text"]).splitlines())
-            lines.append(f"- {name(quotes[ground_id])}, quote `{short(ground_id)}`:\n\n{quote}\n")
+            where = span_note(ground, (quotes[ground_id], ground["text"]) in repeated)
+            lines.append(f"- {name(quotes[ground_id])}, quote `{short(ground_id)}`{where}:\n\n{quote}\n")
         else:
             lines.append(f"- claim {numbers.get(ground_id, '(fell)')}: {line(ground['text'])}")
+    return lines
+
+
+def lost_alternatives(claim, records, quotes, lost):
+    """The alternative grounds a standing `basis_rule: \"any\"` claim lost."""
+    lines = []
+    for ground_id in claim["based_on"]:
+        if ground_id not in lost:
+            continue
+        ground = records[ground_id]
+        if ground["kind"] == "observe":
+            where = span_note(ground, True)
+            lines.append(f"- quote `{short(ground_id)}` from {name(quotes[ground_id])}{where}: \"{line(ground['text'])}\"")
+        else:
+            lines.append(f"- claim `{short(ground_id)}` (lost support): {line(ground['text'])}")
     return lines
 
 
@@ -153,23 +180,45 @@ def main():
 
     standing = [record_id for group in active["groups"] for record_id in group["ids"]]
     rows = [row for row in fallen["rows"] if row["kind"] == "claim"]
+    weakened_rows = [w for w in fallen.get("weakened", []) if w.get("kind") == "claim" and w["id"] in records]
+    weakened = {w["id"]: (set(w.get("lost_grounds", [])), w.get("grounds_standing", 0)) for w in weakened_rows}
     questions = [line(record["text"]) for record in records.values() if record["kind"] == "question"]
     numbers = {record_id: n for n, record_id in enumerate(standing, 1)}
+    quote_places = {}
+    for record_id, record in records.items():
+        if record["kind"] == "observe" and record_id in quotes:
+            key = (quotes[record_id], record["text"])
+            quote_places.setdefault(key, set()).add((record.get("start"), record.get("end")))
+    repeated = {key for key, spans in quote_places.items() if len(spans) > 1}
 
+    weakened_summary = f" Standing claims with lost alternatives (weakened): {len(weakened_rows)}." if weakened_rows else ""
     out = [f"# {line(args.title)}", "",
            f"Journal {name(check['run_id'])}: checked by YuCe, {check['status']}. Claims that stand: {len(standing)}. "
-           f"Claims that lost their support: {len(rows)}. Questions recorded: {len(questions)}.", "",
+           f"Claims that lost their support: {len(rows)}. Questions recorded: {len(questions)}.{weakened_summary}", "",
            "## Claims that stand", ""]
     for record_id in standing:
         claim = records[record_id]
-        out += [f"### {numbers[record_id]}. {line(claim['text'])}", "", f"Stance: {line(claim['stance'])}. Rests on:", "",
-                *grounds(claim, records, quotes, numbers), ""]
+        lost, kept = weakened.get(record_id, (set(), 0))
+        note = f" Weakened: {len(lost)} alternative ground(s) lost, {kept} still standing." if lost else ""
+        out += [f"### {numbers[record_id]}. {line(claim['text'])}", "", f"Stance: {line(claim['stance'])}.{note} Rests on:", "",
+                *grounds(claim, records, quotes, numbers, repeated, lost), ""]
+        if lost:
+            out += ["Lost alternatives:", "", *lost_alternatives(claim, records, quotes, lost), ""]
     out += [] if standing else ["None.", ""]
     out += ["## Claims that lost their support", ""]
     for row in rows:
         claim = records[row["id"]]
         out += [f"### {line(claim['text'])}", "", f"Stance: {line(claim['stance'])}. Lost:", "", *causes(row, records), ""]
     out += [] if rows else ["None.", ""]
+    if weakened_rows:
+        out += ["## Weakened claims (standing on remaining alternatives)", ""]
+        for w in weakened_rows:
+            claim = records[w["id"]]
+            lost, kept = weakened[w["id"]]
+            label = f"claim {numbers[w['id']]}" if w["id"] in numbers else f"claim `{short(w['id'])}`"
+            out += [f"### {label}: {line(claim['text'])}", "",
+                    f"Stance: {line(claim['stance'])}. Grounds still standing: {kept}. Lost alternatives:", "",
+                    *lost_alternatives(claim, records, quotes, lost), ""]
     out += ["## Questions the agent recorded", "", *([f"- question {n}: {text}" for n, text in enumerate(questions, 1)] or ["None."]), "",
             "## How to read this", "",
             "YuCe checked that every quote occurs word for word in the source text it was given, and which claims depend on it. It did not",
@@ -179,7 +228,8 @@ def main():
             "characters.", "",
             f"Journal fingerprint (SHA-256): `{check['wal_sha256']}`, {check['entries']} entries.", ""]
     save(args.out, "\n".join(out))
-    print(f"{args.out}: claims that stand: {len(standing)}, claims that lost their support: {len(rows)}, "
+    weakened_stdout = f", weakened: {len(weakened_rows)}" if weakened_rows else ""
+    print(f"{args.out}: claims that stand: {len(standing)}{weakened_stdout}, claims that lost their support: {len(rows)}, "
           f"questions: {len(questions)}, journal {check['status']}")
 
 

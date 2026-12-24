@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sys
 from collections import Counter
 
@@ -89,7 +90,9 @@ def written(run: pathlib.Path) -> Counter:
     seen = set()
     for line in (run / "calls.jsonl").open(encoding="utf-8"):
         c = json.loads(line)
-        task = str(c.get("call_id", "")).rsplit("-", 1)[0]
+        # a blank answer's retry (`<id>-e<n>`, pilot_ac.EMPTY_ANSWER_RETRIES) belongs to the attempt it retries
+        # and a builder card's re-take (`<card>-t<n>-...`, pilot_ac.BUILDER_CARD_RETAKES) to the card it takes again
+        task = re.sub(r"-t\d+(?=-|$)", "", re.sub(r"-e\d+$", "", str(c.get("call_id", ""))).rsplit("-", 1)[0])
         for v in json_lines(c.get("text")):
             for x in [v, *(op for op in v.get("operations") or [] if isinstance(op, dict))]:
                 if x.get("rel") in EVOLUTION and x.get("kind") in ("relation", "link", "add_link", None):

@@ -28,7 +28,7 @@ Source observations bind legacy engine evidence to a specific document version. 
 
 ## Rules 4 (0.3.0): a journal that takes its sources as they come
 
-A genesis names the rules its journal runs under. A new journal names `r2r-audit-rules/4`; a journal that names `r2r-audit-rules/3` is replayed, and written on, under the rules of 0.2 (`AuditState::set_rules_version` starts a run under them, for the tools of 0.2). The journal format, the root format and the seal format are the same for both.
+A genesis names the rules its journal runs under. A new journal names `r2r-audit-rules/5` (below); a journal that names `r2r-audit-rules/4` or `r2r-audit-rules/3` is replayed, and written on, under its own rules. A journal that names `r2r-audit-rules/3` is replayed, and written on, under the rules of 0.2 (`AuditState::set_rules_version` starts a run under them, for the tools of 0.2). The journal format, the root format and the seal format are the same for both.
 
 Rules 4 are rules 3 with these additions (`state/stream.rs`, read by `vsc.rs`):
 
@@ -74,7 +74,15 @@ The checks of a line run in the order of section 5.2 of the specification, which
 
 None of the three decides anything. A concept never stands. A definition and a `same_as` stand or fall on their grounds, and a `same_as` on its two claims too; none is ever established, none supports an answer, none is an end of a relation or of a link, and a `same_as` makes no link though it has two ends (`RecordKind::is_concept_kind`). The observation report has no row and no counter for them.
 
-The builder's own `add_link` with the relation `same_as` is what it was and is deprecated: it goes with the rules 5.
+The builder's own `add_link` with the relation `same_as` is what it was and is deprecated. The concepts specification named the rules 5 for its removal in 0.3.5; the rules 5 of 9 December 2026 (below) keep it, as the graph builder still proposes such links, and its removal goes with a later version of the rules.
+
+## Rules 5 (9 December 2026): the occurrence a quote names, and a claim on alternatives
+
+Two limits found on outside data (ChronoMedKG 2.5) are closed under `r2r-audit-rules/5`, the rules of a new journal. The journal format, the root format and the seal format are the same; journals of the rules 3 and 4 are replayed as they were, and refuse both fields. `verifier/spec/SPEC_INDEPENDENT_VERIFIER_v3_AMENDMENT7.md` fixes them for the independent verifier (`SPEC_INDEPENDENT_VERIFIER/10`); `yuce-verify` 0.3.2 as released refuses a journal of the rules 5 at its genesis.
+
+- **An observation may name its occurrence** (`quote_at`, the byte offset where the quote starts in the current version of its document). The bytes there must be the quote; a quote that occurs more than once is then taken at that occurrence (`quote_span_at`). A wrong offset is refused (`QUOTE_NOT_FOUND_IN_BYTES`, field `quote_at`) with the spans where the quote does occur. Without the field a repeated quote is refused as before (`AMBIGUOUS_QUOTE_SPAN`, with its candidate spans). The field stays in the body, so it is in the record id.
+- **A withdrawal may name one occurrence** (`revoke_text` with `quote_at`; `sbgk audit-stream withdraw --quote-at`, `audit_withdraw_text` and `audit_withdraw_preview` with `quote_at`). The quotes over that occurrence go, a new quote over it is refused (`EVIDENCE_REVOKED`), and the other occurrences of the text stay open. Withdrawing an observation that named its occurrence (`revoke`) withdraws that occurrence only. Ranges sharing a start are distinct withdrawals. The `withdrawn` leaf `[doc, version, start]` commits to every withdrawn range at that start. When the document gets other bytes, an occurrence withdrawn in an earlier version cannot be told among the new ones: its text closes whole, so nothing withdrawn comes back. Two occurrences whose evidence is the same node (the same chunks at the same offsets) go together. The reading tools count such a withdrawal with the texts withdrawn whole (`withdrawn.texts` and `withdrawn.by_document` of `audit-read status` and `audit_status`), and `audit-read diff` names it in `withdrawn_added` after them, by `doc_id`, `sha256` and `bytes` as a text withdrawn whole and by `version` and `span` besides: two occurrences of one text are two rows, and the withdrawal of an occurrence nobody had quoted is a row too. A text that closes whole when the document gets other bytes is one more row, of a text withdrawn whole.
+- **A claim may rest on alternatives** (`basis_rule: "any"`, at least two distinct grounds; `"all"` is the rule without the field). It stands while one of its grounds stands and falls when all have fallen; what rests on it lives by its own rule. When it is admitted every ground must stand, as for any claim. The sealed status row of such a claim names its fallen grounds while it stands (the only standing row that does); `audit-read record` shows them as `lost_grounds`, and `audit-read fallen` lists such claims as `weakened`, with how many grounds still stand. The observation report is unchanged.
 
 ## Durability and commitments
 

@@ -10,7 +10,7 @@
 use super::persistence::{body_hash, header_hash, header_v3, lower_hex, AuditJournal, FrameFormat, FORMAT_V3, HEADER_KEYS_V3};
 use super::sign::{self, NoteVerifier, OpenedNote, TrustedKey};
 use super::state::{seal_hash, AuditState};
-use super::trees;
+use super::{trees, AuditStore};
 use crate::error::{Code, KResult, KernelError};
 use crate::hash::{sha256, sha256_parts, to_hex, Hash, ZERO_HASH};
 use crate::jcs::to_jcs;
@@ -67,14 +67,6 @@ struct Captured {
     documents: Map<String, Value>,
     evidence: Map<String, Value>,
     status: Option<Vec<Value>>,
-}
-
-/// Every place `needle` occurs in `hay`, overlaps included.
-fn occurrences(hay: &[u8], needle: &[u8]) -> Vec<usize> {
-    if needle.is_empty() || needle.len() > hay.len() {
-        return Vec::new();
-    }
-    hay.windows(needle.len()).enumerate().filter(|(_, w)| *w == needle).map(|(i, _)| i).collect()
 }
 
 fn capture(s: &AuditState, record: &str, opts: ProofOptions) -> KResult<Captured> {
@@ -160,13 +152,11 @@ fn add_quote(s: &AuditState, id: &str, evidence: &Hash, version: &Hash, start: u
         })
         .ok_or_else(|| refuse("record", format!("record {id}: its quote is not where its binding says in {}", node.doc_id)))?;
     let (from, to) = (doc.chunk_starts[first], ends(first + len - 1));
-    for text in s.withdrawn_of(&node.doc_id) {
-        if occurrences(&doc.bytes, text).iter().any(|&o| o < to && o + text.len() > from) {
-            return Err(refuse(
-                "self_contained",
-                format!("record {id}: a chunk of its quote holds withdrawn text of {}; cut an inclusion quittance, which carries no chunk", node.doc_id),
-            ));
-        }
+    if s.closed_spans(&node.doc_id).iter().any(|&(start, end)| start < to && from < end) {
+        return Err(refuse(
+            "self_contained",
+            format!("record {id}: a chunk of its quote holds withdrawn text of {}; cut an inclusion quittance, which carries no chunk", node.doc_id),
+        ));
     }
     let entry = out.documents.entry(to_hex(version)).or_insert_with(|| json!({"chunks": hexes(&doc.chunk_hashes), "pieces": {}}));
     for p in first..first + len {

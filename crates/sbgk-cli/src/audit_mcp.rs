@@ -49,6 +49,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// The order of a summary's claims supplied by the program this command line is built into (`lib.rs`); none in `sbgk`.
+pub(crate) static SUMMARY_ORDER: std::sync::OnceLock<Arc<dyn sbgk_core::audit::directives::SummaryOrder>> = std::sync::OnceLock::new();
+
 const PROTOCOL: &str = "2025-06-18";
 /// The reading tools of 0.2 beyond `audit_status` and `audit_record` (SPEC_V02_STEP3): they never write, not even what the
 /// dispatcher keeps pending (see `reads_only`), and stay open after the run is closed (a preview of a withdrawal then answers with
@@ -566,10 +569,10 @@ fn tool_defs() -> Vec<Value> {
         ),
         t(
             "audit_withdraw_preview",
-            "What a withdrawal would make fall, without writing it: the report audit_fallen would give from the point before it, for audit_revoke (give record) or audit_withdraw_text (give doc_id and exact_quote). Nothing is written; a refusal is the one the withdrawal would get, and a command written later can change the answer.",
+            "What a withdrawal would make fall, without writing it: the report audit_fallen would give from the point before it, for audit_revoke (give record) or audit_withdraw_text (give doc_id and exact_quote, and quote_at for one occurrence). Nothing is written; a refusal is the one the withdrawal would get, and a command written later can change the answer.",
             schema(
                 json!({"record": s("id of an observe record, as for audit_revoke"), "doc_id": s("document id, as for audit_withdraw_text"),
-                        "exact_quote": s("the text, byte for byte"), "limit": {"type": "integer"}}),
+                        "exact_quote": s("the text, byte for byte"), "quote_at": quote_at_schema(), "limit": {"type": "integer"}}),
                 &[],
             ),
         ),
@@ -614,9 +617,9 @@ fn tool_defs() -> Vec<Value> {
         ),
         t(
             "audit_withdraw_text",
-            "Withdraw text of a document, quoted or not, with the effect of audit_revoke.",
+            "Withdraw text of a document, quoted or not, with the effect of audit_revoke: every occurrence of it, or with quote_at (a journal of the rules 5) only the occurrence that starts there.",
             schema(
-                json!({"doc_id": s("document id"), "exact_quote": s("the text, byte for byte"),
+                json!({"doc_id": s("document id"), "exact_quote": s("the text, byte for byte"), "quote_at": quote_at_schema(),
                        "reason_source_id": s("recommended, not required (a journal of the rules 4): the document that is the reason of the withdrawal, put before it")}),
                 &["doc_id", "exact_quote"],
             ),
@@ -1029,10 +1032,16 @@ impl AuditServer {
             },
             "audit_withdraw_text" => match (args.get("doc_id").and_then(|x| x.as_str()), args.get("exact_quote").and_then(|x| x.as_str())) {
                 (Some(doc), Some(text)) => {
+                    let at = match quote_at_arg(args) {
+                        Ok(at) => at,
+                        Err(e) => return e,
+                    };
                     let before = withdrawal_point(&g.state);
-                    let withdrawn = match args.get("reason_source_id").and_then(Value::as_str) {
-                        Some(reason) => g.state.withdraw_text_for(&who.id, doc, text, reason),
-                        None => g.state.withdraw_text(&who.id, doc, text),
+                    let withdrawn = match (args.get("reason_source_id").and_then(Value::as_str), at) {
+                        (Some(reason), Some(at)) => g.state.withdraw_text_at_for(&who.id, doc, text, at, reason),
+                        (None, Some(at)) => g.state.withdraw_text_at(&who.id, doc, text, at),
+                        (Some(reason), None) => g.state.withdraw_text_for(&who.id, doc, text, reason),
+                        (None, None) => g.state.withdraw_text(&who.id, doc, text),
                     };
                     match withdrawn {
                         Ok(also) => withdrawal_answer(&g.state, json!({"status": "REVOKED", "doc_id": doc, "also_revoked": also}), before),
@@ -1257,6 +1266,28 @@ fn withdrawal_answer(state: &AuditState, mut out: Value, (since, before): (usize
     out
 }
 
+/// Rules 5: the schema of `quote_at`, the occurrence of a repeated text a withdrawal names.
+fn quote_at_schema() -> Value {
+    json!({"type": "integer", "minimum": 0,
+           "description": "a journal of the rules 5: the byte offset where the occurrence to withdraw starts in the present version of the document; the other occurrences stay"})
+}
+
+/// Rules 5: `quote_at` if given (null is not given), a whole number from 0.
+fn quote_at_arg(args: &Value) -> Result<Option<usize>, Value> {
+    match args.get("quote_at").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_u64().filter(|&n| n <= sbgk_core::audit::state::MAX_SAFE_INT).and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| {
+            let err = sbgk_core::error::KernelError::new(
+                sbgk_core::error::Code::BadField,
+                "'quote_at' is the byte offset of the start of the quote: a whole number from 0",
+            )
+            .field("quote_at")
+            .expected(json!({"type": "integer", "minimum": 0}));
+            json!({"status": "error", "code": "REFUSED", "error": err.to_json()})
+        }),
+    }
+}
+
 /// `audit_withdraw_preview` (0.2.2): the withdrawal `audit_revoke` (`record`) or `audit_withdraw_text` (`doc_id`, `exact_quote`)
 /// would write, staged and never written, and the report `audit_fallen` would give from the point before it, had it been written
 /// now, with the counts its answer would give; a refusal is the withdrawal's own.
@@ -1268,8 +1299,10 @@ fn withdraw_preview(state: &AuditState, actor: &str, args: &Value) -> Value {
             Ok(r) => state.preview_revoke_observation(actor, &r),
             Err(e) => return e,
         },
-        (None, Some(doc), Some(text)) => match (doc.as_str(), text.as_str()) {
-            (Some(doc), Some(text)) => state.preview_withdraw_text(actor, doc, text),
+        (None, Some(doc), Some(text)) => match (doc.as_str(), text.as_str(), quote_at_arg(args)) {
+            (_, _, Err(e)) => return e,
+            (Some(doc), Some(text), Ok(Some(at))) => state.preview_withdraw_text_at(actor, doc, text, at),
+            (Some(doc), Some(text), Ok(None)) => state.preview_withdraw_text(actor, doc, text),
             _ => return bad_arg("'doc_id' and 'exact_quote' are strings"),
         },
         _ => return bad_arg("give 'record', or 'doc_id' and 'exact_quote'"),
@@ -2999,6 +3032,9 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
     // the control profiles have no links by any path, a reader's relation record included (Codex review of 8023910, SCOPE-01)
     state.set_links_off(!matches!(build_scope, "full" | "versions"));
     let mut dispatch = Dispatcher::new(cfg, questions);
+    if let Some(order) = SUMMARY_ORDER.get() {
+        dispatch.set_summary_order(order.clone());
+    }
     let mut builder = Builder::new(builder_cfg);
     builder.records_only = refiner.is_some();
     dispatch.recover(&state);

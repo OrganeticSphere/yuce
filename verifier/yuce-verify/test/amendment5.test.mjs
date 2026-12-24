@@ -32,15 +32,16 @@ function questionLine() {
   throw new Error("the input has no question with about_record");
 }
 
-// Amendment 5 asked for /7 (0.3.0); amendment 6 replaces it with /8 (0.3.1); the concepts specification with /9 (0.3.2).
-test("P5: the report names the latest spec id (/9) and the version 0.3.2", async () => {
-  assert.equal(yv.SPEC_ID, "SPEC_INDEPENDENT_VERIFIER/9");
-  assert.equal(yv.VERIFIER_VERSION, "0.3.2");
+// Amendment 5 asked for /7 (0.3.0); amendment 6 replaces it with /8 (0.3.1); the concepts specification with /9 (0.3.2);
+// amendment 7 (the rules 5) with /10 (0.3.3).
+test("P5: the report names the latest spec id (/10) and the version 0.3.3", async () => {
+  assert.equal(yv.SPEC_ID, "SPEC_INDEPENDENT_VERIFIER/10");
+  assert.equal(yv.VERIFIER_VERSION, "0.3.3");
   const r = spawnSync(process.execPath, [BUNDLE, "journal", SMALL, "--json"], { cwd: ROOM, encoding: "utf8" });
-  assert.deepEqual(JSON.parse(r.stdout).verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/9", version: "0.3.2" });
+  assert.deepEqual(JSON.parse(r.stdout).verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/10", version: "0.3.3" });
 });
 
-// The release (0.3.2): package.json, its lock file, the report and the banner of the
+// The release (0.3.3): package.json, its lock file, the report and the banner of the
 // built file name one version, the lock file names the license of package.json,
 // and the banner names the delivery of today.
 test("release: package.json, package-lock.json, VERIFIER_VERSION and the banner of dist/yuce-verify.mjs agree", () => {
@@ -55,11 +56,11 @@ test("release: package.json, package-lock.json, VERIFIER_VERSION and the banner 
   assert.ok(pkg.description.endsWith("deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses."), pkg.description);
 });
 
-test("P5-1: a genesis record names the rules 3 or 4, and no other", async () => {
-  assert.deepEqual([...yv.RULES_VERSIONS], ["r2r-audit-rules/3", "r2r-audit-rules/4"]);
+test("P5-1, P7-1: a genesis record names the rules 3, 4 or 5, and no other", async () => {
+  assert.deepEqual([...yv.RULES_VERSIONS], ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5"]);
   assert.equal(FRAMES[0].get("body").get("rules_version"), "r2r-audit-rules/4");
   assert.equal(loadFrames(textOf(readRoom(SMALL)))[0].get("body").get("rules_version"), "r2r-audit-rules/3");
-  for (const rules of ["r2r-audit-rules/5", "r2r-audit-rules/2", "r2r-audit-rules/40", "R2R-AUDIT-RULES/4", "", 4, null, ["r2r-audit-rules/4"]]) {
+  for (const rules of ["r2r-audit-rules/99", "r2r-audit-rules/2", "r2r-audit-rules/40", "R2R-AUDIT-RULES/4", "", 4, null, ["r2r-audit-rules/4"]]) {
     const r = await verify(await mutate((f) => setPath(f, "0.body.rules_version", rules)), { documents: DOCS });
     assert.deepEqual(outcome(r), fail("J2", "GENESIS_FORMAT", 0), JSON.stringify(rules));
   }

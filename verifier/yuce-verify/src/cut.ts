@@ -116,10 +116,13 @@ export function exportEscape(s: string): string {
   return s.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\r", "\\r");
 }
 
-/** Section 2.2: the paragraph of a claim. */
-export function exportParagraph(claim: CascadeRecord, recordOf: (id: string) => CascadeRecord | undefined): string {
+/**
+ * Section 2.2: the paragraph of a claim. Amendment 7, P7-8: only the grounds that stand at the seal (`stands`) are named; a
+ * claim on every ground stands only while all of them do, so this changes no paragraph of the rules 3 and 4.
+ */
+export function exportParagraph(claim: CascadeRecord, recordOf: (id: string) => CascadeRecord | undefined, stands: (id: string) => boolean = () => true): string {
   // In based_on order and without duplicates, each ground at its first place.
-  const grounds = [...new Set(claim.grounds)].map((id) => recordOf(id));
+  const grounds = [...new Set(claim.grounds)].filter(stands).map((id) => recordOf(id));
   const rests = grounds.filter((g) => g !== undefined && g.kind === "claim").map((g) => g!.id);
   const quotes = grounds.filter((g) => g !== undefined && g.obs !== null).map((g) => `[${exportEscape(g!.obs!.docId)}] "${exportEscape(g!.obs!.quote)}"`);
   let p = `Record ${claim.id}: ${exportEscape(claim.text ?? "")}`;
@@ -444,7 +447,16 @@ export async function verifyCut(bundle: CutBundle, adapter: HashAdapter): Promis
           }
           for (const r of named) if (grounded[r.index] !== true) fail("EXPORT_NOT_STANDING", { record: r.id });
           const ordered = [...named].sort((a, b) => a.index - b.index);
-          const canonical = exportText(j.run_id, e.seal_hash, ordered.map((r) => exportParagraph(r, (id) => state.cascade.record(id))));
+          const standsAtSeal = (id: string): boolean => {
+            const g = state.cascade.record(id);
+            return g !== undefined && grounded[g.index] === true;
+          };
+          // a claim that does not stand at the seal is EXPORT_NOT_STANDING already; its paragraph is read as written, every ground named
+          const canonical = exportText(
+            j.run_id,
+            e.seal_hash,
+            ordered.map((r) => exportParagraph(r, (id) => state.cascade.record(id), grounded[r.index] === true ? standsAtSeal : undefined)),
+          );
           const cb = utf8(canonical);
           if (cb.length !== file.length || !cb.every((b, k) => file[k] === b)) fail("EXPORT_MISMATCH");
           fallen = named.filter((r) => state.status.grounded[r.index] !== true).length;

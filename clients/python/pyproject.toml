@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "organetic-yuce"
-version = "0.3.2"
+version = "0.3.3"
 description = "YuCe verifiable audit server (MCP) and Python client"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "Aset Uisin", email = "support@organetic.ai" }]
+authors = [{ name = "Organetic Sphere", email = "support@organetic.ai" }]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = []

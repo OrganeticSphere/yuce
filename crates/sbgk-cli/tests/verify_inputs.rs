@@ -31,5 +31,6 @@ fn the_recorded_journals_keep_their_verdicts_and_a_report_says_what_was_not_chec
             checked += 1;
         }
     }
-    assert_eq!(checked, 23, "every recorded journal");
+    // amendment 7 added valid/rules5-pinned-any.wal
+    assert_eq!(checked, 24, "every recorded journal");
 }

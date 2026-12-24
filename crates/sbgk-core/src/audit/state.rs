@@ -6,6 +6,7 @@
 //! The explicit submission/checkpoint APIs let it keep receipts independently of ephemeral leases and cards.
 
 use super::onto::AuditOntology;
+pub use super::persistence::MAX_SAFE_INT;
 use super::persistence::{AuditJournal, FrameFormat};
 use super::records;
 use super::*;
@@ -56,26 +57,44 @@ const GENESIS_FORMAT_V3: &str = "r2r-audit-genesis/3";
 /// own genesis and never from the kernel that replays it: a claim may rest on a claim; a context checkpoint
 /// (`vsc:checkpoint:<epoch>`) is checked; a withdrawal may name the source that is its reason; a question may name the record it
 /// is about. A journal that names rules 3 is replayed, and written on, under rules 3.
-pub const RULES_VERSION: &str = "r2r-audit-rules/4";
+///
+/// Rules 5 are rules 4 with two additions (09.12.2026): an observation, and a withdrawal of text, may name the occurrence of a
+/// repeated quote by the byte offset of its start (`quote_at`); and a claim may rest on alternatives (`basis_rule: "any"`): it
+/// stands while one of its grounds stands. A journal that names rules 4 is replayed, and written on, under rules 4.
+pub const RULES_VERSION: &str = "r2r-audit-rules/5";
+/// The rules of 0.3.0 to 0.3.2.
+pub const RULES_VERSION_4: &str = "r2r-audit-rules/4";
 /// The rules of 0.2.
 pub const RULES_VERSION_3: &str = "r2r-audit-rules/3";
 /// The rules this kernel replays, oldest first.
-pub const RULES_VERSIONS: [&str; 2] = [RULES_VERSION_3, RULES_VERSION];
+pub const RULES_VERSIONS: [&str; 3] = [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION];
+
+/// Validate that `version` names one of `RULES_VERSIONS` supported by this kernel.
+pub fn validate_rules_version(version: &str) -> KResult<()> {
+    rules_number(version).map(drop).ok_or_else(|| bad("rules_version", format!("this kernel writes {}", rules_list())))
+}
 
 /// The number of the rules a `/3` genesis names; `None` for rules this kernel does not replay.
 fn rules_number(name: &str) -> Option<u8> {
     match name {
         RULES_VERSION_3 => Some(3),
-        RULES_VERSION => Some(4),
+        RULES_VERSION_4 => Some(4),
+        RULES_VERSION => Some(5),
         _ => None,
     }
 }
 
+/// The rules of `RULES_VERSIONS` as a refusal names them: "a, b and c".
+fn rules_list() -> String {
+    let (last, rest) = RULES_VERSIONS.split_last().expect("at least one rules version");
+    format!("{} and {last}", rest.join(", "))
+}
+
 fn rules_name(number: u8) -> &'static str {
-    if number >= 4 {
-        RULES_VERSION
-    } else {
-        RULES_VERSION_3
+    match number {
+        5.. => RULES_VERSION,
+        4 => RULES_VERSION_4,
+        _ => RULES_VERSION_3,
     }
 }
 /// The checkpoint `audit-serve` pins a run's settings in, before any record: some rules read it (the circle readers, the refiner,
@@ -149,6 +168,59 @@ fn doc_name(id: &str) -> KResult<()> {
     Ok(())
 }
 
+/// Static validation of a document id (`doc_name` length bound and identifier rules) prior to opening a WAL.
+pub fn validate_doc_name(id: &str) -> KResult<()> {
+    doc_name(id)?;
+    identifier(id, "doc_id")
+}
+
+/// Static validation of an identifier field (`actor`, `task`, `reason_source_id`, etc.) using the kernel's exact rule.
+pub fn validate_identifier(s: &str, field: &str) -> KResult<()> {
+    identifier(s, field)
+}
+
+/// Static validation of raw document bytes (`<= MAX_DOC_BYTES` and valid UTF-8) using `put_document_with_proof`'s exact rules.
+pub fn validate_doc_bytes(bytes: &[u8]) -> KResult<()> {
+    if bytes.len() > MAX_DOC_BYTES {
+        return Err(bad("document", "document exceeds 16 MiB"));
+    }
+    std::str::from_utf8(bytes).map_err(|_| bad("document", "document must be UTF-8"))?;
+    Ok(())
+}
+
+fn check_quote_at_numbers(v: &Value) -> KResult<()> {
+    let Some(m) = v.as_object() else { return Ok(()) };
+    if let Some(at) = m.get("quote_at").filter(|at| at.is_number() && !super::persistence::safe_integers(at)) {
+        records::offset(at, "quote_at")?;
+    }
+    if let Some(lines) = m.get("lines").and_then(Value::as_array) {
+        for line in lines {
+            if let Some(at) = line.get("quote_at").filter(|at| at.is_number() && !super::persistence::safe_integers(at)) {
+                records::offset(at, "quote_at")?;
+            }
+        }
+    }
+    if let Some(ops) = m.get("operations").and_then(Value::as_array) {
+        for op in ops {
+            check_quote_at_numbers(op)?;
+        }
+    }
+    Ok(())
+}
+
+/// Static validation that every JSON number in `v` is an integer in `0..2^53` (the `/3` journal invariant).
+pub fn validate_safe_integers(v: &Value) -> KResult<()> {
+    check_quote_at_numbers(v)?;
+    if !super::persistence::safe_integers(v) {
+        return Err(bad("command", "a number of a 0.2 journal is an integer from 0 to 2^53-1"));
+    }
+    Ok(())
+}
+
+fn overlaps_closed(span: &Occurrence, closed: &[(usize, usize)]) -> bool {
+    closed.iter().any(|&(c, d)| c < d && span.start < d && c < span.end)
+}
+
 /// The quote rule of an observe record: the document is one of the directive's, the whole document holds the quote byte for byte
 /// exactly once, and that occurrence lies inside the issued byte ranges. One rule for the commit path and for the dispatcher's
 /// read-only diagnostics of a refused answer, which never decide what is stored; the commit path also refuses withdrawn text.
@@ -160,6 +232,16 @@ fn occurrences_around(doc: &[u8], text: &[u8], span: &Occurrence) -> Vec<Occurre
 }
 
 pub fn quote_span(scope: &Scope, doc_id: &str, doc: Option<&[u8]>, quote: &str) -> KResult<Occurrence> {
+    quote_span_with_closed(scope, doc_id, doc, quote, Vec::new)
+}
+
+pub(crate) fn quote_span_with_closed(
+    scope: &Scope,
+    doc_id: &str,
+    doc: Option<&[u8]>,
+    quote: &str,
+    closed: impl FnOnce() -> Vec<(usize, usize)>,
+) -> KResult<Occurrence> {
     if !scope.docs.iter().any(|d| d == doc_id) {
         return Err(bad("doc_id", "document is outside the directive"));
     }
@@ -171,9 +253,11 @@ pub fn quote_span(scope: &Scope, doc_id: &str, doc: Option<&[u8]>, quote: &str) 
     // Legacy bind_evidence itself requires global uniqueness, so preserve that stronger constraint and never
     // select the first match outside or inside a section silently.
     if occurrences.len() != 1 {
+        let closed = closed();
+        let candidates = occurrences.iter().filter(|r| !overlaps_closed(r, &closed)).take(8).map(|r| json!([r.start, r.end])).collect::<Vec<_>>();
         return Err(KernelError::new(Code::AmbiguousQuoteSpan, "quote is ambiguous; submit a unique extension")
             .field("exact_quote")
-            .expected(json!({"candidate_spans":occurrences.iter().take(8).map(|r|json!([r.start,r.end])).collect::<Vec<_>>()})));
+            .expected(json!({"candidate_spans":candidates})));
     }
     let span = occurrences.into_iter().next().expect("one occurrence");
     let inside =
@@ -182,6 +266,55 @@ pub fn quote_span(scope: &Scope, doc_id: &str, doc: Option<&[u8]>, quote: &str) 
         return Err(bad("exact_quote", "quote is outside the issued byte ranges"));
     }
     Ok(span)
+}
+
+/// Rules 5: the span of a quote at the occurrence its line names (`quote_at`, the byte offset of its start in the current
+/// version): the bytes there are the quote, and they lie inside the issued byte ranges. A quote that occurs more than once is
+/// taken at the occurrence named; a wrong offset is refused and the refusal names where the quote occurs.
+pub fn quote_span_at(scope: &Scope, doc_id: &str, doc: Option<&[u8]>, quote: &str, at: usize) -> KResult<Occurrence> {
+    quote_span_at_with_closed(scope, doc_id, doc, quote, at, Vec::new)
+}
+
+pub(crate) fn quote_span_at_with_closed(
+    scope: &Scope,
+    doc_id: &str,
+    doc: Option<&[u8]>,
+    quote: &str,
+    at: usize,
+    closed: impl FnOnce() -> Vec<(usize, usize)>,
+) -> KResult<Occurrence> {
+    if !scope.docs.iter().any(|d| d == doc_id) {
+        return Err(bad("doc_id", "document is outside the directive"));
+    }
+    let bytes = doc.ok_or_else(|| KernelError::new(Code::UnknownDoc, "document was not loaded").field("doc_id"))?;
+    let span = occurrence_at_with_closed(bytes, quote.as_bytes(), at, closed)?;
+    let inside =
+        scope.ranges.is_empty() || scope.ranges.iter().any(|(d, s, e)| d == doc_id && *s <= span.start && span.end <= *e && *s < *e && *e <= bytes.len());
+    if !inside {
+        return Err(bad("quote_at", "quote is outside the issued byte ranges"));
+    }
+    Ok(span)
+}
+
+/// Rules 5: the occurrence of `text` that starts at `at`, or the refusal that names the occurrences there are.
+fn occurrence_at(bytes: &[u8], text: &[u8], at: usize) -> KResult<Occurrence> {
+    occurrence_at_with_closed(bytes, text, at, Vec::new)
+}
+
+fn occurrence_at_with_closed(bytes: &[u8], text: &[u8], at: usize, closed: impl FnOnce() -> Vec<(usize, usize)>) -> KResult<Occurrence> {
+    let end = at.checked_add(text.len()).filter(|e| *e <= bytes.len());
+    if let Some(end) = end.filter(|e| !text.is_empty() && bytes[at..*e] == *text) {
+        return Ok(Occurrence { start: at, end });
+    }
+    let occurrences = find_all(bytes, text);
+    if occurrences.is_empty() {
+        return Err(KernelError::new(Code::QuoteNotFoundInBytes, "quote has no byte-exact occurrence").field("exact_quote"));
+    }
+    let closed = closed();
+    let candidates = occurrences.iter().filter(|r| !overlaps_closed(r, &closed)).take(8).map(|r| json!([r.start, r.end])).collect::<Vec<_>>();
+    Err(KernelError::new(Code::QuoteNotFoundInBytes, "the bytes at quote_at are not the quote: name the offset of one of its occurrences")
+        .field("quote_at")
+        .expected(json!({"candidate_spans": candidates})))
 }
 
 fn string<'a>(v: &'a Value, key: &str) -> KResult<&'a str> {
@@ -294,10 +427,95 @@ impl Outcome {
     }
 }
 
+/// Presentation-only context for filtering `candidate_spans` on client re-reads (`receipt_outcome`).
+/// Never written to the WAL and never hashed into `audit_root`.
+#[derive(Debug, Clone)]
+enum SpanHint {
+    Single { doc_id: String, exact_quote: Option<String> },
+    Batch { results: Vec<(usize, String, Option<String>)>, error: Option<(String, Option<String>)> },
+}
+
+fn has_candidate_spans(err: &KernelError) -> bool {
+    matches!(err.code, Code::AmbiguousQuoteSpan | Code::QuoteNotFoundInBytes)
+        && err.expected_by_kernel.as_object().and_then(|o| o.get("candidate_spans")).is_some_and(Value::is_array)
+}
+
+fn json_error_has_candidate_spans(err: &Value) -> bool {
+    matches!(err.get("code").and_then(Value::as_str), Some("AMBIGUOUS_QUOTE_SPAN" | "QUOTE_NOT_FOUND_IN_BYTES"))
+        && err.get("expected_by_kernel").and_then(Value::as_object).and_then(|o| o.get("candidate_spans")).is_some_and(Value::is_array)
+}
+
+fn line_span_context(line: Option<&Value>) -> Option<(String, Option<String>)> {
+    let line = line?;
+    let doc_id = line.get("doc_id").and_then(Value::as_str)?.to_string();
+    let exact_quote = line.get("exact_quote").and_then(Value::as_str).map(str::to_string);
+    Some((doc_id, exact_quote))
+}
+
+fn operation_span_context(op: Option<&Value>, result: Option<&Value>) -> Option<(String, Option<String>)> {
+    let op = op?;
+    match op.get("kind").and_then(Value::as_str) {
+        Some("submit") => {
+            let line_idx = result?.get("failed_index")?.as_u64().and_then(|i| usize::try_from(i).ok())?;
+            line_span_context(op.get("lines").and_then(Value::as_array).and_then(|a| a.get(line_idx)))
+        }
+        Some("revoke_text") => line_span_context(Some(op)),
+        _ => None,
+    }
+}
+
+fn extract_span_hint(command: &Value, outcome: &Outcome) -> Option<Box<SpanHint>> {
+    match outcome {
+        Outcome::Records(report) => {
+            if !report.error.as_ref().is_some_and(has_candidate_spans) {
+                return None;
+            }
+            let idx = report.failed_index.unwrap_or(0);
+            let (doc_id, exact_quote) = line_span_context(command.get("lines").and_then(Value::as_array).and_then(|a| a.get(idx)))?;
+            Some(Box::new(SpanHint::Single { doc_id, exact_quote }))
+        }
+        Outcome::Error(err) => {
+            if !has_candidate_spans(err) {
+                return None;
+            }
+            let (doc_id, exact_quote) = line_span_context(Some(command))?;
+            Some(Box::new(SpanHint::Single { doc_id, exact_quote }))
+        }
+        Outcome::Value(v) if command.get("kind").and_then(Value::as_str) == Some("batch") => {
+            let ops = command.get("operations").and_then(Value::as_array)?;
+            let mut results = Vec::new();
+            if let Some(res_arr) = v.get("results").and_then(Value::as_array) {
+                for (i, res) in res_arr.iter().enumerate() {
+                    if res.get("error").is_some_and(json_error_has_candidate_spans) {
+                        if let Some((doc_id, exact_quote)) = operation_span_context(ops.get(i), Some(res)) {
+                            results.push((i, doc_id, exact_quote));
+                        }
+                    }
+                }
+            }
+            let error = if v.get("error").is_some_and(json_error_has_candidate_spans) {
+                let idx = v.get("failed_index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+                let op = idx.and_then(|i| ops.get(i));
+                let res = idx.and_then(|i| v.get("results").and_then(Value::as_array).and_then(|a| a.get(i)));
+                operation_span_context(op, res)
+            } else {
+                None
+            };
+            if results.is_empty() && error.is_none() {
+                None
+            } else {
+                Some(Box::new(SpanHint::Batch { results, error }))
+            }
+        }
+        Outcome::Value(_) => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Receipt {
     request_hash: Hash,
     outcome: Outcome,
+    span_hint: Option<Box<SpanHint>>,
 }
 
 #[derive(Debug, Clone)]
@@ -401,6 +619,135 @@ impl<K: Eq + std::hash::Hash + ShardKey + Clone, V: Clone> Sharded<K, V> {
     }
 }
 
+const BTREE_SHARDS: usize = 256;
+
+fn fnv_shard(bytes: &[u8]) -> usize {
+    let mut h: u32 = 2166136261;
+    for &b in bytes {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(16777619);
+    }
+    (h as usize) & (BTREE_SHARDS - 1)
+}
+
+trait BTreeShardKey {
+    fn btree_shard(&self) -> usize;
+}
+
+impl BTreeShardKey for str {
+    fn btree_shard(&self) -> usize {
+        fnv_shard(self.as_bytes())
+    }
+}
+
+impl BTreeShardKey for String {
+    fn btree_shard(&self) -> usize {
+        fnv_shard(self.as_bytes())
+    }
+}
+
+impl BTreeShardKey for (String, String) {
+    fn btree_shard(&self) -> usize {
+        let mut h: u32 = 2166136261;
+        for &b in self.0.as_bytes() {
+            h ^= u32::from(b);
+            h = h.wrapping_mul(16777619);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(16777619);
+        for &b in self.1.as_bytes() {
+            h ^= u32::from(b);
+            h = h.wrapping_mul(16777619);
+        }
+        (h as usize) & (BTREE_SHARDS - 1)
+    }
+}
+
+/// 256-way copy-on-write sharded map: cloning a state copies 256 Arc pointers, and an insert copies only one 1/256th shard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShardedBTree<K, V> {
+    shards: Vec<Arc<BTreeMap<K, V>>>,
+    len: usize,
+}
+
+impl<K, V> Default for ShardedBTree<K, V> {
+    fn default() -> Self {
+        Self { shards: (0..BTREE_SHARDS).map(|_| Arc::new(BTreeMap::new())).collect(), len: 0 }
+    }
+}
+
+impl<K: Ord + Clone + BTreeShardKey, V: Clone> ShardedBTree<K, V> {
+    fn from_iter_entries(iter: impl IntoIterator<Item = (K, V)>) -> Self {
+        let mut out = Self::default();
+        for (k, v) in iter {
+            out.insert(k, v);
+        }
+        out
+    }
+
+    fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Ord + BTreeShardKey + ?Sized,
+    {
+        self.shards[key.btree_shard()].get(key)
+    }
+
+    fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Ord + BTreeShardKey + ?Sized,
+    {
+        self.shards[key.btree_shard()].contains_key(key)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let s = key.btree_shard();
+        if Arc::make_mut(&mut self.shards[s]).insert(key, value).is_none() {
+            self.len += 1;
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &K> {
+        self.shards.iter().flat_map(|s| s.keys())
+    }
+
+    fn iter_unsorted(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.shards.iter().flat_map(|s| s.iter())
+    }
+
+    fn to_btree(&self) -> BTreeMap<K, V> {
+        let mut out = BTreeMap::new();
+        for shard in &self.shards {
+            for (k, v) in shard.iter() {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+}
+
+impl<K, Q, V> std::ops::Index<&Q> for ShardedBTree<K, V>
+where
+    K: Ord + Clone + BTreeShardKey + std::borrow::Borrow<Q>,
+    Q: Ord + BTreeShardKey + ?Sized,
+    V: Clone,
+{
+    type Output = V;
+
+    fn index(&self, key: &Q) -> &V {
+        self.get(key).expect("no entry found for key")
+    }
+}
+
 /// The local names of accepted records by actor and directive, each directive's names behind their own `Arc`: a command that
 /// names records copies the map of directives and the names of its own directive only (0.2.5 stage 3: the names of every record
 /// were copied at each submit). Walked in the order of `(actor, directive, name)`, as the flat map it replaces.
@@ -444,8 +791,8 @@ struct Data {
     run_id: String,
     manifest_hash: Hash,
     source_mode: String,
-    // shared between the copies of a state: one entry per document, changed only when a document is put (0.2.5 stage 3)
-    source_documents: Arc<BTreeMap<String, Value>>,
+    // sharded copy-on-write map: one entry per document, changed only when a document is put
+    source_documents: ShardedBTree<String, Value>,
     ontology: AuditOntology,
     records: Arc<Vec<Arc<RecordView>>>,
     // Derived at the same append as records, including on replay. Neither index is committed.
@@ -465,12 +812,15 @@ struct Data {
     links: BTreeMap<LinkId, LinkView>,
     acceptance_basis: BTreeMap<LinkId, Vec<RecordId>>,
     decisions: Vec<Value>,
-    receipts: BTreeMap<(String, String), Arc<Receipt>>,
+    receipts: ShardedBTree<(String, String), Arc<Receipt>>,
     checkpoints: Arc<BTreeMap<String, Value>>,
     /// The journal's rule, from its genesis; neither this nor `withdrawn` enters `audit_root`: both follow from the genesis and the commands.
     withdrawal_closes_bytes: bool,
     /// The text withdrawn under that rule, by document.
     withdrawn: BTreeMap<String, BTreeSet<Vec<u8>>>,
+    /// Rules 5: the single occurrences withdrawn (`revoke_text` with `quote_at`, or `revoke` of an observation that named its
+    /// occurrence), by document, then by the version and the byte offset of the start, with the bytes of each closed range.
+    withdrawn_at: BTreeMap<String, BTreeMap<(Hash, usize), BTreeSet<Vec<u8>>>>,
     /// Why each quote that went went, written once, by the command that revoked its evidence (SPEC_V02_STEP3 section 6): a later
     /// version of the document or a later withdrawal nearby never rewrites it (Codex review of 2c6864f, S3-01, S3-02). A replay of
     /// the commands writes it again; it enters no root, no frame and no projection.
@@ -671,7 +1021,10 @@ impl Core {
     /// What every staged command ends with, failed or not: the engine root, the receipt, an audit root to compute.
     fn seal(&mut self, actor: &str, id: &str, command: &Value, outcome: &Outcome) {
         self.engine_root = self.session.engine.root();
-        self.data.receipts.insert((actor.into(), id.into()), Arc::new(Receipt { request_hash: request_hash(actor, command), outcome: outcome.clone() }));
+        let span_hint = extract_span_hint(command, outcome);
+        self.data
+            .receipts
+            .insert((actor.into(), id.into()), Arc::new(Receipt { request_hash: request_hash(actor, command), outcome: outcome.clone(), span_hint }));
         if let Some(d) = self.dirty() {
             d.receipts.insert((actor.into(), id.into()));
         }
@@ -731,7 +1084,7 @@ impl Core {
             } else {
                 r.kind != RecordKind::Done
                     && !r.based_on.is_empty()
-                    && r.based_on.iter().all(|b| flags.get(b) == Some(&true))
+                    && r.grounds_hold(|b| flags.get(b) == Some(&true))
                     && r.ends.as_ref().is_none_or(|(a, _, b)| flags.get(a) == Some(&true) && flags.get(b) == Some(&true))
             };
             flags.insert(r.id, active);
@@ -764,7 +1117,7 @@ impl Core {
             let allowed = structural.get(&r.id) == Some(&true)
                 && !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done)
                 && !r.kind.is_concept_kind()
-                && r.based_on.iter().all(|id| proof.get(id) == Some(&true))
+                && r.grounds_hold(|id| proof.get(id) == Some(&true))
                 && r.ends.as_ref().is_none_or(|(a, _, b)| proof.get(a) == Some(&true) && proof.get(b) == Some(&true));
             proof.insert(r.id, allowed);
         }
@@ -827,7 +1180,8 @@ impl Core {
         if r.kind == RecordKind::Observe {
             return (observe, observe);
         }
-        let basis = !r.based_on.is_empty() && r.based_on.iter().all(|b| flags.get(b).is_some_and(|v| v.0));
+        // rules 5: a claim on alternatives stands while one of its grounds stands
+        let basis = !r.based_on.is_empty() && r.grounds_hold(|b| flags.get(b).is_some_and(|v| v.0));
         let endpoints = r.ends.as_ref().is_none_or(|(a, _, b)| flags.get(a).is_some_and(|v| v.0) && flags.get(b).is_some_and(|v| v.0));
         let established_ends = r
             .ends
@@ -950,12 +1304,14 @@ impl Core {
             .collect();
         let locals: Vec<_> = self.data.locals.iter().map(|((a, d, l), r)| json!([a, d, l, to_hex(&r.0)])).collect();
         let mappings: Vec<_> = self.data.mappings.iter().map(|((r, t, c), s)| json!([to_hex(&r.0), t, to_hex(&c.0), s])).collect();
-        let receipts: Vec<_> = self.data.receipts.iter().map(|((a, id), r)| json!([a, id, to_hex(&r.request_hash), r.outcome.value()])).collect();
+        let receipts: Vec<_> =
+            self.data.receipts.to_btree().into_iter().map(|((a, id), r)| json!([a, id, to_hex(&r.request_hash), r.outcome.value()])).collect();
         let ordinals: Vec<_> = self.data.task_ordinals.iter().map(|((a, d), n)| json!([a, d, n])).collect();
         let acceptance: Vec<_> =
             self.data.acceptance_basis.iter().map(|(id, proof)| json!([to_hex(&id.0), proof.iter().map(|r| to_hex(&r.0)).collect::<Vec<_>>()])).collect();
+        let source_documents = self.data.source_documents.to_btree();
         let value = json!({"format":"r2r-audit-state/1","run_id":self.data.run_id,"manifest_hash":to_hex(&self.data.manifest_hash),"source_mode":self.data.source_mode,
-            "source_documents":self.data.source_documents.as_ref(),"ontology":self.data.ontology.to_value(),"records":records,"locals":locals,"ordinals":ordinals,"mappings":mappings,
+            "source_documents":source_documents,"ontology":self.data.ontology.to_value(),"records":records,"locals":locals,"ordinals":ordinals,"mappings":mappings,
             "links":self.data.links.values().map(link_value).collect::<Vec<_>>(),"decisions":self.data.decisions,"acceptance_basis":acceptance,
             "receipts":receipts,"checkpoints":self.data.checkpoints.as_ref()});
         to_jcs(&value)
@@ -1207,6 +1563,9 @@ impl Core {
             }
         }
         let mut based_on = if concept_kind || parsed.based_on.is_empty() { Vec::new() } else { self.basis(&parsed.based_on, actor, directive, observes_only)? };
+        if parsed.kind == RecordKind::Claim && body["basis_rule"] == "any" && based_on.first().is_none_or(|first| based_on.iter().all(|id| id == first)) {
+            return Err(bad("basis_rule", "a claim on alternatives names at least two distinct grounds"));
+        }
         if !based_on.is_empty() {
             body["based_on"] = json!(based_on.iter().map(|x| format!("@{}", to_hex(&x.0))).collect::<Vec<_>>());
         }
@@ -1276,9 +1635,20 @@ impl Core {
         let (doc_id, quote) = if parsed.kind == RecordKind::Observe {
             let doc_id = string(&body, "doc_id")?.to_string();
             let quote = body["exact_quote"].as_str().expect("parser quote").to_string();
-            let span = quote_span(scope, &doc_id, self.session.arena.doc(&doc_id).map(|d| d.bytes.as_slice()), &quote)?;
+            let bytes = self.session.arena.doc(&doc_id).map(|d| d.bytes.as_slice());
+            let span = match parsed.quote_at {
+                Some(at) => quote_span_at(scope, &doc_id, bytes, &quote, at)?,
+                None => quote_span(scope, &doc_id, bytes, &quote)?,
+            };
             let doc = self.session.arena.doc(&doc_id).expect("quote_span found the document");
             let version = doc.version_id;
+            // rules 5: an occurrence withdrawn on its own takes no new quote either
+            if let Some(hit) = self.withdrawn_occurrences(&doc_id, version).into_iter().find(|o| o.start < span.end && span.start < o.end) {
+                return Err(KernelError::new(Code::EvidenceRevoked, "this quote overlaps withdrawn text: quote other text or drop the line")
+                    .field("exact_quote")
+                    .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
+                    .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
+            }
             if let Some(hit) = self
                 .data
                 .withdrawn
@@ -1293,7 +1663,7 @@ impl Core {
                     .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
                     .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
             }
-            // quote_span has already checked scope, global uniqueness and the exact bytes.
+            // quote_span has already checked scope, global uniqueness (or, under rules 5, the occurrence named) and the exact bytes.
             let anchor = self.session.arena.anchor_for_span(&doc_id, span.start, span.end).expect("validated quote span");
             let next_seq = self.session.wal.last_seq + 1;
             let node = self.session.binding_for_anchor(&anchor, quote.len()).map_err(|e| e.with_seq(next_seq))?;
@@ -1447,10 +1817,57 @@ impl Core {
         Ok(())
     }
 
+    /// Whether `id` is proof-admissible, evaluated over only its ancestor cone (identical to `proof_admissibility(&structural_grounding())`
+    /// because every record references only earlier records, without scanning the entire journal per link).
+    fn is_proof_admissible(&self, id: &RecordId, memo: &mut HashMap<RecordId, bool>) -> bool {
+        if let Some(&cached) = memo.get(id) {
+            return cached;
+        }
+        let mut stack: Vec<(RecordId, bool)> = vec![(*id, false)];
+        while let Some((cur, expanded)) = stack.pop() {
+            if memo.contains_key(&cur) {
+                continue;
+            }
+            let Some(r) = self.record(&cur) else {
+                memo.insert(cur, false);
+                continue;
+            };
+            if r.kind == RecordKind::Observe {
+                memo.insert(cur, self.observe_grounded(r));
+                continue;
+            }
+            if matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done) || r.kind.is_concept_kind() || r.based_on.is_empty() {
+                memo.insert(cur, false);
+                continue;
+            }
+            if !expanded {
+                stack.push((cur, true));
+                for g in &r.based_on {
+                    if !memo.contains_key(g) {
+                        stack.push((*g, false));
+                    }
+                }
+                if let Some((a, _, b)) = &r.ends {
+                    if !memo.contains_key(a) {
+                        stack.push((*a, false));
+                    }
+                    if !memo.contains_key(b) {
+                        stack.push((*b, false));
+                    }
+                }
+            } else {
+                let ok = r.grounds_hold(|g| memo.get(g) == Some(&true))
+                    && r.ends.as_ref().is_none_or(|(a, _, b)| memo.get(a) == Some(&true) && memo.get(b) == Some(&true));
+                memo.insert(cur, ok);
+            }
+        }
+        memo.get(id) == Some(&true)
+    }
+
     fn add_link(&mut self, by: &str, from: &RecordId, rel: &str, to: &RecordId, basis: &[RecordId]) -> KResult<LinkView> {
         self.validate_link_ends(from, rel, to)?;
-        let proof = self.proof_admissibility(&self.structural_grounding());
-        if basis.is_empty() || basis.iter().any(|b| proof.get(b) != Some(&true)) {
+        let mut memo = HashMap::new();
+        if basis.is_empty() || basis.iter().any(|b| !self.is_proof_admissible(b, &mut memo)) {
             return Err(bad("basis", "link basis must be nonempty and currently grounded"));
         }
         let id = LinkId(sha256_parts(&[b"R2R-AUDIT-LINK/1", to_jcs(&json!([to_hex(&from.0), rel, to_hex(&to.0)])).as_bytes()]));
@@ -1526,6 +1943,8 @@ pub struct AuditState {
     /// The key that signs each new seal and the folder its checkpoints go to (SPEC_V02_STEP4), and the seals left unsigned.
     signer: Option<(super::sign::NoteSigner, PathBuf)>,
     sign_failures: Vec<(usize, String)>,
+    /// Whether each WAL frame calls `sync_data()` immediately (default `true`). Batch callers may defer sync until `sync_wal()`.
+    sync_each_frame: bool,
 }
 
 /// What `AuditState::verify` read: the bytes (a torn tail included), the complete frames among them, their SHA-256 and the
@@ -1603,7 +2022,7 @@ fn genesis_v3_meta(genesis: &Value) -> KResult<GenesisMeta> {
     }
     let rules_version = match genesis["rules_version"].as_str().and_then(rules_number) {
         Some(number) => rules_name(number),
-        None => return Err(bad("rules_version", format!("this kernel replays {}; the journal names another", RULES_VERSIONS.join(" and ")))),
+        None => return Err(bad("rules_version", format!("this kernel replays {}; the journal names another", rules_list()))),
     };
     for (key, want) in [("state_root_format", state_root::ROOT_FORMAT), ("seal_format", SEAL_FORMAT)] {
         if genesis[key] != want {
@@ -1655,8 +2074,8 @@ impl AuditState {
                     run_id: "unbound".into(),
                     manifest_hash: ZERO_HASH,
                     source_mode: "opaque".into(),
-                    source_documents: Arc::new(
-                        docs.iter().map(|(id, bytes)| (id.clone(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&sha256(bytes))}))).collect(),
+                    source_documents: ShardedBTree::from_iter_entries(
+                        docs.iter().map(|(id, bytes)| (id.clone(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&sha256(bytes))}))),
                     ),
                     ontology,
                     records: Arc::default(),
@@ -1672,14 +2091,15 @@ impl AuditState {
                     links: BTreeMap::new(),
                     acceptance_basis: BTreeMap::new(),
                     decisions: Vec::new(),
-                    receipts: BTreeMap::new(),
+                    receipts: ShardedBTree::default(),
                     checkpoints: Arc::default(),
                     withdrawal_closes_bytes: true,
                     withdrawn: BTreeMap::new(),
+                    withdrawn_at: BTreeMap::new(),
                     fates: BTreeMap::new(),
                     stored_scopes: Arc::default(),
                     closed: false,
-                    rules: 4,
+                    rules: 5,
                     claims_by_key: Sharded::default(),
                     replaced_docs: Arc::default(),
                 },
@@ -1696,6 +2116,7 @@ impl AuditState {
             seals: Vec::new(),
             signer: None,
             sign_failures: Vec::new(),
+            sync_each_frame: true,
         })
     }
 
@@ -1714,6 +2135,7 @@ impl AuditState {
     /// A new run without a journal yet: everything the server checks before the genesis is written (`start_journal`).
     fn prepare_run(base_ontology: &Value, docs: &[(String, Vec<u8>)], run_id: &str, manifest_hash: Hash) -> KResult<Self> {
         identifier(run_id, "run_id")?;
+        records::check_value_no_reserved_serde_keys(base_ontology)?;
         let mut state = Self::new(base_ontology, docs)?;
         state.core.data.run_id = run_id.into();
         state.core.data.manifest_hash = manifest_hash;
@@ -1735,6 +2157,11 @@ impl AuditState {
     fn begin_v3(&mut self, spec: &GenesisSpec) -> KResult<()> {
         if !spec.questions.is_array() {
             return Err(bad("questions", "the questions of a run are an array"));
+        }
+        records::check_value_no_reserved_serde_keys(&spec.questions)?;
+        records::check_value_no_reserved_serde_keys(&spec.settings)?;
+        if let Some(m) = spec.operator_meta.as_ref() {
+            records::check_value_no_reserved_serde_keys(m)?;
         }
         if spec.operator_meta.as_ref().is_some_and(|m| !m.is_object() || to_jcs(m).len() > MAX_OPERATOR_META_BYTES) {
             return Err(bad("operator_meta", format!("operator_meta is an object of at most {MAX_OPERATOR_META_BYTES} bytes")));
@@ -1777,8 +2204,9 @@ impl AuditState {
     /// first formats' (a scratch copy of an old journal's state, `replay_prefixes`).
     fn attach_new_journal(&mut self, path: &Path, base_ontology: &Value) -> KResult<()> {
         let container = build_container(&mut self.core.session);
+        let source_documents = self.core.data.source_documents.to_btree();
         let mut genesis = json!({"run_id":self.core.data.run_id,"manifest_hash":to_hex(&self.core.data.manifest_hash),"source_mode":self.core.data.source_mode,"base_ontology":base_ontology,
-            "source_documents":self.core.data.source_documents.as_ref(),
+            "source_documents":source_documents,
             "engine_container_hex":to_hex(&container),"engine_root":to_hex(&self.engine_root()),"audit_root":to_hex(&self.audit_root())});
         self.journal = Some(match &self.genesis {
             Some(meta) => {
@@ -1789,11 +2217,11 @@ impl AuditState {
                 genesis["questions"] = meta.questions.clone();
                 genesis["settings_hash"] = json!(to_hex(&meta.settings_hash));
                 genesis["operator_meta"] = meta.operator_meta.clone().unwrap_or(Value::Null);
-                AuditJournal::create(path, &genesis, FrameFormat::V3, Some(&super::trees::records_root(&[])))?
+                AuditJournal::create_with_sync(path, &genesis, FrameFormat::V3, Some(&super::trees::records_root(&[])), self.sync_each_frame)?
             }
             None => {
                 genesis["format"] = json!(if self.core.data.withdrawal_closes_bytes { GENESIS_FORMAT } else { GENESIS_FORMAT_EXACT_SPAN });
-                AuditJournal::create(path, &genesis, FrameFormat::V2, None)?
+                AuditJournal::create_with_sync(path, &genesis, FrameFormat::V2, None, self.sync_each_frame)?
             }
         });
         self.frames = self.journal.as_ref().map(|j| vec![j.head()]).unwrap_or_default();
@@ -1823,7 +2251,7 @@ impl AuditState {
         let sources = super::sources::prepare(manifest_bytes, selected)?;
         let mut state = Self::prepare_run(base_ontology, &sources.docs, run_id, sources.manifest_hash)?;
         state.core.data.source_mode = "git_manifest".into();
-        state.core.data.source_documents = Arc::new(sources.identities);
+        state.core.data.source_documents = ShardedBTree::from_iter_entries(sources.identities);
         Ok(state)
     }
 
@@ -1893,13 +2321,28 @@ impl AuditState {
         rules_name(self.core.data.rules)
     }
 
+    /// Read-only peek of frame 0's `rules_version` to check whether an existing WAL enables concept records (`rules >= 4`),
+    /// without opening the file for writing, locking, or truncating a torn tail.
+    pub fn peek_concept_records(path: &Path) -> Option<bool> {
+        use std::io::{BufRead, BufReader, Read};
+        let file = std::fs::File::open(path).ok()?;
+        let mut reader = BufReader::new(file.take(super::persistence::MAX_FRAME_BYTES as u64));
+        let mut first_line = String::new();
+        if reader.read_line(&mut first_line).ok()? == 0 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(first_line.trim()).ok()?;
+        let rv = v.get("body").and_then(|b| b.get("rules_version")).and_then(Value::as_str)?;
+        rules_number(rv).map(|n| n >= 4)
+    }
+
     /// Start a prepared run under other rules than the newest (`RULES_VERSIONS`), for a journal that the tools of an earlier
     /// version must read: its genesis names them, and every command is judged by them. Only before the journal is started.
     pub fn set_rules_version(&mut self, version: &str) -> KResult<()> {
         if self.journal.is_some() || self.pending_base.is_none() {
             return Err(bad("rules_version", "the rules of a run are chosen before its journal is started"));
         }
-        self.core.data.rules = rules_number(version).ok_or_else(|| bad("rules_version", format!("this kernel writes {}", RULES_VERSIONS.join(" and "))))?;
+        self.core.data.rules = rules_number(version).ok_or_else(|| bad("rules_version", format!("this kernel writes {}", rules_list())))?;
         Ok(())
     }
 
@@ -2105,6 +2548,24 @@ impl AuditState {
         kinds.into_iter()
     }
 
+    /// Rules 5: the claims on alternatives that stand with a ground fallen, in record order, each with the grounds that fell.
+    pub(super) fn weakened_rows(&self) -> Vec<(RecordId, Vec<RecordId>)> {
+        if self.core.data.rules < 5 {
+            return Vec::new();
+        }
+        let flags = self.core.support_flags();
+        let stands = |id: &RecordId| flags.get(id).is_some_and(|f| f.0);
+        let any_of = self.core.data.records.iter().filter(|r| r.rests_on_any() && stands(&r.id));
+        any_of
+            .filter_map(|r| {
+                let mut lost: Vec<RecordId> = r.based_on.iter().filter(|g| !stands(g)).copied().collect();
+                lost.sort_unstable();
+                lost.dedup();
+                (!lost.is_empty()).then_some((r.id, lost))
+            })
+            .collect()
+    }
+
     pub(super) fn ungrounded_rows(&self) -> Vec<super::read::Row> {
         let flags = self.core.support_flags();
         let standing = self.core.standing_flags();
@@ -2141,11 +2602,6 @@ impl AuditState {
         out
     }
 
-    /// The texts withdrawn from a document: a quittance never hands them out.
-    pub(super) fn withdrawn_of(&self, doc_id: &str) -> Vec<&[u8]> {
-        self.core.data.withdrawn.get(doc_id).into_iter().flatten().map(Vec::as_slice).collect()
-    }
-
     /// The documents whose current text holds one of `terms`, case aside: whether the `about` of a question names anything in the
     /// run's documents. A question whose terms no document holds loses its answer in silence (the architect, 11.11.2026), so the
     /// server says so; a document whose text the run does not hold counts as not holding them.
@@ -2172,6 +2628,17 @@ impl AuditState {
     /// The withdrawn texts: document, SHA-256 and length of each, never the text (the reading tools name a withdrawal by these).
     pub fn withdrawn_texts(&self) -> Vec<(String, Hash, usize)> {
         self.core.data.withdrawn.iter().flat_map(|(doc, texts)| texts.iter().map(move |t| (doc.clone(), sha256(t), t.len()))).collect()
+    }
+
+    /// Rules 5: the occurrences withdrawn on their own, which `withdrawn_texts` does not hold: the document, the version the
+    /// occurrence was withdrawn in and the byte where it starts, then the SHA-256 and the length of its text, never the text.
+    /// In the order of the documents, their versions and the bytes; two ranges that start at one byte are two of them.
+    pub fn withdrawn_occurrences(&self) -> Vec<(String, Hash, usize, Hash, usize)> {
+        let at = self.core.data.withdrawn_at.iter();
+        at.flat_map(|(doc, at)| {
+            at.iter().flat_map(move |((version, start), texts)| texts.iter().map(move |t| (doc.clone(), *version, *start, sha256(t), t.len())))
+        })
+        .collect()
     }
 
     /// Where an observation's quote is bound (document, version, bytes, whether that version is the document's current one) and,
@@ -2277,6 +2744,7 @@ impl AuditState {
                     seals: Vec::new(),
                     signer: None,
                     sign_failures: Vec::new(),
+                    sync_each_frame: true,
                 };
                 copy.attach_new_journal(&scratch(n, k), &genesis["base_ontology"])?;
                 visit(n, copy);
@@ -2352,13 +2820,12 @@ impl AuditState {
         if !matches!(state.core.data.source_mode.as_str(), "opaque" | "git_manifest") {
             return Err(bad("source_mode", "unsupported source identity mode"));
         }
-        state.core.data.source_documents = Arc::new(
+        state.core.data.source_documents = ShardedBTree::from_iter_entries(
             genesis["source_documents"]
                 .as_object()
                 .ok_or_else(|| bad("source_documents", "genesis must bind source identities"))?
                 .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+                .map(|(k, v)| (k.clone(), v.clone())),
         );
         let hex = genesis["engine_container_hex"].as_str().ok_or_else(|| bad("wal", "missing engine genesis"))?;
         let container = decode_hex(hex)?;
@@ -2584,8 +3051,8 @@ impl AuditState {
             return Prior::Other;
         }
         Prior::Same(match &receipt.outcome {
-            Outcome::Value(v) => Ok(v.clone()),
-            Outcome::Error(e) => Err(e.clone()),
+            Outcome::Value(v) => Ok(self.filter_batch_value(v.clone(), operations)),
+            Outcome::Error(e) => Err(self.filter_command_error(&command, e.clone())),
             Outcome::Records(_) => Err(bad("command", "unexpected outcome")),
         })
     }
@@ -2610,7 +3077,7 @@ impl AuditState {
     /// a folder says yes while its documents are those of the start, also when one changed and came back. A run of the library may
     /// hold any value there, and then says no from the start.
     pub fn docs_set_matches(&self) -> bool {
-        let documents = &self.core.data.source_documents;
+        let documents = self.core.data.source_documents.to_btree();
         let pairs = documents.iter().map(|(id, identity)| (id.as_str(), identity["raw_sha256"].as_str().unwrap_or_default()));
         self.core.data.manifest_hash == super::sources::docs_set_hash(pairs)
     }
@@ -2641,13 +3108,143 @@ impl AuditState {
         ids
     }
     /// Read-only: the stored outcome under `(actor, id)`, whatever request produced it, as `submit_operations_id` returned it
-    /// (an error outcome as `{"error": ...}`).
+    /// (an error outcome as `{"error": ...}`). Client-facing `candidate_spans` are filtered on the returned copy without
+    /// altering the canonical receipt hashed into `audit_root`.
     pub fn receipt_outcome(&self, id: &str, actor: &str) -> Option<Value> {
         self.core.data.receipts.get(&(actor.into(), id.into())).map(|r| match &r.outcome {
-            Outcome::Value(v) => v.clone(),
-            Outcome::Error(e) => json!({"error": e.to_json()}),
-            other => other.value(),
+            Outcome::Value(v) => {
+                let mut out = v.clone();
+                if let Some(SpanHint::Batch { results, error }) = r.span_hint.as_deref() {
+                    if let Some(res_arr) = out.get_mut("results").and_then(Value::as_array_mut) {
+                        for (i, doc_id, exact_quote) in results {
+                            if let Some(err) = res_arr.get_mut(*i).and_then(|entry| entry.get_mut("error")) {
+                                self.filter_candidate_spans_in_json_error(err, doc_id, exact_quote.as_deref());
+                            }
+                        }
+                    }
+                    if let Some((doc_id, exact_quote)) = error {
+                        if let Some(err) = out.get_mut("error") {
+                            self.filter_candidate_spans_in_json_error(err, doc_id, exact_quote.as_deref());
+                        }
+                    }
+                }
+                out
+            }
+            Outcome::Error(e) => {
+                let filtered = match r.span_hint.as_deref() {
+                    Some(SpanHint::Single { doc_id, exact_quote }) => self.filter_candidate_spans_in_error(e.clone(), doc_id, exact_quote.as_deref()),
+                    _ => e.clone(),
+                };
+                json!({"error": filtered.to_json()})
+            }
+            Outcome::Records(rep) => {
+                let mut rep = rep.clone();
+                if let Some(SpanHint::Single { doc_id, exact_quote }) = r.span_hint.as_deref() {
+                    rep.error = rep.error.map(|err| self.filter_candidate_spans_in_error(err, doc_id, exact_quote.as_deref()));
+                }
+                Outcome::Records(rep).value()
+            }
         })
+    }
+
+    fn live_candidate_spans(&self, doc_id: &str, exact_quote: Option<&str>, existing: &[Value]) -> Vec<Value> {
+        let closed = self.core.closed_spans(doc_id);
+        if let (Some(doc), Some(quote)) = (self.core.session.arena.doc(doc_id), exact_quote.filter(|q| !q.is_empty())) {
+            return find_all(&doc.bytes, quote.as_bytes())
+                .into_iter()
+                .filter(|r| !overlaps_closed(r, &closed))
+                .take(8)
+                .map(|r| json!([r.start, r.end]))
+                .collect();
+        }
+        existing
+            .iter()
+            .filter(|span| {
+                let Some(pair) = span.as_array().filter(|a| a.len() == 2) else { return true };
+                let (Some(start), Some(end)) = (pair[0].as_u64().and_then(|n| usize::try_from(n).ok()), pair[1].as_u64().and_then(|n| usize::try_from(n).ok()))
+                else {
+                    return true;
+                };
+                !overlaps_closed(&Occurrence { start, end }, &closed)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn doc_has_withdrawals(&self, doc_id: &str) -> bool {
+        self.core.data.withdrawn.get(doc_id).is_some_and(|s| !s.is_empty()) || self.core.data.withdrawn_at.get(doc_id).is_some_and(|m| !m.is_empty())
+    }
+
+    fn filter_candidate_spans_in_error(&self, mut err: KernelError, doc_id: &str, exact_quote: Option<&str>) -> KernelError {
+        if !has_candidate_spans(&err) || !self.doc_has_withdrawals(doc_id) {
+            return err;
+        }
+        let filtered =
+            err.expected_by_kernel.get("candidate_spans").and_then(Value::as_array).map(|existing| self.live_candidate_spans(doc_id, exact_quote, existing));
+        if let (Some(obj), Some(candidates)) = (err.expected_by_kernel.as_object_mut(), filtered) {
+            obj.insert("candidate_spans".into(), json!(candidates));
+        }
+        err
+    }
+
+    fn filter_candidate_spans_in_json_error(&self, err: &mut Value, doc_id: &str, exact_quote: Option<&str>) {
+        if !json_error_has_candidate_spans(err) || !self.doc_has_withdrawals(doc_id) {
+            return;
+        }
+        let filtered = err
+            .get("expected_by_kernel")
+            .and_then(|e| e.get("candidate_spans"))
+            .and_then(Value::as_array)
+            .map(|existing| self.live_candidate_spans(doc_id, exact_quote, existing));
+        if let (Some(obj), Some(candidates)) = (err.get_mut("expected_by_kernel").and_then(Value::as_object_mut), filtered) {
+            obj.insert("candidate_spans".into(), json!(candidates));
+        }
+    }
+
+    fn filter_submit_report(&self, mut report: SubmitReport, lines: &[Value]) -> SubmitReport {
+        if let Some(err) = report.error.take() {
+            let idx = report.failed_index.unwrap_or(0);
+            report.error = Some(match line_span_context(lines.get(idx)) {
+                Some((doc_id, exact_quote)) => self.filter_candidate_spans_in_error(err, &doc_id, exact_quote.as_deref()),
+                None => err,
+            });
+        }
+        report
+    }
+
+    fn filter_command_error(&self, command: &Value, err: KernelError) -> KernelError {
+        if !has_candidate_spans(&err) {
+            return err;
+        }
+        match operation_span_context(Some(command), None) {
+            Some((doc_id, exact_quote)) => self.filter_candidate_spans_in_error(err, &doc_id, exact_quote.as_deref()),
+            None => err,
+        }
+    }
+
+    fn filter_batch_value(&self, mut value: Value, operations: &[Value]) -> Value {
+        if let Some(res_arr) = value.get_mut("results").and_then(Value::as_array_mut) {
+            for (i, res) in res_arr.iter_mut().enumerate() {
+                if res.get("error").is_some_and(json_error_has_candidate_spans) {
+                    if let Some((doc_id, exact_quote)) = operation_span_context(operations.get(i), Some(res)) {
+                        if let Some(err) = res.get_mut("error") {
+                            self.filter_candidate_spans_in_json_error(err, &doc_id, exact_quote.as_deref());
+                        }
+                    }
+                }
+            }
+        }
+        if value.get("error").is_some_and(json_error_has_candidate_spans) {
+            let idx = value.get("failed_index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+            let ctx = idx.and_then(|i| {
+                let res = value.get("results").and_then(Value::as_array).and_then(|a| a.get(i));
+                operation_span_context(operations.get(i), res)
+            });
+            if let (Some((doc_id, exact_quote)), Some(err)) = (ctx, value.get_mut("error")) {
+                self.filter_candidate_spans_in_json_error(err, &doc_id, exact_quote.as_deref());
+            }
+        }
+        value
     }
     /// The run's namespace, fixed by the genesis: run id, corpus manifest hash and source mode.
     pub fn run_namespace(&self) -> Hash {
@@ -2726,12 +3323,11 @@ impl AuditState {
     fn check_command(&self, actor: &str, id: &str, command: &Value) -> KResult<()> {
         identifier(actor, "actor")?;
         identifier(id, "submission_id")?;
+        records::check_value_no_reserved_serde_keys(command)?;
         if self.is_v3() {
             kernel_id(actor, id, command)?;
             // nothing is written that a `/3` journal refuses on replay (SPEC_V02_STEP2 section 1)
-            if !super::persistence::safe_integers(command) {
-                return Err(bad("command", "a number of a 0.2 journal is an integer from 0 to 2^53-1"));
-            }
+            validate_safe_integers(command)?;
         }
         Ok(())
     }
@@ -2772,7 +3368,25 @@ impl AuditState {
             seals: Vec::new(),
             signer: None,
             sign_failures: Vec::new(),
+            sync_each_frame: self.sync_each_frame,
         }
+    }
+
+    /// Control whether each WAL frame calls `sync_data()` immediately (`true`, default) or defers durability until `sync_wal()`.
+    /// Callers using `false` MUST buffer acknowledgements until `sync_wal()` returns `Ok(())`.
+    pub fn set_sync_each_frame(&mut self, sync: bool) {
+        self.sync_each_frame = sync;
+        if let Some(journal) = self.journal.as_mut() {
+            journal.set_sync_each_frame(sync);
+        }
+    }
+
+    /// Flush all written WAL frames to durable storage (`File::sync_data`). On failure the writer is poisoned.
+    pub fn sync_wal(&mut self) -> KResult<()> {
+        if let Some(journal) = self.journal.as_mut() {
+            journal.sync_wal()?;
+        }
+        Ok(())
     }
 
     /// The state after a new command, staged on a copy of this one and not written, with the command's outcome: what `commit`
@@ -2812,7 +3426,7 @@ impl AuditState {
         let id = self.auto_id(actor, &command);
         match self.commit(actor, &id, &command)? {
             Outcome::Value(v) => Ok(v),
-            Outcome::Error(e) => Err(e),
+            Outcome::Error(e) => Err(self.filter_command_error(&command, e)),
             Outcome::Records(_) => Err(bad("command", "unexpected records outcome")),
         }
     }
@@ -2837,7 +3451,7 @@ impl AuditState {
         };
         match outcome {
             Outcome::Value(v) => Ok((next, v)),
-            Outcome::Error(e) => Err(e),
+            Outcome::Error(e) => Err(self.filter_command_error(command, e)),
             Outcome::Records(_) => Err(bad("command", "unexpected records outcome")),
         }
     }
@@ -2847,6 +3461,12 @@ impl AuditState {
     /// a refusal is the one `withdraw_text` would give. A command written after the preview can change what a withdrawal does.
     pub fn preview_withdraw_text(&self, actor: &str, doc_id: &str, text: &str) -> KResult<(AuditState, u64)> {
         let (next, value) = self.preview_value(actor, &json!({"kind":"revoke_text","doc_id":doc_id,"exact_quote":text}))?;
+        Ok((next, value["also_revoked"].as_u64().unwrap_or(0)))
+    }
+
+    /// Rules 5: `preview_withdraw_text` for one occurrence, the one that starts at the byte offset `at` of the present version.
+    pub fn preview_withdraw_text_at(&self, actor: &str, doc_id: &str, text: &str, at: usize) -> KResult<(AuditState, u64)> {
+        let (next, value) = self.preview_value(actor, &json!({"kind":"revoke_text","doc_id":doc_id,"exact_quote":text,"quote_at":at}))?;
         Ok((next, value["also_revoked"].as_u64().unwrap_or(0)))
     }
 
@@ -2860,7 +3480,7 @@ impl AuditState {
         let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"lines":lines});
         let command = self.version_submit_command(id, actor, command);
         match self.commit(actor, id, &command) {
-            Ok(Outcome::Records(r)) => r,
+            Ok(Outcome::Records(r)) => self.filter_submit_report(r, lines),
             Ok(Outcome::Error(e)) | Err(e) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
             Ok(Outcome::Value(_)) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(bad("command", "unexpected outcome")) },
         }
@@ -2872,7 +3492,7 @@ impl AuditState {
         let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":lines});
         let command = self.version_submit_command(id, actor, command);
         match self.commit(actor, id, &command) {
-            Ok(Outcome::Records(r)) => r,
+            Ok(Outcome::Records(r)) => self.filter_submit_report(r, lines),
             Ok(Outcome::Error(e)) | Err(e) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
             _ => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(bad("command", "unexpected outcome")) },
         }
@@ -2885,12 +3505,10 @@ impl AuditState {
         let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":lines});
         let command = self.version_submit_command(id, actor, command);
         if self.is_v3() {
-            if let Some(bad_i) = lines.iter().position(|v| !super::persistence::safe_integers(v)) {
-                return SubmitReport {
-                    accepted: Vec::new(),
-                    failed_index: Some(bad_i),
-                    error: Some(bad("command", "a number of a 0.2 journal is an integer from 0 to 2^53-1")),
-                };
+            for (bad_i, line) in lines.iter().enumerate() {
+                if let Err(err) = validate_safe_integers(line) {
+                    return SubmitReport { accepted: Vec::new(), failed_index: Some(bad_i), error: Some(err) };
+                }
             }
         }
         if let Err(e) = self.check_command(actor, id, &command) {
@@ -2913,7 +3531,7 @@ impl AuditState {
             },
         };
         match outcome {
-            Outcome::Records(r) => r,
+            Outcome::Records(r) => self.filter_submit_report(r, lines),
             Outcome::Error(e) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
             _ => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(bad("command", "unexpected outcome")) },
         }
@@ -2935,8 +3553,8 @@ impl AuditState {
     pub fn submit_operations_id(&mut self, id: &str, actor: &str, operations: &[Value], checkpoint: Option<Value>) -> KResult<Value> {
         let command = json!({"kind":"batch","operations":operations,"checkpoint":checkpoint});
         match self.commit(actor, id, &command)? {
-            Outcome::Value(v) => Ok(v),
-            Outcome::Error(e) => Err(e),
+            Outcome::Value(v) => Ok(self.filter_batch_value(v, operations)),
+            Outcome::Error(e) => Err(self.filter_command_error(&command, e)),
             _ => Err(bad("command", "unexpected outcome")),
         }
     }
@@ -2968,6 +3586,13 @@ impl AuditState {
     /// Withdraws text of a document, quoted or not; the count is of the stored quotes that went with it.
     pub fn withdraw_text(&mut self, actor: &str, doc_id: &str, text: &str) -> KResult<u64> {
         let value = self.value_command(actor, json!({"kind":"revoke_text","doc_id":doc_id,"exact_quote":text}))?;
+        Ok(value["also_revoked"].as_u64().unwrap_or(0))
+    }
+
+    /// Rules 5: withdraws one occurrence of text of a document, the one that starts at the byte offset `at` of its current
+    /// version; the other occurrences stay. The count is of the stored quotes that went with it.
+    pub fn withdraw_text_at(&mut self, actor: &str, doc_id: &str, text: &str, at: usize) -> KResult<u64> {
+        let value = self.value_command(actor, json!({"kind":"revoke_text","doc_id":doc_id,"exact_quote":text,"quote_at":at}))?;
         Ok(value["also_revoked"].as_u64().unwrap_or(0))
     }
 
@@ -3265,9 +3890,26 @@ impl Core {
                     let hit = self.quotes_on(id, &closed);
                     self.close_text(id, closed, hit, None, None)?;
                 }
+                // rules 5: an occurrence withdrawn on its own in other bytes cannot be told among the occurrences of these: its
+                // text closes whole, so that nothing withdrawn comes back
+                let version = self.session.arena.doc(id).expect("inserted document").version_id;
+                let other: BTreeSet<Vec<u8>> = self
+                    .data
+                    .withdrawn_at
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|((v, _), _)| *v != version)
+                    .flat_map(|(_, texts)| texts.iter().cloned())
+                    .collect();
+                for text in other {
+                    if !self.is_withdrawn(id, &text) {
+                        let hit = self.quotes_on(id, &text);
+                        self.close_text(id, text, hit, None, None)?;
+                    }
+                }
                 if self.data.source_documents.get(id).is_none_or(|d| d["kind"] == "opaque") {
-                    Arc::make_mut(&mut self.data.source_documents)
-                        .insert(id.into(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&sha256(text.as_bytes()))}));
+                    self.data.source_documents.insert(id.into(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&sha256(text.as_bytes()))}));
                     if let Some(d) = self.dirty() {
                         d.sources.insert(id.into());
                     }
@@ -3279,7 +3921,18 @@ impl Core {
                 let record = RecordId(hash_field(command, "record")?);
                 let evidence = self.data.evidence.get(&record).ok_or_else(|| bad("record", "record is not an observe"))?.evidence;
                 let quoted = self.record(&record).and_then(|r| Some((r.doc_id.clone()?, r.quote.clone()?)));
-                let closing = quoted.filter(|(doc, text)| self.data.withdrawal_closes_bytes && !self.is_withdrawn(doc, text.as_bytes()));
+                // rules 5: an observation that named its occurrence withdraws that occurrence, not every occurrence of its text
+                let pin = self.pinned_occurrence(&record);
+                let open_pin = pin.clone().zip(quoted.clone()).filter(|((version, span), (doc, text))| {
+                    !self.is_withdrawn(doc, text.as_bytes()) && !self.occurrence_withdrawn(doc, *version, span.start, text.as_bytes())
+                });
+                if let Some(((version, span), (doc, text))) = open_pin {
+                    // the record's own evidence is among the quotes over its occurrence unless a withdrawal took it already
+                    let hit = self.quotes_over(&doc, &span);
+                    let also = self.close_at(&doc, version, text.into_bytes(), span, hit, Some(record), reason.as_deref())?;
+                    return Ok(Outcome::Value(json!({"revoked":true,"also_revoked":also})));
+                }
+                let closing = quoted.filter(|(doc, text)| pin.is_none() && self.data.withdrawal_closes_bytes && !self.is_withdrawn(doc, text.as_bytes()));
                 // a quote that went with a withdrawal can still be withdrawn itself: the rest of its text closes now
                 let went_with_another = closing.is_some() && self.session.engine.status_of(&evidence) == Some(EV_REVOKED);
                 let hit = closing.as_ref().map(|(doc, text)| self.quotes_on(doc, text.as_bytes())).unwrap_or_default();
@@ -3311,12 +3964,24 @@ impl Core {
             }
             // a journal of the first format has no such command, and answers as it always did
             "revoke_text" if self.data.withdrawal_closes_bytes => {
-                let reason = self.withdrawal_reason(command, &["kind", "doc_id", "exact_quote"])?;
+                let keys: &[&str] = if self.data.rules >= 5 { &["kind", "doc_id", "exact_quote", "quote_at"] } else { &["kind", "doc_id", "exact_quote"] };
+                let reason = self.withdrawal_reason(command, keys)?;
                 let doc = string(command, "doc_id")?.to_string();
                 // the text of a quote, not an identifier: soft line breaks and long sentences belong to it
                 let text =
                     command["exact_quote"].as_str().filter(|t| t.len() <= MAX_DOC_BYTES).ok_or_else(|| bad("exact_quote", "expected UTF-8 text"))?.to_string();
                 let bytes = self.session.arena.doc(&doc).ok_or_else(|| KernelError::new(Code::UnknownDoc, "document was not loaded").field("doc_id"))?;
+                // rules 5: one occurrence, named by the offset of its start in the present version
+                if let Some(at) = command.get("quote_at") {
+                    let at = records::offset(at, "quote_at")?;
+                    let (span, version) = (occurrence_at(&bytes.bytes, text.as_bytes(), at)?, bytes.version_id);
+                    if self.is_withdrawn(&doc, text.as_bytes()) || self.occurrence_withdrawn(&doc, version, at, text.as_bytes()) {
+                        return Err(KernelError::new(Code::AlreadyRevoked, "this occurrence is already withdrawn").field("quote_at"));
+                    }
+                    let hit = self.quotes_over(&doc, &span);
+                    let also = self.close_at(&doc, version, text.into_bytes(), span, hit, None, reason.as_deref())?;
+                    return Ok(Outcome::Value(json!({"revoked":true,"also_revoked":also})));
+                }
                 if find_all(&bytes.bytes, text.as_bytes()).is_empty() {
                     return Err(KernelError::new(Code::QuoteNotFoundInBytes, "the text has no byte-exact occurrence").field("exact_quote"));
                 }
@@ -3396,6 +4061,78 @@ impl Core {
 
     fn is_withdrawn(&self, doc_id: &str, text: &[u8]) -> bool {
         self.data.withdrawn.get(doc_id).is_some_and(|closed| closed.contains(text))
+    }
+
+    /// Rules 5: the occurrences of the version `version` of a document withdrawn on their own.
+    fn withdrawn_occurrences(&self, doc_id: &str, version: Hash) -> Vec<Occurrence> {
+        let at = self.data.withdrawn_at.get(doc_id).into_iter().flatten();
+        at.filter(|((v, _), _)| *v == version)
+            .flat_map(|((_, start), texts)| texts.iter().map(move |text| Occurrence { start: *start, end: start + text.len() }))
+            .collect()
+    }
+
+    fn closed_spans(&self, doc_id: &str) -> Vec<(usize, usize)> {
+        let Some(doc) = self.session.arena.doc(doc_id) else { return Vec::new() };
+        let closed = self.data.withdrawn.get(doc_id).into_iter().flatten();
+        let mut spans: Vec<(usize, usize)> = closed.flat_map(|text| find_all(&doc.bytes, text)).map(|o| (o.start, o.end)).collect();
+        spans.extend(self.withdrawn_occurrences(doc_id, doc.version_id).into_iter().map(|o| (o.start, o.end)));
+        spans
+    }
+
+    fn occurrence_withdrawn(&self, doc_id: &str, version: Hash, start: usize, text: &[u8]) -> bool {
+        self.data.withdrawn_at.get(doc_id).and_then(|at| at.get(&(version, start))).is_some_and(|texts| texts.contains(text))
+    }
+
+    /// Rules 5: the occurrence an observation named (`quote_at`), when it is on the present version of its document; `None` for
+    /// an observation that named none, and for one on an earlier version, whose withdrawal closes its whole text as before.
+    fn pinned_occurrence(&self, record: &RecordId) -> Option<(Hash, Occurrence)> {
+        let r = self.record(record).filter(|r| self.data.rules >= 5 && r.body.get("quote_at").is_some())?;
+        let b = self.data.evidence.get(record)?;
+        let doc = self.session.arena.doc(r.doc_id.as_deref()?)?;
+        (doc.version_id == b.version).then_some((b.version, Occurrence { start: b.start, end: b.end }))
+    }
+
+    /// Rules 5: the live quotes of the document's present version that overlap one occurrence, in span order.
+    fn quotes_over(&self, doc_id: &str, span: &Occurrence) -> Vec<(usize, usize, Hash, RecordId)> {
+        let Some(doc) = self.session.arena.doc(doc_id) else { return Vec::new() };
+        let mut hit: Vec<_> = self
+            .bound_on(doc_id)
+            .filter_map(|r| self.data.evidence.get(&r.id).map(|b| (b, r.id)))
+            .filter(|(b, _)| b.version == doc.version_id && self.session.engine.status_of(&b.evidence) != Some(EV_REVOKED))
+            .filter(|(b, _)| b.start < span.end && span.start < b.end)
+            .map(|(b, id)| (b.start, b.end, b.evidence, id))
+            .collect();
+        hit.sort_unstable();
+        hit
+    }
+
+    /// Rules 5: the rest of the withdrawal of one occurrence of the present version: the quotes over it go, and it stays closed;
+    /// the other occurrences of its text stay open. The count leaves out the record named.
+    fn close_at(
+        &mut self,
+        doc_id: &str,
+        version: Hash,
+        text: Vec<u8>,
+        span: Occurrence,
+        hit: Vec<(usize, usize, Hash, RecordId)>,
+        named: Option<RecordId>,
+        reason: Option<&str>,
+    ) -> KResult<u64> {
+        let also = hit.iter().filter(|(_, _, _, id)| Some(*id) != named).count() as u64;
+        let withdrawal =
+            json!({"doc_id": doc_id, "sha256": to_hex(&sha256(&text)), "bytes": text.len(), "version": to_hex(&version), "span": [span.start, span.end]});
+        for (_, _, evidence, _) in hit {
+            if self.session.engine.status_of(&evidence) != Some(EV_REVOKED) {
+                let fate =
+                    |_: &Self, id: &RecordId| stream::with_reason(json!({"cause": "withdrawn", "named": Some(*id) == named, "withdrawal": withdrawal}), reason);
+                self.revoke_with_fates(evidence, &fate)?;
+            }
+        }
+        if let Some(d) = self.dirty() {
+            d.withdrawn_at.insert((doc_id.to_string(), version, span.start));
+        }
+        self.data.withdrawn_at.entry(doc_id.to_string()).or_default().entry((version, span.start)).or_default().insert(text);
+        Ok(also)
     }
 
     /// The records bound to evidence on a document, in record order.
@@ -3564,6 +4301,9 @@ impl AuditStore for AuditState {
     fn concept_records(&self) -> bool {
         self.core.data.rules >= 4
     }
+    fn quote_occurrences(&self) -> bool {
+        self.core.data.rules >= 5
+    }
     fn local_record(&self, agent: &str, directive: &str, local_id: &str) -> Option<RecordId> {
         self.core.data.locals.get(&(agent.into(), directive.into(), local_id.into())).copied()
     }
@@ -3622,8 +4362,7 @@ impl AuditStore for AuditState {
             .collect()
     }
     fn closed_spans(&self, doc_id: &str) -> Vec<(usize, usize)> {
-        let (Some(doc), Some(closed)) = (self.core.session.arena.doc(doc_id), self.core.data.withdrawn.get(doc_id)) else { return Vec::new() };
-        closed.iter().flat_map(|text| find_all(&doc.bytes, text)).map(|o| (o.start, o.end)).collect()
+        self.core.closed_spans(doc_id)
     }
     fn submit_records(&mut self, actor: &str, directive: &str, scope: &Scope, lines: &[Value]) -> SubmitReport {
         // Compatibility entry point for the first builder/dispatcher skeleton. Production transports should supply the

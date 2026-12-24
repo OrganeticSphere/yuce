@@ -18,6 +18,13 @@ kernel itself finds its bytes in the section the agent was leased.
 
 ## What 0.3 adds
 
+* **Repeated quotes, alternative grounds, and batch stream writes (0.3.3).** Under the rules `r2r-audit-rules/5`, the default
+  in 0.3.3, an observation or a text withdrawal can name one occurrence of a repeated quote by its byte offset (`quote_at`),
+  leaving the other occurrences open, and a claim can rest on alternatives (`basis_rule: "any"`, with two grounds or more) so
+  it stays standing while at least one ground stands and shows lost alternatives as `weakened`. `yuce audit-stream batch`
+  writes a sequence of stream steps in one process without reopening the journal between steps, backed by 256-way
+  copy-on-write state sharding in the kernel, and `skills/exact-quote-evidence-journal/` (1.0.5) brings `quote_at`,
+  `basis_rule: "any"` and `weakened` reporting to coding agents.
 * **Concepts with a scope (0.3.2).** Under the rules `r2r-audit-rules/4` a journal takes `concept`, `definition` and `same_as`
   records, and a claim can name the concepts it speaks of, each with a scope (named axes, such as an organ or a cell line) and a
   polarity: `asserted`, `negated` or `excluded`. The kernel compares what the author of a line wrote and reads no text: a
@@ -33,9 +40,11 @@ kernel itself finds its bytes in the section the agent was leased.
   `yuce audit-observation` gives every claim three separate axes (support, dispute, time), never merged into one score.
 * **A journal that takes its sources as they come (0.3.0).** `yuce audit-stream` writes a journal one step at a time without a
   server; a source may arrive later, or again in a new version under its name, and is then read again. Under the rules
-  `r2r-audit-rules/4`, the default since 0.3.0, a claim may also rest on other claims.
-* **`yuce-verify` 0.3.2.** The independent verifier checks all of this: the new records, consistency proofs, witness
-  cosignatures, a bundle and an observation report, and it recomputes the cascade of withdrawals at every seal.
+  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.3), a claim may also rest on
+  other claims.
+* **`yuce-verify` 0.3.3.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
+  amendment 7), the concept records, consistency proofs, witness cosignatures, a bundle and an observation report, and it
+  recomputes the cascade of withdrawals at every seal.
 * **The server through pip.** `pip install organetic-yuce` installs the `yuce` command on Windows, Linux and macOS
   ([Quick start](#quick-start)).
 
@@ -423,13 +432,13 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
   recorded run played back frame by frame as one offline page.
 * `examples/findings-gate/`: a security review's findings on code files through the kernel: a made-up finding, a lost agent, a
   file that changes.
-* `skills/exact-quote-evidence-journal/`: a skill for coding agents that keeps an evidence journal with `yuce audit-stream`, without a
-  server, and writes a report from it.
+* `skills/exact-quote-evidence-journal/`: a skill for coding agents (1.0.5) that keeps an evidence journal with
+  `yuce audit-stream`, without a server, and writes a report from it.
 * `benchmarks/`: the benchmark runner and its tests, and the open corpus in `benchmarks/corpora/`.
-* `verifier/`: `yuce-verify` 0.3.2, an independent verifier of YuCe journals (with the concept records, consistency proofs and
-  witness cosignatures, a bundle of several journals and the observation report): a standalone implementation in TypeScript,
-  written from the open specifications and sharing no code and no dependencies with the kernel, with those specifications and their
-  test journals. It runs under Node.js; what has been checked in a browser is in its README.
+* `verifier/`: `yuce-verify` 0.3.3, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
+  consistency proofs and witness cosignatures, a bundle of several journals and the observation report): a standalone
+  implementation in TypeScript, written from the open specifications and sharing no code and no dependencies with the kernel,
+  with those specifications and their test journals. It runs under Node.js; what has been checked in a browser is in its README.
 * `scripts/check_no_cyrillic.py`: the repository language check; `scripts/check_snapshot.py`: the check of an unpacked
   release snapshot.
 * [BENCHMARKS.md](BENCHMARKS.md), [LIMITATIONS.md](LIMITATIONS.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md).

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// yuce-verify 0.3.2: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
+// yuce-verify 0.3.3: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
 // Built from src/ by scripts/build.mjs. No runtime dependencies.
 
 // src/hash.ts
@@ -722,8 +722,8 @@ async function recordsRoot(adapter, leaves) {
 
 // src/report.ts
 var VERIFIER_NAME = "yuce-verify";
-var VERIFIER_VERSION = "0.3.2";
-var SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/9";
+var VERIFIER_VERSION = "0.3.3";
+var SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/10";
 var NOT_VERIFIED = ["quotes_against_sources", "withdrawal_cascade", "signatures"];
 var NOT_VERIFIED_AFTER_J3 = ["withdrawal_cascade", "signatures"];
 function reportToJcs(report) {
@@ -889,8 +889,9 @@ var GENESIS_FORMATS = {
   state_root_format: "r2r-state-root/2",
   seal_format: "r2r-seal/2"
 };
-var RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4"];
+var RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5"];
 var RULES_VERSION_4 = "r2r-audit-rules/4";
+var RULES_VERSION_5 = "r2r-audit-rules/5";
 var GENESIS_KEYS = [
   "format",
   "rules_version",
@@ -1256,6 +1257,10 @@ var Cascade = class {
   revoked = /* @__PURE__ */ new Map();
   /** P6-2: per document name, the texts withdrawn from it (key: the text, value: its bytes). */
   withdrawn = /* @__PURE__ */ new Map();
+  /**
+   * The rules 5: per document name, the occurrences withdrawn on their own (key: JSON of [version, start, end], value: the occurrence).
+   */
+  withdrawnAt = /* @__PURE__ */ new Map();
   /** P6-2: the links, keyed by the triple. */
   links = /* @__PURE__ */ new Map();
   linkIds = /* @__PURE__ */ new Map();
@@ -1319,8 +1324,33 @@ var Cascade = class {
   /** P6-5: the re-close step of a put_document, after the new bytes and version are in place. */
   async reclose(docId) {
     const texts = this.withdrawn.get(docId);
-    if (texts === void 0) return;
-    for (const t of [...texts.values()]) this.close(docId, t, await this.hits(docId, t));
+    if (texts !== void 0) for (const t of [...texts.values()]) this.close(docId, t, await this.hits(docId, t));
+    const at = this.withdrawnAt.get(docId);
+    if (at === void 0) return;
+    const version = await this.docs.version(docId);
+    const other = /* @__PURE__ */ new Map();
+    for (const o of at.values()) if (o.version !== version) other.set(toHex(o.bytes), o.bytes);
+    for (const [, t] of [...other.entries()].sort((a, b) => cmp(a[0], b[0]))) {
+      if (!this.isWithdrawn(docId, t)) this.close(docId, t, await this.hits(docId, t));
+    }
+  }
+  /** The rules 5: live observations bound to the current version of D whose span overlaps the occurrence [start, end). */
+  async hitsAt(docId, start, end) {
+    const candidates = this.byDoc.get(docId);
+    if (candidates === void 0) return [];
+    const version = await this.docs.version(docId);
+    return candidates.filter((r) => r.obs.version === version && !this.revoked.has(r.obs.anchor) && r.obs.start < end && start < r.obs.end);
+  }
+  /** The rules 5: close one occurrence. */
+  closeAt(docId, version, start, t, hits) {
+    for (const h of hits) this.revokeAnchor(h.obs.anchor, "withdrawn");
+    let at = this.withdrawnAt.get(docId);
+    if (at === void 0) this.withdrawnAt.set(docId, at = /* @__PURE__ */ new Map());
+    const key = JSON.stringify([version, start, start + t.length]);
+    if (!at.has(key)) at.set(key, { version, start, bytes: t });
+  }
+  isWithdrawnAt(docId, version, start, end) {
+    return this.withdrawnAt.get(docId)?.has(JSON.stringify([version, start, end])) === true;
   }
   // -------------------------------------------------------------------------
   // P6-5: withdrawals
@@ -1361,6 +1391,13 @@ var Cascade = class {
     const quote = command.get("exact_quote");
     if (typeof docId !== "string" || typeof quote !== "string") return;
     const t = utf8(quote);
+    const at = command.get("quote_at");
+    if (typeof at === "number") {
+      const version = await this.docs.version(docId);
+      if (version === void 0) return;
+      this.closeAt(docId, version, at, t, await this.hitsAt(docId, at, at + t.length));
+      return;
+    }
     this.close(docId, t, await this.hits(docId, t));
   }
   async revoke(command) {
@@ -1369,6 +1406,14 @@ var Cascade = class {
     const r = HEX64.test(ref) ? this.byId.get(ref.toLowerCase()) : void 0;
     if (r === void 0 || r.obs === null) return;
     const { docId, quoteBytes: t, anchor } = r.obs;
+    const current = await this.docs.version(docId);
+    if (r.obs.pinned === true && r.obs.version === current) {
+      if (!this.isWithdrawn(docId, t) && !this.isWithdrawnAt(docId, r.obs.version, r.obs.start, r.obs.end)) {
+        this.closeAt(docId, r.obs.version, r.obs.start, t, await this.hitsAt(docId, r.obs.start, r.obs.end));
+      }
+      this.revokeAnchor(anchor, "revoked");
+      return;
+    }
     const already = this.isWithdrawn(docId, t);
     const hits = already ? [] : await this.hits(docId, t);
     this.revokeAnchor(anchor, already ? "revoked" : "withdrawn");
@@ -1462,8 +1507,9 @@ var Cascade = class {
         }
         const g = r.grounds.map(at);
         const ends = r.ends !== null ? [at(r.ends.from), at(r.ends.to)] : [];
-        structural[k] = r.kind !== "done" && g.length > 0 && g.every((x) => x >= 0 && structural[x]) && ends.every((x) => x >= 0 && structural[x]);
-        proof[k] = structural[k] && !["hypothesis", "question", "done", "concept", "definition", "same_as"].includes(r.kind) && g.every((x) => proof[x]) && ends.every((x) => proof[x]);
+        const holds = (p) => r.anyOf === true ? g.some(p) : g.every(p);
+        structural[k] = r.kind !== "done" && g.length > 0 && holds((x) => x >= 0 && structural[x]) && ends.every((x) => x >= 0 && structural[x]);
+        proof[k] = structural[k] && !["hypothesis", "question", "done", "concept", "definition", "same_as"].includes(r.kind) && holds((x) => proof[x]) && ends.every((x) => proof[x]);
       }
     }
     const effective = (from, rel, to) => {
@@ -1483,7 +1529,7 @@ var Cascade = class {
           established[k] = grounded[k];
           break;
         case "claim":
-          grounded[k] = g.length > 0 && g.every(isG);
+          grounded[k] = g.length > 0 && (r.anyOf === true ? g.some(isG) : g.every(isG));
           established[k] = grounded[k];
           break;
         case "hypothesis":
@@ -1662,6 +1708,8 @@ var LINE_KEYS = {
 };
 var QUESTION_KEYS_RULES_4 = [...LINE_KEYS["question"], "about_record"];
 var CLAIM_KEYS_RULES_4 = [...LINE_KEYS["claim"], "concept_refs"];
+var OBSERVE_KEYS_RULES_5 = [...LINE_KEYS["observe"], "quote_at"];
+var CLAIM_KEYS_RULES_5 = [...CLAIM_KEYS_RULES_4, "basis_rule"];
 var LINE_REQUIRED = {
   observe: ["doc_id", "exact_quote"],
   claim: ["text", "subject", "stance", "based_on"],
@@ -1697,8 +1745,10 @@ var RecordEngine = class {
   /** Leaves of the last frame, in order (for the forger and the tests). */
   lastFrameLeaves = [];
   quotes = 0;
-  /** Amendment 5, P5-2: the genesis record names the rules 4. */
+  /** Amendment 5, P5-2: the genesis record names the rules 4 (or the rules 5, which keep them). */
   rules4 = false;
+  /** The genesis record names the rules 5. */
+  rules5 = false;
   /** Amendment 6: the state of level J4a, kept when asked for. */
   cascade;
   /** The position of the frame being checked. */
@@ -1712,7 +1762,8 @@ var RecordEngine = class {
   }
   /** J3-0 on the genesis record (already checked by J2). */
   async genesis(body) {
-    this.rules4 = body.get("rules_version") === RULES_VERSION_4;
+    this.rules5 = body.get("rules_version") === RULES_VERSION_5;
+    this.rules4 = body.get("rules_version") === RULES_VERSION_4 || this.rules5;
     const sources = body.get("source_documents");
     for (const docId of [...sources.keys()].sort()) {
       const desc = sources.get(docId);
@@ -1815,7 +1866,7 @@ var RecordEngine = class {
   }
   async line(g, directive, scope, line, j, leaves) {
     const fail3 = (code, detail) => ({ code, detail: `line ${j}: ${detail}`, line: j });
-    const form = lineFormProblem(line, this.rules4);
+    const form = lineFormProblem(line, this.rules4, this.rules5);
     if (form !== null) return fail3("RECORD_FORM", form);
     const l = line;
     const kind = l.get("kind");
@@ -1884,6 +1935,9 @@ var RecordEngine = class {
         refConcepts.push(r);
       }
     }
+    if (kind === "claim" && l.get("basis_rule") === "any" && new Set(supports.map((r) => r.id)).size < 2) {
+      return fail3("RECORD_FORM", "a claim on alternatives names at least two distinct grounds");
+    }
     if (kind === "definition") {
       concept = resolve(l.get("concept"), (v) => l.set("concept", v));
       if (concept === null) return fail3("UNRESOLVED_REFERENCE", `concept ${quoted(l.get("concept"))} does not resolve`);
@@ -1916,12 +1970,14 @@ var RecordEngine = class {
       const doc = this.current.get(docId);
       if (doc === void 0) return fail3("UNKNOWN_DOCUMENT", `document ${quoted(docId)} is not among the current documents`);
       const q = utf8(l.get("exact_quote"));
-      const found = occurrences(doc.bytes, q, 2);
+      const pinned = l.has("quote_at") ? l.get("quote_at") : null;
+      const found = pinned !== null ? bytesAt(doc.bytes, q, pinned) ? [pinned] : [] : occurrences(doc.bytes, q, 2);
       let fallback;
-      if (found.length !== 1 && this.rewrite?.originalEvidence !== void 0) fallback = this.rewrite.originalEvidence.get(g.accepted[j]);
+      if (found.length !== 1 && pinned === null && this.rewrite?.originalEvidence !== void 0) fallback = this.rewrite.originalEvidence.get(g.accepted[j]);
       if (fallback !== void 0) {
         evidence = fallback;
       } else {
+        if (found.length === 0 && pinned !== null) return fail3("QUOTE_NOT_IN_SOURCE", `the bytes at quote_at ${pinned} of ${quoted(docId)} are not the quote`);
         if (found.length === 0) return fail3("QUOTE_NOT_IN_SOURCE", `the quote has no occurrence in the current bytes of ${quoted(docId)}`);
         if (found.length > 1) return fail3("QUOTE_AMBIGUOUS", `the quote occurs more than once in ${quoted(docId)}`);
         const start = found[0];
@@ -1996,6 +2052,7 @@ var RecordEngine = class {
         subject: kind === "claim" ? opt("subject") : null,
         object: kind === "claim" ? opt("object") : null,
         about: about === null ? null : about.id,
+        anyOf: kind === "claim" && l.get("basis_rule") === "any",
         obs: kind === "observe" && evidence !== null ? {
           docId: l.get("doc_id"),
           quote: l.get("exact_quote"),
@@ -2003,7 +2060,8 @@ var RecordEngine = class {
           anchor: evidence.get("id"),
           version: evidence.get("version"),
           start: evidence.get("span")[0],
-          end: evidence.get("span")[1]
+          end: evidence.get("span")[1],
+          pinned: l.has("quote_at")
         } : null
       });
     }
@@ -2097,12 +2155,17 @@ function inScope(scope, docId, start, end, length) {
   if (ranges.length === 0) return true;
   return ranges.some(([d, a, z]) => d === docId && a <= start && end <= z && a < z && z <= length);
 }
-function lineFormProblem(line, rules4 = false) {
+function bytesAt(doc, q, at) {
+  if (q.length === 0 || at + q.length > doc.length) return false;
+  for (let k = 0; k < q.length; k++) if (doc[at + k] !== q[k]) return false;
+  return true;
+}
+function lineFormProblem(line, rules4 = false, rules5 = false) {
   if (!isObject(line)) return "the line is not an object";
   const kind = line.get("kind");
   const isNew = rules4 && typeof kind === "string" && Object.hasOwn(CONCEPT_LINE_KEYS, kind);
   if (typeof kind !== "string" || !Object.hasOwn(LINE_KEYS, kind) && !isNew) return rules4 ? "kind is not one of the nine kinds of the rules 4" : "kind is not one of the six kinds";
-  const allowed = isNew ? CONCEPT_LINE_KEYS[kind] : rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : rules4 && kind === "claim" ? CLAIM_KEYS_RULES_4 : LINE_KEYS[kind];
+  const allowed = isNew ? CONCEPT_LINE_KEYS[kind] : rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : rules5 && kind === "claim" ? CLAIM_KEYS_RULES_5 : rules4 && kind === "claim" ? CLAIM_KEYS_RULES_4 : rules5 && kind === "observe" ? OBSERVE_KEYS_RULES_5 : LINE_KEYS[kind];
   for (const k of line.keys()) if (!allowed.includes(k)) return `key ${JSON.stringify(k)} is not allowed for ${kind}`;
   if (typeof line.get("local_id") !== "string") return "local_id is not a string";
   for (const k of STRING_FIELDS) if (line.has(k) && typeof line.get(k) !== "string") return `${k} is not a string`;
@@ -2115,6 +2178,15 @@ function lineFormProblem(line, rules4 = false) {
   const quote = line.get("exact_quote");
   if (typeof quote === "string" && utf8(quote).length > MAX_QUOTE_BYTES) return `exact_quote is longer than ${MAX_QUOTE_BYTES} bytes`;
   if (isNew) return conceptLineProblem(kind, line);
+  if (line.has("quote_at")) {
+    const at = line.get("quote_at");
+    if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0) return "quote_at is not a whole number from 0";
+  }
+  if (line.has("basis_rule")) {
+    const rule = line.get("basis_rule");
+    if (rule !== "all" && rule !== "any") return "basis_rule is not all or any";
+    if (rule === "any" && line.get("based_on").length < 2) return "a claim on alternatives (basis_rule any) names at least two grounds";
+  }
   if (kind === "claim" && line.has("concept_refs")) return conceptRefsProblem(line.get("concept_refs"));
   if (kind === "relation" && !RELATION_RELS.includes(line.get("rel"))) return `rel is not one of ${RELATION_RELS.join(", ")}`;
   return null;
@@ -3032,8 +3104,8 @@ async function cutHash(adapter, manifest) {
 function exportEscape(s) {
   return s.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\r", "\\r");
 }
-function exportParagraph(claim, recordOf) {
-  const grounds = [...new Set(claim.grounds)].map((id) => recordOf(id));
+function exportParagraph(claim, recordOf, stands = () => true) {
+  const grounds = [...new Set(claim.grounds)].filter(stands).map((id) => recordOf(id));
   const rests = grounds.filter((g) => g !== void 0 && g.kind === "claim").map((g) => g.id);
   const quotes = grounds.filter((g) => g !== void 0 && g.obs !== null).map((g) => `[${exportEscape(g.obs.docId)}] "${exportEscape(g.obs.quote)}"`);
   let p = `Record ${claim.id}: ${exportEscape(claim.text ?? "")}`;
@@ -3308,7 +3380,15 @@ async function verifyCut(bundle, adapter) {
           }
           for (const r of named) if (grounded[r.index] !== true) fail3("EXPORT_NOT_STANDING", { record: r.id });
           const ordered = [...named].sort((a, b) => a.index - b.index);
-          const canonical = exportText(j.run_id, e.seal_hash, ordered.map((r) => exportParagraph(r, (id) => state.cascade.record(id))));
+          const standsAtSeal = (id) => {
+            const g = state.cascade.record(id);
+            return g !== void 0 && grounded[g.index] === true;
+          };
+          const canonical = exportText(
+            j.run_id,
+            e.seal_hash,
+            ordered.map((r) => exportParagraph(r, (id) => state.cascade.record(id), grounded[r.index] === true ? standsAtSeal : void 0))
+          );
           const cb = utf8(canonical);
           if (cb.length !== file.length || !cb.every((b, k) => file[k] === b)) fail3("EXPORT_MISMATCH");
           fallen = named.filter((r) => state.status.grounded[r.index] !== true).length;

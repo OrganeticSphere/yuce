@@ -217,6 +217,12 @@ pub fn negation_before(doc: &str, start: usize, quote: &str) -> Option<String> {
     (negates(lead) && !negates(quote)).then(|| lead.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Where the lead of `negation_before` starts in `doc` (it ends at `start`), for a caller that must know which bytes it names.
+pub fn negation_lead_start(doc: &str, start: usize, quote: &str) -> Option<usize> {
+    let lead = sentence_lead(doc, start);
+    (negates(lead) && !negates(quote)).then(|| start - lead.len())
+}
+
 /// The quote extended to the end of its clause when it ends on a dangling word exactly where a line of the source ends, its clause
 /// running on in the next line (a report wrapped at 80 columns, quoted one line as the directive asks: the consilium of 10A-17 found
 /// 40% of the lost lines on this rule), and no negation is cut off before it. The bytes to store instead, at most `max`, inside

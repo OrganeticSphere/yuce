@@ -15,10 +15,15 @@ export const GENESIS_FORMATS = {
   seal_format: "r2r-seal/2",
 } as const;
 
-/** Amendment 5, P5-1: the rules a genesis record may name. */
-export const RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4"] as const;
+/** Amendment 5, P5-1: the rules a genesis record may name; the rules 5 since 09.12.2026. */
+export const RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5"] as const;
 /** Amendment 5, P5-2: the rules under which a question may name the record it is about. */
 export const RULES_VERSION_4 = "r2r-audit-rules/4";
+/**
+ * The rules 5: the rules 4 with two additions. An observation, and a withdrawal of text, may name the occurrence of a
+ * repeated quote by the byte offset of its start (`quote_at`); a claim may rest on alternatives (`basis_rule: "any"`).
+ */
+export const RULES_VERSION_5 = "r2r-audit-rules/5";
 
 const GENESIS_KEYS = [
   "format",
@@ -139,7 +144,7 @@ export class J2Checker {
     // J2-2
     if (!hasExactKeys(body, GENESIS_KEYS)) return fail("GENESIS_KEYS", "the genesis record must have exactly its 15 keys");
     // J2-3
-    // (amendment 5, P5-1: rules_version is one of two values; the keys are checked in the order format, rules_version,
+    // (amendment 5, P5-1: rules_version is one of the values of RULES_VERSIONS; the keys are checked in the order format, rules_version,
     // state_root_format, seal_format, as before)
     if (body.get("format") !== GENESIS_FORMATS.format) return fail("GENESIS_FORMAT", `format is not "${GENESIS_FORMATS.format}"`);
     const rules = body.get("rules_version");

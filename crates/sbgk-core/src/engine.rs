@@ -157,6 +157,17 @@ pub struct Snapshot {
     pub root: Hash,
 }
 
+const DOC_SHARDS: usize = 256;
+
+fn doc_shard(doc_id: &str) -> usize {
+    let mut h: u32 = 2166136261;
+    for &b in doc_id.as_bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(16777619);
+    }
+    (h as usize) & (DOC_SHARDS - 1)
+}
+
 /// `Clone` is a deep copy of every field, the derived indices and caches included: a staged transaction forks the engine of a
 /// trusted in-memory state by it (the audit layer's `Core::fork_session`).
 #[derive(Debug, Clone)]
@@ -166,7 +177,7 @@ pub struct Engine {
     entries: Vec<Arc<Entry>>,
     index: IdMap<u32>,
     s0: Vec<bool>,
-    docs: HashMap<String, DocState>,
+    docs: Vec<Arc<HashMap<String, DocState>>>,
     groups: IdMap<Vec<u32>>,
     risky: HashSet<Hash>,
     blocked_mode: bool,
@@ -200,7 +211,7 @@ impl Engine {
             entries: Vec::new(),
             index: IdMap::default(),
             s0: Vec::new(),
-            docs: HashMap::new(),
+            docs: (0..DOC_SHARDS).map(|_| Arc::new(HashMap::new())).collect(),
             groups: IdMap::default(),
             risky: HashSet::new(),
             blocked_mode: false,
@@ -210,6 +221,15 @@ impl Engine {
             flip_log: Vec::new(),
             genesis: None,
         }
+    }
+
+    fn doc_get(&self, doc_id: &str) -> Option<&DocState> {
+        self.docs[doc_shard(doc_id)].get(doc_id)
+    }
+
+    fn doc_entry_mut(&mut self, doc_id: &str) -> &mut DocState {
+        let s = doc_shard(doc_id);
+        Arc::make_mut(&mut self.docs[s]).entry(doc_id.to_string()).or_default()
     }
 
     // ------------------------------------------------------------------ queries
@@ -269,7 +289,7 @@ impl Engine {
 
     pub fn stale_evidence_of_doc(&self, doc_id: &str) -> Vec<(Hash, EvidenceNode)> {
         let mut out = Vec::new();
-        if let Some(d) = self.docs.get(doc_id) {
+        if let Some(d) = self.doc_get(doc_id) {
             for &i in &d.evidence {
                 let e = &self.entries[i as usize];
                 if e.status == EV_STALE {
@@ -300,11 +320,11 @@ impl Engine {
     }
 
     pub fn doc_version(&self, doc_id: &str) -> Option<Hash> {
-        self.docs.get(doc_id).and_then(|d| d.version)
+        self.doc_get(doc_id).and_then(|d| d.version)
     }
 
     pub fn evidence_count_of_doc(&self, doc_id: &str) -> usize {
-        self.docs.get(doc_id).map_or(0, |d| d.evidence.len())
+        self.doc_get(doc_id).map_or(0, |d| d.evidence.len())
     }
 
     /// Unique node whose hex id starts with `hex_prefix` (used for `@<id>` references).
@@ -664,17 +684,17 @@ impl Engine {
                 Ok(Applied::default())
             }
             CanonOp::BindEvidence { doc_version, ev } => {
-                if let Some(Some(cur)) = self.docs.get(&ev.doc_id).map(|d| d.version) {
+                if let Some(Some(cur)) = self.doc_get(&ev.doc_id).map(|d| d.version) {
                     if cur != *doc_version {
                         return Err(EngineError("evidence is anchored to a document version that is not current".into()));
                     }
                 }
                 let id = ev.id();
-                let active = self.docs.get(&ev.doc_id).is_some_and(|d| ev.has_contiguous_chunks(&d.chunks));
+                let active = self.doc_get(&ev.doc_id).is_some_and(|d| ev.has_contiguous_chunks(&d.chunks));
                 let st = if active { EV_ACTIVE } else { EV_STALE };
                 let (i, created) = self.insert(id, Body::Evidence(ev.clone()), st);
                 if created {
-                    self.docs.entry(ev.doc_id.clone()).or_default().evidence.push(i);
+                    self.doc_entry_mut(&ev.doc_id).evidence.push(i);
                 }
                 Ok(Applied { node: Some(id), created: created as usize, ..Default::default() })
             }
@@ -750,10 +770,12 @@ impl Engine {
                 Ok(Applied { node: Some(*evidence), dred: Some(rep), ..Default::default() })
             }
             CanonOp::DocPut { doc_id, chunks, version } => {
-                let st = self.docs.entry(doc_id.clone()).or_default();
-                st.version = Some(*version);
-                st.chunks = chunks.clone();
-                let evs = st.evidence.clone();
+                let evs = {
+                    let st = self.doc_entry_mut(doc_id);
+                    st.version = Some(*version);
+                    st.chunks = chunks.clone();
+                    st.evidence.clone()
+                };
                 let mut lost = Vec::new();
                 let mut gained = Vec::new();
                 for e in evs {
@@ -762,7 +784,7 @@ impl Engine {
                         continue;
                     }
                     let contiguous = match &self.entries[e as usize].body {
-                        Body::Evidence(ev) => ev.has_contiguous_chunks(&self.docs[doc_id].chunks),
+                        Body::Evidence(ev) => self.doc_get(doc_id).is_some_and(|d| ev.has_contiguous_chunks(&d.chunks)),
                         _ => true,
                     };
                     let new = if contiguous { EV_ACTIVE } else { EV_STALE };

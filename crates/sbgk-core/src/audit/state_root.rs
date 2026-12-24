@@ -63,6 +63,8 @@ pub(super) struct Dirty {
     pub(super) receipts: BTreeSet<(String, String)>,
     pub(super) checkpoints: BTreeSet<String>,
     pub(super) withdrawn: BTreeSet<(String, Hash)>,
+    /// Rules 5: a single occurrence withdrawn, by document, version and the offset of its start.
+    pub(super) withdrawn_at: BTreeSet<(String, Hash, usize)>,
     pub(super) ontology: bool,
     /// The members of `meta` that can change after the genesis: `closed`.
     pub(super) meta: bool,
@@ -195,6 +197,7 @@ impl StateTree {
         tree.dirty.receipts = data.receipts.keys().cloned().collect();
         tree.dirty.checkpoints = data.checkpoints.keys().cloned().collect();
         tree.dirty.withdrawn = data.withdrawn.iter().flat_map(|(d, texts)| texts.iter().map(move |t| (d.clone(), sha256(t)))).collect();
+        tree.dirty.withdrawn_at = data.withdrawn_at.iter().flat_map(|(d, at)| at.keys().map(move |(v, s)| (d.clone(), *v, *s))).collect();
         tree.dirty.ontology = true;
         tree.sync(data);
         tree
@@ -266,6 +269,18 @@ impl StateTree {
         for (doc, text_hash) in &dirty.withdrawn {
             let present = data.withdrawn.get(doc).is_some_and(|texts| texts.iter().any(|t| sha256(t) == *text_hash));
             self.put(WITHDRAWN, &to_jcs(&json!([doc, to_hex(text_hash)])), present.then_some("1"));
+        }
+        // Rules 5: the leaf at `[doc, version, start]` commits to each withdrawn range beginning there, in byte order.
+        // Keep the single-range value byte-identical to existing journals.
+        for (doc, version, start) in &dirty.withdrawn_at {
+            let value = data.withdrawn_at.get(doc).and_then(|at| at.get(&(*version, *start))).map(|texts| {
+                let hashes: Vec<_> = texts.iter().map(|text| to_hex(&sha256(text))).collect();
+                to_jcs(&match hashes.as_slice() {
+                    [only] => json!(only),
+                    _ => json!(hashes),
+                })
+            });
+            self.put(WITHDRAWN, &to_jcs(&json!([doc, to_hex(version), start])), value.as_deref());
         }
         if dirty.meta {
             // a run closed by a `close` entry; an open run has no such leaf

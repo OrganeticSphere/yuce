@@ -256,6 +256,7 @@ impl Builder {
             ontology: Some(ontology),
             review: Some(pid),
             functions: None,
+            sources: Default::default(),
         };
         self.done_ops = 0;
         self.proposed.clear();

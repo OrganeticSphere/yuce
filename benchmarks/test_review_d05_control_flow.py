@@ -91,10 +91,13 @@ class D05ControlFlow(unittest.TestCase):
         for role in ("worker", "builder"):
             for text in ('[{"op":"map_term"}]', "No relevant findings.", "", "null"):
                 with self.subTest(role=role, text=text):
-                    rpc, log, _ = self.flow(role, [text] * 3)
+                    # a worker's blank answer is asked again once before it is read (EMPTY_ANSWER_RETRIES, architect 04.12.2026):
+                    # each of its three attempts takes two calls, and the blank retry is still never an empty success
+                    calls = 3 * (1 + P.EMPTY_ANSWER_RETRIES) if role == "worker" and text == "" else 3
+                    rpc, log, _ = self.flow(role, [text] * calls)
                     self.assertEqual(rpc.submissions, [])
                     self.assert_parse_stop(rpc, log)
-                    self.assertEqual(len(log.calls), 3)
+                    self.assertEqual(len(log.calls), calls)
 
     def test_last_malformed_repair_never_submits_its_valid_subset(self):
         for role in ("worker", "builder"):

@@ -195,10 +195,16 @@ fn find_link<S: AuditStore>(s: &S, id: &str) -> Option<LinkView> {
     id.starts_with('@').then(|| s.links().into_iter().find(|l| l.id.short() == id)).flatten()
 }
 
-/// The byte offset of an observe in its document (the store keeps each accepted quote unique within its section; the first
-/// occurrence places it).
-fn observe_at(text: &str, r: &RecordView) -> Option<usize> {
-    r.quote.as_deref().filter(|q| !q.is_empty()).and_then(|q| text.find(q))
+/// Where each quote of a document starts, by the bytes the kernel bound it to. Under the rules 5 a quote may name its occurrence
+/// (`quote_at`), so its place is its binding: the first place its text occurs may lie in another section.
+fn quote_starts<S: AuditStore>(s: &S, doc: &str) -> BTreeMap<RecordId, usize> {
+    s.bound_quotes(doc).into_iter().map(|(id, a, _)| (id, a)).collect()
+}
+
+/// The byte offset of an observe in its document: where the kernel bound its quote (`bound`, the `quote_starts` of its document),
+/// and for a quote without a binding there the first occurrence of its text.
+fn observe_at(text: &str, bound: &BTreeMap<RecordId, usize>, r: &RecordView) -> Option<usize> {
+    bound.get(&r.id).copied().or_else(|| r.quote.as_deref().filter(|q| !q.is_empty()).and_then(|q| text.find(q)))
 }
 
 impl Dispatcher {
@@ -420,6 +426,13 @@ impl Dispatcher {
                     return Err(bad(Code::BadField, "a second reading needs a section the swarm has read", "section"));
                 }
                 let (a, b) = secs[section];
+                // what the owner withdrew is no second reading's: a section with nothing left to read is refused, and so is a focus
+                // term that stands nowhere in it (its task would say withdrawn text to the reader). Text may be withdrawn after a
+                // request was accepted, so its exact resend is recognised before this is asked
+                let closed = if conditions { s.closed_spans(&d) } else { Vec::new() };
+                if units::withdrawn_whole(&t, a, b, &closed) {
+                    return Err(bad(Code::BadField, "every byte of this section is withdrawn: nothing of it is left to read", "section"));
+                }
                 let refused = reason == "section_refused";
                 if conditions && refused && !self.strained.contains_key(&key) {
                     return Err(bad(Code::BadField, "section_refused names a section of requests.losses", "reason"));
@@ -432,6 +445,10 @@ impl Dispatcher {
                     .ok_or_else(|| bad(Code::BadField, format!("focus is {least}..{MAX_FOCUS} terms"), "focus"))?;
                 if let Some(term) = focus.iter().find(|x| x.trim().is_empty() || x.chars().count() > MAX_FOCUS_CHARS || !t[a..b].contains(x.as_str())) {
                     return Err(bad(Code::BadField, format!("'{term}' does not occur in the section: a focus term is copied from its bytes"), "focus"));
+                }
+                // the refusal names the term by its place: it does not say withdrawn text again
+                if let Some(i) = focus.iter().position(|x| !closed.is_empty() && !units::occurs_standing(&t, a, b, &closed, x)) {
+                    return Err(bad(Code::BadField, format!("focus term {} occurs only in withdrawn bytes of the section", i + 1), "focus"));
                 }
                 Target::Section { doc: d, kind: SectionRequest::RereadGap { section, focus } }
             }
@@ -495,13 +512,13 @@ impl Dispatcher {
 
     /// Records of a section's first reading: its observes and the records resting directly on them (second readings, link
     /// checks and summaries excluded).
-    fn section_records<S: AuditStore>(&self, s: &S, doc: &str, text: &str, (a, b): (usize, usize)) -> Vec<RecordView> {
+    fn section_records<S: AuditStore>(&self, s: &S, doc: &str, text: &str, bound: &BTreeMap<RecordId, usize>, (a, b): (usize, usize)) -> Vec<RecordView> {
         let first = |r: &RecordView| !from_request(&r.directive) && !is_link_directive(&r.directive) && !is_summary_directive(&r.directive);
         let all = s.records_shared(0);
         let quotes: BTreeSet<RecordId> = all
             .iter()
             .filter(|r| r.kind == RecordKind::Observe && r.doc_id.as_deref() == Some(doc) && first(r))
-            .filter(|r| observe_at(text, r).is_some_and(|p| a <= p && p < b))
+            .filter(|r| observe_at(text, bound, r).is_some_and(|p| a <= p && p < b))
             .map(|r| r.id)
             .collect();
         all.iter().filter(|r| first(r) && (quotes.contains(&r.id) || r.based_on.iter().any(|x| quotes.contains(x)))).map(|r| r.as_ref().clone()).collect()
@@ -527,12 +544,18 @@ impl Dispatcher {
         docs.sort();
         for d in docs {
             let text = s.doc_text(&d).unwrap_or_default();
+            let closed = s.closed_spans(&d);
+            let bound = quote_starts(s, &d);
             for (k, range) in sections(&d, &text, self.cfg.section_bytes).into_iter().enumerate() {
                 let at = (d.clone(), k);
                 if !self.handled.contains(&format!("doc:{d}#{k}")) || requested.contains(&at) || controlled.contains(&at) {
                     continue;
                 }
-                if self.section_records(s, &d, &text, range).len() >= SATURATED_RECORDS {
+                // a section withdrawn whole has nothing left to read a second time
+                if units::withdrawn_whole(&text, range.0, range.1, &closed) {
+                    continue;
+                }
+                if self.section_records(s, &d, &text, &bound, range).len() >= SATURATED_RECORDS {
                     saturated.push(at.clone());
                 }
                 read.push(at);
@@ -602,18 +625,27 @@ impl Dispatcher {
                 let (doc, section) = if control { r.control.clone().expect("a control task has its section") } else { (doc.clone(), *section) };
                 let text = s.doc_text(&doc).unwrap_or_default();
                 let (a, b) = sections(&doc, &text, self.cfg.section_bytes)[section];
-                let mut known: Vec<RecordView> =
-                    self.section_records(s, &doc, &text, (a, b)).into_iter().filter(|r| matches!(r.kind, RecordKind::Claim | RecordKind::Hypothesis)).collect();
+                // What the owner withdrew reaches no second reader (a quote of it is refused anyway, a retelling of it is not):
+                // its bytes are shown as marks, as in EXTEND; a record that fell with it is not listed as recorded, so its words
+                // are not said and it is not cited; a focus term that no longer stands in the section is not said
+                let closed = s.closed_spans(&doc);
+                let (shown, marked) = units::shown_section(&text, a, b, &closed);
+                let note = if marked { units::WITHDRAWN_NOTE } else { "" };
+                let mut known: Vec<RecordView> = self
+                    .section_records(s, &doc, &text, &quote_starts(s, &doc), (a, b))
+                    .into_iter()
+                    .filter(|r| matches!(r.kind, RecordKind::Claim | RecordKind::Hypothesis) && f.grounded(s, &r.id))
+                    .collect();
                 known.truncate(2 * self.cfg.max_known);
+                let focus: Vec<&str> = focus.iter().map(String::as_str).filter(|t| !marked || units::occurs_standing(&text, a, b, &closed, t)).collect();
                 // the control reading has no focus: the same template, the same section list, nothing the builder chose
                 let about = if control || focus.is_empty() { String::new() } else { format!(", in particular about: {}", focus.join("; ")) };
                 let prompt = format!(
                     "TASK REREAD: a second reading of this section of report {doc}. The claims below were already recorded from it. Record only \
                      what they miss that matters for the research questions{about}. Quote only from the section. If they miss nothing, answer \
-                     [].\nRESEARCH QUESTIONS:\n{}\n{}\nSECTION doc_id=\"{doc}\" (bytes {a}..{b}):\n<<<\n{}\n>>>",
+                     [].\nRESEARCH QUESTIONS:\n{}\n{}\n{note}SECTION doc_id=\"{doc}\" (bytes {a}..{b}):\n<<<\n{shown}\n>>>",
                     self.questions_text(),
                     known_block(&known, "ALREADY RECORDED FROM THIS SECTION (do not repeat; relate to these @ids instead)"),
-                    &text[a..b]
                 );
                 let issued = known.iter().map(|r| r.id).collect();
                 (prompt, Scope { docs: vec![doc.clone()], topic: None, ranges: vec![(doc, a, b)] }, issued)
@@ -622,17 +654,21 @@ impl Dispatcher {
                 let q = self.questions.iter().find(|q| &q.id == rq).expect("a checked request names a question");
                 let text = s.doc_text(doc).unwrap_or_default();
                 let topics: Vec<String> = q.about.iter().map(|t| t.to_lowercase()).collect();
-                let mut secs: Vec<(usize, usize, usize)> = sections(doc, &text, self.cfg.section_bytes)
+                // a section is weighed by its standing text, as in `sections_after`: a topic named only in withdrawn bytes, or in
+                // the words of a mark, gives it no place, and a section withdrawn whole takes none
+                let closed = s.closed_spans(doc);
+                let mut secs: Vec<(usize, PromptSection)> = sections(doc, &text, self.cfg.section_bytes)
                     .into_iter()
+                    .filter(|(a, b)| !units::withdrawn_whole(&text, *a, *b, &closed))
                     .map(|(a, b)| {
-                        let low = text[a..b].to_lowercase();
-                        (topics.iter().filter(|t| !t.is_empty() && low.contains(t.as_str())).count(), a, b)
+                        let (shown, marked) = units::shown_section(&text, a, b, &closed);
+                        let low = units::standing_text(&text, a, b, &closed).to_lowercase();
+                        (topics.iter().filter(|t| !t.is_empty() && low.contains(t.as_str())).count(), (doc.clone(), a, b, shown, marked))
                     })
                     .collect();
                 // the sections that name most of the question's topics; with none, the report's first sections
-                secs.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
-                let chosen: Vec<(String, usize, usize, String)> =
-                    secs.into_iter().take(2).map(|(_, a, b)| (doc.clone(), a, b, text[a..b].to_string())).collect();
+                secs.sort_by(|x, y| y.0.cmp(&x.0).then(x.1 .1.cmp(&y.1 .1)));
+                let chosen: Vec<PromptSection> = secs.into_iter().take(2).map(|(_, section)| section).collect();
                 let known = self.known(s, f, &q.about, Some(doc));
                 let base = format!(
                     "TASK CHECK_COVERAGE: read these sections of report {doc} for research question {}: {}\nRecord what they establish, \
@@ -672,12 +708,13 @@ impl Dispatcher {
         }
         let used = self.requests.iter().filter(|x| x.card_id == card.card_id).count();
         let shown: Vec<&RecordView> = card.records.iter().chain(&card.neighbors).collect();
-        let mut texts: BTreeMap<String, String> = BTreeMap::new();
+        // each document read once: its text and where its quotes are bound
+        let mut texts: BTreeMap<String, (String, BTreeMap<RecordId, usize>)> = BTreeMap::new();
         let mut at: BTreeMap<String, Value> = BTreeMap::new();
         for r in shown.iter().filter(|r| r.kind == RecordKind::Observe) {
             let Some(d) = r.doc_id.clone() else { continue };
-            let text = texts.entry(d.clone()).or_insert_with(|| s.doc_text(&d).unwrap_or_default());
-            if let Some(p) = observe_at(text, r) {
+            let (text, bound) = texts.entry(d.clone()).or_insert_with(|| (s.doc_text(&d).unwrap_or_default(), quote_starts(s, &d)));
+            if let Some(p) = observe_at(text, bound, r) {
                 if let Some(k) = sections(&d, text, self.cfg.section_bytes).iter().position(|(a, b)| *a <= p && p < *b) {
                     at.insert(r.id.short(), json!([d, k]));
                 }
@@ -995,6 +1032,7 @@ mod tests {
             ontology: None,
             review: None,
             functions: None,
+            sources: Default::default(),
         }
     }
 

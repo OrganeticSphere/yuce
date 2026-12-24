@@ -4,7 +4,7 @@ use crate::error::{Code, KResult, KernelError};
 use crate::hash::{sha256, to_hex};
 use crate::jcs::to_jcs;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const ALGORITHM: &str = "r2r-version-map/1";
 pub const KEY: &str = "version:map";
@@ -262,6 +262,8 @@ pub fn prompt<S: AuditStore>(s: &S, card: &Value) -> (String, Scope, Vec<super::
     let scope = card_scope(card);
     let mut prompt = format!("TASK CHANGE\nCandidate {} -> {}. Similarity and unmatched_by_version_map are retrieval metadata, NOT proof of removal or replacement. Quote both versions. A removal needs an explicit NEW changelog statement; absence alone proves nothing. Write ordinary observe/claim/relation lines. supersedes runs NEW to OLD, only for the same fact and scope. A separate nonauthor verifies links.\nCARD:\n{}\n", card["from"], card["to"], to_jcs(card));
     prompt.push_str("CHANGE relations are cross-snapshot only: each endpoint claim rests on quotes from exactly ONE snapshot, the other claim from the OTHER snapshot. Do not submit relations between two NEW claims or two OLD claims. Keep OLD and NEW findings in separate claims, even when they agree. Every relation based_on includes an Observe from EACH snapshot. Example after writing old_o (OLD quote), new_o (NEW quote), old_c based_on [old_o] and new_c based_on [new_o]: {\"kind\":\"relation\",\"local_id\":\"<prefix>r1\",\"from\":\"new_c\",\"rel\":\"supersedes\",\"to\":\"old_c\",\"based_on\":[\"old_o\",\"new_o\"]}. Use your actual local_ids with the issued prefix. Propose a relation only if the quotes prove it; otherwise keep the grounded observations and claims without a relation.\n");
+    let mut any_marked = false;
+    let mut closed_by_doc: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
     let texts = ["old", "new", "changelog"]
         .iter()
         .flat_map(|side| card[*side].as_array().into_iter().flatten().map(move |r| (*side, r)))
@@ -269,9 +271,17 @@ pub fn prompt<S: AuditStore>(s: &S, card: &Value) -> (String, Scope, Vec<super::
             let doc = r[0].as_str().expect("range doc");
             let a = r[1].as_u64().expect("range start") as usize;
             let b = r[2].as_u64().expect("range end") as usize;
-            json!({"side":side,"doc_id":doc,"start":a,"end":b,"text":&s.doc_text(doc).expect("mapped document")[a..b]})
+            let closed = closed_by_doc.entry(doc).or_insert_with(|| s.closed_spans(doc));
+            let text = s.doc_text(doc).expect("mapped document");
+            let (shown, marked) = super::directives::units::shown_section(&text, a, b, closed);
+            any_marked |= marked;
+            json!({"side":side,"doc_id":doc,"start":a,"end":b,"text":shown})
         })
         .collect::<Vec<_>>();
+    if any_marked {
+        prompt.push('\n');
+        prompt.push_str(super::directives::units::WITHDRAWN_NOTE);
+    }
     prompt.push_str(&format!("\nVERSION TEXTS:\n{}\nEND VERSION TEXTS\n", to_jcs(&json!(texts))));
     (prompt, scope, vec![])
 }

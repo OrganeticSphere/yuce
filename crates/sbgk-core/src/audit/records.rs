@@ -21,6 +21,8 @@ const POLARITIES: [&str; 3] = [ASSERTED, "negated", "excluded"];
 const STANCES: [&str; 7] = ["reported", "confirmed", "refuted", "qualified", "superseded", "open", "unknown"];
 // Identity/duplicate proposals belong to the builder's operations, not a swarm relation record.
 const SWARM_RELATIONS: [&str; 5] = ["supports", "contradicts", "qualifies", "supersedes", "depends_on"];
+/// Rules 5: how the grounds of a claim hold it. `all` (the rule without the field): every ground stands; `any`: one does.
+const BASIS_RULES: [&str; 2] = ["all", "any"];
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedRecord {
@@ -42,6 +44,8 @@ pub(crate) struct ParsedRecord {
     pub concept_refs: Vec<ConceptRef>,
     /// 0.3.2: the grounds of a `same_as`, each with its polarity as the line gives it (not yet checked).
     pub grounds: Vec<(String, Value)>,
+    /// Rules 5: the byte offset an observation names for the start of its quote in the current version of its document.
+    pub quote_at: Option<usize>,
 }
 
 /// One entry of `claim.concept_refs` as its line gives it: the name of the concept, and a polarity and a scope that are not
@@ -296,9 +300,14 @@ pub(crate) fn parse_under(v: &Value, rules: u8) -> KResult<ParsedRecord> {
         RecordKind::Definition => &["kind", "local_id", "concept", "text", "scope", "based_on"],
         RecordKind::SameAs => &["kind", "local_id", "from", "to", "concept", "scope", "grounds"],
     };
-    // rules 4, 0.3.2: a claim may name concepts. The field is not in the list above, which a refusal repeats
-    let with_concept_refs = rules >= 4 && kind == RecordKind::Claim;
-    if let Some(field) = m.keys().find(|f| !allowed.contains(&f.as_str()) && !(with_concept_refs && f.as_str() == "concept_refs")) {
+    // rules 4, 0.3.2: a claim may name concepts; rules 5: an observation may name the occurrence of its quote, and a claim the
+    // rule of its grounds. The fields are not in the list above, which a refusal repeats
+    let later_field = |f: &str| match kind {
+        RecordKind::Claim => (rules >= 4 && f == "concept_refs") || (rules >= 5 && f == "basis_rule"),
+        RecordKind::Observe => rules >= 5 && f == "quote_at",
+        _ => false,
+    };
+    if let Some(field) = m.keys().find(|f| !allowed.contains(&f.as_str()) && !later_field(f)) {
         return Err(bad(field, format!("unknown field '{field}' for {k}"), json!({"allowed_fields": allowed})));
     }
     let local_id = if kind.is_concept_kind() { concept_str(m, "local_id")? } else { str_field(m, "local_id")? };
@@ -312,11 +321,15 @@ pub(crate) fn parse_under(v: &Value, rules: u8) -> KResult<ParsedRecord> {
     let mut scope = None;
     let mut concept_refs = Vec::new();
     let mut grounds = Vec::new();
+    let mut quote_at = None;
     match kind {
         RecordKind::Observe => {
             str_field(m, "doc_id")?;
             string(required(m, "exact_quote")?, "exact_quote", MAX_QUOTE, MAX_QUOTE)?;
             terms = strings(m, "terms", 0, false)?;
+            if let Some(at) = m.get("quote_at") {
+                quote_at = Some(offset(at, "quote_at")?);
+            }
         }
         RecordKind::Claim => {
             text = Some(text_field(m, "text")?);
@@ -326,6 +339,12 @@ pub(crate) fn parse_under(v: &Value, rules: u8) -> KResult<ParsedRecord> {
             stance = Some(enum_field(m, "stance", &STANCES)?);
             check_date(m)?;
             based_on = strings(m, "based_on", 1, true)?;
+            if let Some(rule) = m.get("basis_rule") {
+                let any_of = enum_field(m, "basis_rule", &BASIS_RULES)? == "any";
+                if any_of && based_on.len() < 2 {
+                    return Err(bad("basis_rule", "a claim on alternatives names at least two grounds", json!({"min_based_on": 2, "given": rule})));
+                }
+            }
             // optional by leaving the key out: `null` is no array, and an empty array names nothing
             if let Some(entries) = m.get("concept_refs") {
                 for (i, entry) in objects(entries, "concept_refs", 1, MAX_CONCEPT_REFS, &["concept", "polarity", "scope"])?.into_iter().enumerate() {
@@ -400,7 +419,29 @@ pub(crate) fn parse_under(v: &Value, rules: u8) -> KResult<ParsedRecord> {
             unique_terms.push(term);
         }
     }
-    Ok(ParsedRecord { kind, local_id, body: v.clone(), terms: unique_terms, text, stance, based_on, ends, about_record, concept, scope, concept_refs, grounds })
+    Ok(ParsedRecord {
+        kind,
+        local_id,
+        body: v.clone(),
+        terms: unique_terms,
+        text,
+        stance,
+        based_on,
+        ends,
+        about_record,
+        concept,
+        scope,
+        concept_refs,
+        grounds,
+        quote_at,
+    })
+}
+
+/// Rules 5: a byte offset, a whole number from 0 (`quote_at` of an observation and of a withdrawal of text).
+pub(crate) fn offset(v: &Value, field: &str) -> KResult<usize> {
+    v.as_u64().filter(|&n| n <= super::persistence::MAX_SAFE_INT).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| {
+        bad(field, format!("'{field}' is the byte offset of the start of the quote: a whole number from 0"), json!({"type": "integer", "minimum": 0}))
+    })
 }
 
 /// Machine-readable shapes. `x-maxUtf8Bytes` and `x-calendar` are kernel checks, not standard JSON Schema assertions.
@@ -419,6 +460,14 @@ pub fn record_id(content: &Value, author: &str, directive: &str, index: u64) -> 
     RecordId(sha256(to_jcs(&envelope).as_bytes()))
 }
 
+/// Reserved internal key prefix used by `serde_json` (`$serde_json::private::RawValue`,
+/// `$serde_json::private::Number`, etc.) to trigger special deserialization paths.
+const SERDE_PRIVATE_KEY_PREFIX: &str = "$serde_json::private::";
+
+fn reserved_serde_key_error() -> KernelError {
+    KernelError::new(Code::BadJson, "reserved serde private key is not permitted")
+}
+
 /// A step of the path to a value inside a JSON text: the key of an object or the place in an array.
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
@@ -426,15 +475,22 @@ enum Step {
     Index(usize),
 }
 
-/// A walk over a JSON text that finds every object repeating a key, before a parser keeps only the last value of it.
+/// A walk over a JSON text that finds repeated object keys and reserved serde private keys before a parser merges or unwraps them.
 struct RepeatedKeys<'a> {
     text: &'a str,
     at: usize,
     path: Vec<Step>,
     found: Vec<(Vec<Step>, String)>,
+    has_reserved_serde_key: bool,
+    top_duplicate: Option<String>,
+    top_lines_span: Option<(usize, usize)>,
+    record_paths: bool,
 }
 
-impl RepeatedKeys<'_> {
+impl<'a> RepeatedKeys<'a> {
+    fn new(text: &'a str, record_paths: bool) -> Self {
+        Self { text, at: 0, path: Vec::new(), found: Vec::new(), has_reserved_serde_key: false, top_duplicate: None, top_lines_span: None, record_paths }
+    }
     fn byte(&self) -> Option<u8> {
         self.text.as_bytes().get(self.at).copied()
     }
@@ -443,15 +499,39 @@ impl RepeatedKeys<'_> {
             self.at += 1;
         }
     }
-    /// A string from its opening quote, as JSON reads it: two keys are one when they unescape to the same text.
-    fn string(&mut self) -> Option<String> {
-        let start = self.at;
+    /// Skip a JSON string value without allocating.
+    fn skip_string(&mut self) -> Option<()> {
+        if self.byte()? != b'"' {
+            return None;
+        }
         self.at += 1;
         loop {
             match self.byte()? {
                 b'\\' => self.at += 2,
                 b'"' => {
                     self.at += 1;
+                    return Some(());
+                }
+                _ => self.at += 1,
+            }
+        }
+    }
+    /// A string from its opening quote, as JSON reads it: two keys are one when they unescape to the same text.
+    fn string(&mut self) -> Option<String> {
+        let start = self.at;
+        self.at += 1;
+        let mut has_escape = false;
+        loop {
+            match self.byte()? {
+                b'\\' => {
+                    has_escape = true;
+                    self.at += 2;
+                }
+                b'"' => {
+                    self.at += 1;
+                    if !has_escape {
+                        return self.text.get(start + 1..self.at - 1).map(str::to_string);
+                    }
                     return serde_json::from_str(self.text.get(start..self.at)?).ok();
                 }
                 _ => self.at += 1,
@@ -466,7 +546,7 @@ impl RepeatedKeys<'_> {
         match self.byte()? {
             b'{' => {
                 self.at += 1;
-                let mut keys = std::collections::BTreeSet::new();
+                let mut keys = if self.record_paths || depth == 0 { Some(std::collections::BTreeSet::new()) } else { None };
                 self.space();
                 if self.byte()? == b'}' {
                     self.at += 1;
@@ -478,17 +558,38 @@ impl RepeatedKeys<'_> {
                         return None;
                     }
                     let key = self.string()?;
+                    if key.starts_with(SERDE_PRIVATE_KEY_PREFIX) {
+                        self.has_reserved_serde_key = true;
+                    }
                     self.space();
                     if self.byte()? != b':' {
                         return None;
                     }
                     self.at += 1;
-                    if !keys.insert(key.clone()) {
-                        self.found.push((self.path.clone(), key.clone()));
+                    if let Some(seen) = keys.as_mut() {
+                        if !seen.insert(key.clone()) {
+                            if depth == 0 && self.top_duplicate.is_none() {
+                                self.top_duplicate = Some(key.clone());
+                            }
+                            if self.record_paths {
+                                self.found.push((self.path.clone(), key.clone()));
+                            }
+                        }
                     }
-                    self.path.push(Step::Key(key));
+                    let track_lines = depth == 0 && key == "lines";
+                    if self.record_paths {
+                        self.path.push(Step::Key(key));
+                    }
+                    self.space();
+                    let val_start = self.at;
                     self.value(depth + 1)?;
-                    self.path.pop();
+                    let val_end = self.at;
+                    if track_lines {
+                        self.top_lines_span = Some((val_start, val_end));
+                    }
+                    if self.record_paths {
+                        self.path.pop();
+                    }
                     self.space();
                     match self.byte()? {
                         b',' => self.at += 1,
@@ -508,9 +609,13 @@ impl RepeatedKeys<'_> {
                     return Some(());
                 }
                 for n in 0.. {
-                    self.path.push(Step::Index(n));
+                    if self.record_paths {
+                        self.path.push(Step::Index(n));
+                    }
                     self.value(depth + 1)?;
-                    self.path.pop();
+                    if self.record_paths {
+                        self.path.pop();
+                    }
                     self.space();
                     match self.byte()? {
                         b',' => self.at += 1,
@@ -523,7 +628,7 @@ impl RepeatedKeys<'_> {
                 }
                 None
             }
-            b'"' => self.string().map(|_| ()),
+            b'"' => self.skip_string(),
             _ => {
                 let start = self.at;
                 while self.byte().is_some_and(|b| !matches!(b, b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')) {
@@ -533,6 +638,91 @@ impl RepeatedKeys<'_> {
             }
         }
     }
+}
+
+/// Reject any JSON document or JSONL stream that contains a reserved `serde_json` private key
+/// (`$serde_json::private::*`, including `RawValue`, `Number`, and RFC 8259 `\uXXXX` escapes) at any nesting depth
+/// and at any position within an object.
+pub fn check_no_reserved_serde_key(text: &str) -> KResult<()> {
+    // Only the literal prefix or a `\u` escape can decode to `"$serde_json::private::*"`.
+    if !text.contains(SERDE_PRIVATE_KEY_PREFIX) && !text.contains("\\u") {
+        return Ok(());
+    }
+    let mut whole = RepeatedKeys::new(text, false);
+    if whole.value(0).is_some() {
+        whole.space();
+        if whole.at == text.len() {
+            return if whole.has_reserved_serde_key { Err(reserved_serde_key_error()) } else { Ok(()) };
+        }
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (!trimmed.contains(SERDE_PRIVATE_KEY_PREFIX) && !trimmed.contains("\\u")) {
+            continue;
+        }
+        let mut walk = RepeatedKeys::new(trimmed, false);
+        if walk.value(0).is_some() && walk.has_reserved_serde_key {
+            return Err(reserved_serde_key_error());
+        }
+    }
+    Ok(())
+}
+
+/// Defense-in-depth check on an already-parsed `serde_json::Value` tree before staging or writing WAL frames:
+/// rejects any object key starting with `"$serde_json::private::"` at any depth so JCS key sorting can never
+/// promote a secondary field to the first key and make a persisted WAL frame unreadable on reopen/verify.
+pub fn check_value_no_reserved_serde_keys(root: &Value) -> KResult<()> {
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Object(map) => {
+                for (k, child) in map {
+                    if k.starts_with(SERDE_PRIVATE_KEY_PREFIX) {
+                        return Err(reserved_serde_key_error());
+                    }
+                    if matches!(child, Value::Object(_) | Value::Array(_)) {
+                        stack.push(child);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for child in arr {
+                    if matches!(child, Value::Object(_) | Value::Array(_)) {
+                        stack.push(child);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Single-pass lexical inspection of a raw JSON batch step object:
+/// 1. Ensures the root value is a single JSON object `{ ... }` with no trailing tokens.
+/// 2. Rejects any `"$serde_json::private::*"` key at any depth or position (after full RFC 8259 key unescaping).
+/// 3. Rejects duplicate top-level keys (after full RFC 8259 key unescaping, e.g. `"step"` and `"st\u0065p"`).
+/// 4. Returns the exact raw JSON slice of the top-level `"lines"` value if present.
+pub fn inspect_batch_step_json(text: &str) -> KResult<Option<&str>> {
+    let mut walk = RepeatedKeys::new(text, false);
+    walk.space();
+    if walk.byte() != Some(b'{') {
+        return Err(KernelError::new(Code::BadJson, "batch step must be a JSON object"));
+    }
+    if walk.value(0).is_none() {
+        return Err(KernelError::new(Code::BadJson, "batch step is not a valid JSON object"));
+    }
+    walk.space();
+    if walk.at != text.len() {
+        return Err(KernelError::new(Code::BadJson, "batch step contains trailing data after JSON object"));
+    }
+    if walk.has_reserved_serde_key {
+        return Err(reserved_serde_key_error());
+    }
+    if let Some(dup) = walk.top_duplicate {
+        return Err(KernelError::new(Code::BadJson, format!("batch step repeats top-level key '{dup}'")).field(&dup));
+    }
+    Ok(walk.top_lines_span.map(|(a, z)| &text[a..z]))
 }
 
 fn path_text(path: &[Step]) -> String {
@@ -558,6 +748,13 @@ pub fn is_concept_line(line: &Value) -> bool {
 /// Check the raw JSON of one submitted line (section 2.3). The caller supplies the actual record boundary, so scope axes
 /// named "kind" or "local_id" are treated just like any other axis. Legacy record forms keep their parser's behaviour.
 pub fn repeated_key_in_concept_line(text: &str) -> Option<KernelError> {
+    // Reject reserved serde_json private keys at any depth before fast-path keyword filtering or serde deserialization.
+    if text.contains(SERDE_PRIVATE_KEY_PREFIX) || text.contains("\\u") {
+        let mut guard = RepeatedKeys::new(text, false);
+        if guard.value(0).is_some() && guard.has_reserved_serde_key {
+            return Some(reserved_serde_key_error());
+        }
+    }
     // The form is recognizable even if its name is escaped. Avoid parsing old lines that cannot name a new form.
     if !["concept", "definition", "same_as", "\\u"].iter().any(|word| text.contains(word)) {
         return None;
@@ -566,7 +763,7 @@ pub fn repeated_key_in_concept_line(text: &str) -> Option<KernelError> {
     if !is_concept_line(&line) {
         return None;
     }
-    let mut walk = RepeatedKeys { text, at: 0, path: Vec::new(), found: Vec::new() };
+    let mut walk = RepeatedKeys::new(text, true);
     walk.value(0)?;
     let (path, key) = walk.found.first()?;
     let field = path_text(path);
@@ -991,5 +1188,47 @@ mod tests {
         assert_eq!(schema["$defs"]["string"]["x-maxUtf8Bytes"], MAX_STR);
         assert_eq!(schema["$defs"]["quote"]["x-maxUtf8Bytes"], MAX_QUOTE);
         assert_eq!(schema["$defs"]["date"]["x-calendar"], "YYYYMMDD");
+    }
+
+    #[test]
+    fn raw_value_wrappers_and_duplicate_batch_step_keys_are_rejected() {
+        // Direct and \u-escaped reserved RawValue wrapper keys rejected at root and nested depth.
+        let root_wrap = r#"{"$serde_json::private::RawValue":"{\"step\":\"seal\"}"}"#;
+        assert_eq!(inspect_batch_step_json(root_wrap).unwrap_err().code, Code::BadJson);
+        assert_eq!(repeated_key_in_concept_line(root_wrap).unwrap().code, Code::BadJson);
+
+        let escaped_wrap = r#"{"\u0024serde_json::private::RawValue":"{\"kind\":\"concept\",\"local_id\":\"c\",\"label\":\"x\"}"}"#;
+        assert_eq!(inspect_batch_step_json(escaped_wrap).unwrap_err().code, Code::BadJson);
+        assert_eq!(repeated_key_in_concept_line(escaped_wrap).unwrap().code, Code::BadJson);
+
+        let nested_wrap = r#"{"step":"submit","task":"t","lines":[{"\u0024serde_json::private::RawValue":"{}"}]}"#;
+        assert_eq!(inspect_batch_step_json(nested_wrap).unwrap_err().code, Code::BadJson);
+        assert_eq!(check_no_reserved_serde_key(nested_wrap).unwrap_err().code, Code::BadJson);
+
+        // Secondary-position RawValue and Number keys (which JCS would sort first) are rejected lexically and on parsed Value trees.
+        let second_raw = r#"{"x":1,"$serde_json::private::RawValue":"{}"}"#;
+        assert_eq!(check_no_reserved_serde_key(second_raw).unwrap_err().code, Code::BadJson);
+        let second_raw_val: Value = serde_json::from_str(second_raw).unwrap();
+        assert_eq!(check_value_no_reserved_serde_keys(&second_raw_val).unwrap_err().code, Code::BadJson);
+
+        let second_num = r#"{"x":1,"$serde_json::private::Number":"42"}"#;
+        assert_eq!(check_no_reserved_serde_key(second_num).unwrap_err().code, Code::BadJson);
+        let second_num_val: Value = serde_json::from_str(second_num).unwrap();
+        assert_eq!(check_value_no_reserved_serde_keys(&second_num_val).unwrap_err().code, Code::BadJson);
+
+        let escaped_num = r#"{"x":1,"\u0024serde_json::private::Number":"42"}"#;
+        assert_eq!(check_no_reserved_serde_key(escaped_num).unwrap_err().code, Code::BadJson);
+
+        // Duplicate top-level keys (literal and \u-escaped) rejected in batch steps.
+        let dup_escaped = r#"{"step":"seal","st\u0065p":"close"}"#;
+        assert_eq!(inspect_batch_step_json(dup_escaped).unwrap_err().code, Code::BadJson);
+        let dup_lines = r#"{"step":"submit","task":"t","lines":[],"lines":[]}"#;
+        assert_eq!(inspect_batch_step_json(dup_lines).unwrap_err().code, Code::BadJson);
+
+        // Literal "$serde_json::private::RawValue" inside a string value (not a key) is permitted, and raw `lines` slice is exact.
+        let ok_put = r#"{"step":"put","doc_id":"d1","text":"literal $serde_json::private::RawValue text"}"#;
+        assert_eq!(inspect_batch_step_json(ok_put).unwrap(), None);
+        let ok_submit = r#"{"step":"submit","task":"t","lines": [ {"kind":"observe"} ] }"#;
+        assert_eq!(inspect_batch_step_json(ok_submit).unwrap(), Some(r#"[ {"kind":"observe"} ]"#));
     }
 }

@@ -68,6 +68,8 @@ fn pretty(value: &Value) -> Vec<u8> {
 /// A journal that starts without a document, under the rules 4, as `audit-stream start` writes it.
 fn start(path: &Path, run: &str) -> AuditState {
     let mut s = AuditState::prepare_from_docs(&AuditOntology::base(), run, Vec::new()).unwrap();
+    // the vectors of 0.3.1 were written under the rules 4 and stay byte for byte; the newest rules are 5
+    s.set_rules_version("r2r-audit-rules/4").unwrap();
     s.start_journal(path, &GenesisSpec::default()).unwrap();
     s
 }

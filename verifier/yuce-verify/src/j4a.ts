@@ -31,6 +31,8 @@ export interface Observation {
   version: string;
   start: number;
   end: number;
+  /** The rules 5: the line named its occurrence (`quote_at`); its withdrawal by record withdraws that occurrence only. */
+  pinned?: boolean;
 }
 
 /** An accepted record as J4a and the observation report need it (P6-2). */
@@ -53,6 +55,8 @@ export interface CascadeRecord {
   object: string | null;
   /** A question's about_record, resolved to a full id (rules 4). */
   about: string | null;
+  /** The rules 5: a claim on alternatives (`basis_rule: "any"`), which stands while one of its grounds stands. */
+  anyOf?: boolean;
   obs: Observation | null;
 }
 
@@ -117,6 +121,10 @@ export class Cascade {
   readonly revoked = new Map<string, RevocationReason>();
   /** P6-2: per document name, the texts withdrawn from it (key: the text, value: its bytes). */
   readonly withdrawn = new Map<string, Map<string, Uint8Array>>();
+  /**
+   * The rules 5: per document name, the occurrences withdrawn on their own (key: JSON of [version, start, end], value: the occurrence).
+   */
+  readonly withdrawnAt = new Map<string, Map<string, { version: string; start: number; bytes: Uint8Array }>>();
   /** P6-2: the links, keyed by the triple. */
   private readonly links = new Map<string, Link>();
   private readonly linkIds = new Map<string, string>();
@@ -193,8 +201,38 @@ export class Cascade {
   /** P6-5: the re-close step of a put_document, after the new bytes and version are in place. */
   async reclose(docId: string): Promise<void> {
     const texts = this.withdrawn.get(docId);
-    if (texts === undefined) return;
-    for (const t of [...texts.values()]) this.close(docId, t, await this.hits(docId, t));
+    if (texts !== undefined) for (const t of [...texts.values()]) this.close(docId, t, await this.hits(docId, t));
+    // The rules 5: an occurrence withdrawn on its own in other bytes cannot be told among the occurrences of these: its text
+    // closes whole, so that nothing withdrawn comes back.
+    const at = this.withdrawnAt.get(docId);
+    if (at === undefined) return;
+    const version = await this.docs.version(docId);
+    const other = new Map<string, Uint8Array>();
+    for (const o of at.values()) if (o.version !== version) other.set(toHex(o.bytes), o.bytes);
+    for (const [, t] of [...other.entries()].sort((a, b) => cmp(a[0], b[0]))) {
+      if (!this.isWithdrawn(docId, t)) this.close(docId, t, await this.hits(docId, t));
+    }
+  }
+
+  /** The rules 5: live observations bound to the current version of D whose span overlaps the occurrence [start, end). */
+  private async hitsAt(docId: string, start: number, end: number): Promise<CascadeRecord[]> {
+    const candidates = this.byDoc.get(docId);
+    if (candidates === undefined) return [];
+    const version = await this.docs.version(docId);
+    return candidates.filter((r) => r.obs!.version === version && !this.revoked.has(r.obs!.anchor) && r.obs!.start < end && start < r.obs!.end);
+  }
+
+  /** The rules 5: close one occurrence. */
+  private closeAt(docId: string, version: string, start: number, t: Uint8Array, hits: readonly CascadeRecord[]): void {
+    for (const h of hits) this.revokeAnchor(h.obs!.anchor, "withdrawn");
+    let at = this.withdrawnAt.get(docId);
+    if (at === undefined) this.withdrawnAt.set(docId, (at = new Map()));
+    const key = JSON.stringify([version, start, start + t.length]);
+    if (!at.has(key)) at.set(key, { version, start, bytes: t });
+  }
+
+  private isWithdrawnAt(docId: string, version: string, start: number, end: number): boolean {
+    return this.withdrawnAt.get(docId)?.has(JSON.stringify([version, start, end])) === true;
   }
 
   // -------------------------------------------------------------------------
@@ -242,6 +280,15 @@ export class Cascade {
     const quote = command.get("exact_quote");
     if (typeof docId !== "string" || typeof quote !== "string") return;
     const t = utf8(quote);
+    // The rules 5: one occurrence of the present version, by the offset of its start (the kernel ran the command, so the bytes
+    // there are the text and the occurrence was not withdrawn yet).
+    const at = command.get("quote_at");
+    if (typeof at === "number") {
+      const version = await this.docs.version(docId);
+      if (version === undefined) return;
+      this.closeAt(docId, version, at, t, await this.hitsAt(docId, at, at + t.length));
+      return;
+    }
     this.close(docId, t, await this.hits(docId, t));
   }
 
@@ -252,6 +299,15 @@ export class Cascade {
     const r = HEX64.test(ref) ? this.byId.get(ref.toLowerCase()) : undefined;
     if (r === undefined || r.obs === null) return;
     const { docId, quoteBytes: t, anchor } = r.obs;
+    // The rules 5: an observation that named its occurrence, bound to the present version, withdraws that occurrence only.
+    const current = await this.docs.version(docId);
+    if (r.obs.pinned === true && r.obs.version === current) {
+      if (!this.isWithdrawn(docId, t) && !this.isWithdrawnAt(docId, r.obs.version, r.obs.start, r.obs.end)) {
+        this.closeAt(docId, r.obs.version, r.obs.start, t, await this.hitsAt(docId, r.obs.start, r.obs.end));
+      }
+      this.revokeAnchor(anchor, "revoked");
+      return;
+    }
     const already = this.isWithdrawn(docId, t);
     // 1. hits before step 2
     const hits = already ? [] : await this.hits(docId, t);
@@ -359,11 +415,12 @@ export class Cascade {
         }
         const g = r.grounds.map(at);
         const ends = r.ends !== null ? [at(r.ends.from), at(r.ends.to)] : [];
-        structural[k] = r.kind !== "done" && g.length > 0 && g.every((x) => x >= 0 && structural[x]!) && ends.every((x) => x >= 0 && structural[x]!);
+        const holds = (p: (x: number) => boolean): boolean => (r.anyOf === true ? g.some(p) : g.every(p));
+        structural[k] = r.kind !== "done" && g.length > 0 && holds((x) => x >= 0 && structural[x]!) && ends.every((x) => x >= 0 && structural[x]!);
         proof[k] =
           structural[k] &&
           !["hypothesis", "question", "done", "concept", "definition", "same_as"].includes(r.kind) &&
-          g.every((x) => proof![x]!) &&
+          holds((x) => proof![x]!) &&
           ends.every((x) => proof![x]!);
       }
     }
@@ -385,7 +442,8 @@ export class Cascade {
           established[k] = grounded[k];
           break;
         case "claim":
-          grounded[k] = g.length > 0 && g.every(isG);
+          // The rules 5: a claim on alternatives stands while one of its grounds stands.
+          grounded[k] = g.length > 0 && (r.anyOf === true ? g.some(isG) : g.every(isG));
           established[k] = grounded[k];
           break;
         case "hypothesis":

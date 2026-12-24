@@ -6,7 +6,7 @@ import type { DocumentChunks } from "./cdc.ts";
 import { AnchorEncodingError, anchorBytes, documentChunks, occurrences, segmentsOf } from "./cdc.ts";
 import type { HashAdapter } from "./hash.ts";
 import { toHex, utf8 } from "./hash.ts";
-import { RULES_VERSION_4, commandKind, isIdentifier } from "./j2.ts";
+import { RULES_VERSION_4, RULES_VERSION_5, commandKind, isIdentifier } from "./j2.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
 import { isObject, jcs } from "./json.ts";
 import { DOMAIN, domainHash, recordsRoot } from "./trees.ts";
@@ -28,6 +28,10 @@ export const QUESTION_KEYS_RULES_4: readonly string[] = [...LINE_KEYS["question"
 
 /** SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1, section 3.3: under the rules 4 a claim may also name concepts. */
 export const CLAIM_KEYS_RULES_4: readonly string[] = [...LINE_KEYS["claim"]!, "concept_refs"];
+
+/** The rules 5: an observation may name the occurrence of its quote, a claim the rule of its grounds. */
+export const OBSERVE_KEYS_RULES_5: readonly string[] = [...LINE_KEYS["observe"]!, "quote_at"];
+export const CLAIM_KEYS_RULES_5: readonly string[] = [...CLAIM_KEYS_RULES_4, "basis_rule"];
 
 /** P3-10, J3-2: the keys each kind must have. */
 export const LINE_REQUIRED: Record<string, readonly string[]> = {
@@ -96,8 +100,10 @@ export class RecordEngine {
   /** Leaves of the last frame, in order (for the forger and the tests). */
   lastFrameLeaves: { L: JsonObject; leaf: Uint8Array }[] = [];
   quotes = 0;
-  /** Amendment 5, P5-2: the genesis record names the rules 4. */
+  /** Amendment 5, P5-2: the genesis record names the rules 4 (or the rules 5, which keep them). */
   private rules4 = false;
+  /** The genesis record names the rules 5. */
+  private rules5 = false;
   /** Amendment 6: the state of level J4a, kept when asked for. */
   readonly cascade: Cascade | null;
   /** The position of the frame being checked. */
@@ -131,7 +137,8 @@ export class RecordEngine {
 
   /** J3-0 on the genesis record (already checked by J2). */
   async genesis(body: JsonObject): Promise<J3Failure | J3NotCheckable | null> {
-    this.rules4 = body.get("rules_version") === RULES_VERSION_4;
+    this.rules5 = body.get("rules_version") === RULES_VERSION_5;
+    this.rules4 = body.get("rules_version") === RULES_VERSION_4 || this.rules5;
     const sources = body.get("source_documents") as JsonObject;
     for (const docId of [...sources.keys()].sort()) {
       const desc = sources.get(docId) as JsonObject;
@@ -250,7 +257,7 @@ export class RecordEngine {
   private async line(g: Group, directive: string, scope: JsonObject, line: JsonValue, j: number, leaves: Uint8Array[]): Promise<J3Failure | null> {
     const fail = (code: string, detail: string): J3Failure => ({ code, detail: `line ${j}: ${detail}`, line: j });
     // J3-2 (concepts, section 5.2, step 1)
-    const form = lineFormProblem(line, this.rules4);
+    const form = lineFormProblem(line, this.rules4, this.rules5);
     if (form !== null) return fail("RECORD_FORM", form);
     const l = line as JsonObject;
     const kind = l.get("kind") as string;
@@ -326,6 +333,9 @@ export class RecordEngine {
         refConcepts.push(r);
       }
     }
+    if (kind === "claim" && l.get("basis_rule") === "any" && new Set(supports.map((r) => r.id)).size < 2) {
+      return fail("RECORD_FORM", "a claim on alternatives names at least two distinct grounds");
+    }
     if (kind === "definition") {
       concept = resolve(l.get("concept") as string, (v) => l.set("concept", v));
       if (concept === null) return fail("UNRESOLVED_REFERENCE", `concept ${quoted(l.get("concept") as string)} does not resolve`);
@@ -363,12 +373,15 @@ export class RecordEngine {
       const doc = this.current.get(docId);
       if (doc === undefined) return fail("UNKNOWN_DOCUMENT", `document ${quoted(docId)} is not among the current documents`);
       const q = utf8(l.get("exact_quote") as string);
-      const found = occurrences(doc.bytes, q, 2);
+      // The rules 5: the occurrence the line names, by the byte offset of its start; the bytes there are the quote.
+      const pinned = l.has("quote_at") ? (l.get("quote_at") as number) : null;
+      const found = pinned !== null ? (bytesAt(doc.bytes, q, pinned) ? [pinned] : []) : occurrences(doc.bytes, q, 2);
       let fallback: JsonObject | undefined;
-      if (found.length !== 1 && this.rewrite?.originalEvidence !== undefined) fallback = this.rewrite.originalEvidence.get(g.accepted[j] as string);
+      if (found.length !== 1 && pinned === null && this.rewrite?.originalEvidence !== undefined) fallback = this.rewrite.originalEvidence.get(g.accepted[j] as string);
       if (fallback !== undefined) {
         evidence = fallback;
       } else {
+        if (found.length === 0 && pinned !== null) return fail("QUOTE_NOT_IN_SOURCE", `the bytes at quote_at ${pinned} of ${quoted(docId)} are not the quote`);
         if (found.length === 0) return fail("QUOTE_NOT_IN_SOURCE", `the quote has no occurrence in the current bytes of ${quoted(docId)}`);
         if (found.length > 1) return fail("QUOTE_AMBIGUOUS", `the quote occurs more than once in ${quoted(docId)}`);
         const start = found[0]!;
@@ -450,6 +463,7 @@ export class RecordEngine {
         subject: kind === "claim" ? opt("subject") : null,
         object: kind === "claim" ? opt("object") : null,
         about: about === null ? null : about.id,
+        anyOf: kind === "claim" && l.get("basis_rule") === "any",
         obs:
           kind === "observe" && evidence !== null
             ? {
@@ -460,6 +474,7 @@ export class RecordEngine {
                 version: evidence.get("version") as string,
                 start: (evidence.get("span") as number[])[0]!,
                 end: (evidence.get("span") as number[])[1]!,
+                pinned: l.has("quote_at"),
               }
             : null,
       });
@@ -582,14 +597,34 @@ function inScope(scope: JsonObject, docId: string, start: number, end: number, l
   return ranges.some(([d, a, z]) => d === docId && (a as number) <= start && end <= (z as number) && (a as number) < (z as number) && (z as number) <= length);
 }
 
-/** J3-2: null when the line has the right form. `rules4`: the journal names the rules 4 (amendment 5, P5-2). */
-export function lineFormProblem(line: JsonValue, rules4 = false): string | null {
+/** The rules 5: the bytes of `doc` at `at` are `q`. */
+function bytesAt(doc: Uint8Array, q: Uint8Array, at: number): boolean {
+  if (q.length === 0 || at + q.length > doc.length) return false;
+  for (let k = 0; k < q.length; k++) if (doc[at + k] !== q[k]) return false;
+  return true;
+}
+
+/**
+ * J3-2: null when the line has the right form. `rules4`: the journal names the rules 4 or 5 (amendment 5, P5-2); `rules5`: it
+ * names the rules 5, whose observation may name `quote_at` and whose claim may name `basis_rule`.
+ */
+export function lineFormProblem(line: JsonValue, rules4 = false, rules5 = false): string | null {
   if (!isObject(line)) return "the line is not an object";
   const kind = line.get("kind");
   // Concepts, section 5.2, step 1: the rules 3 allow the six kinds, the rules 4 also concept, definition, same_as.
   const isNew = rules4 && typeof kind === "string" && Object.hasOwn(CONCEPT_LINE_KEYS, kind);
   if (typeof kind !== "string" || (!Object.hasOwn(LINE_KEYS, kind) && !isNew)) return rules4 ? "kind is not one of the nine kinds of the rules 4" : "kind is not one of the six kinds";
-  const allowed = isNew ? CONCEPT_LINE_KEYS[kind]! : rules4 && kind === "question" ? QUESTION_KEYS_RULES_4 : rules4 && kind === "claim" ? CLAIM_KEYS_RULES_4 : LINE_KEYS[kind]!;
+  const allowed = isNew
+    ? CONCEPT_LINE_KEYS[kind]!
+    : rules4 && kind === "question"
+      ? QUESTION_KEYS_RULES_4
+      : rules5 && kind === "claim"
+        ? CLAIM_KEYS_RULES_5
+        : rules4 && kind === "claim"
+          ? CLAIM_KEYS_RULES_4
+          : rules5 && kind === "observe"
+            ? OBSERVE_KEYS_RULES_5
+            : LINE_KEYS[kind]!;
   for (const k of line.keys()) if (!allowed.includes(k)) return `key ${JSON.stringify(k)} is not allowed for ${kind}`;
   if (typeof line.get("local_id") !== "string") return "local_id is not a string";
   for (const k of STRING_FIELDS) if (line.has(k) && typeof line.get(k) !== "string") return `${k} is not a string`;
@@ -602,6 +637,16 @@ export function lineFormProblem(line: JsonValue, rules4 = false): string | null 
   const quote = line.get("exact_quote");
   if (typeof quote === "string" && utf8(quote).length > MAX_QUOTE_BYTES) return `exact_quote is longer than ${MAX_QUOTE_BYTES} bytes`;
   if (isNew) return conceptLineProblem(kind, line);
+  // The rules 5: a byte offset is a whole number from 0; a rule of grounds is all or any, and any names two grounds or more.
+  if (line.has("quote_at")) {
+    const at = line.get("quote_at");
+    if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0) return "quote_at is not a whole number from 0";
+  }
+  if (line.has("basis_rule")) {
+    const rule = line.get("basis_rule");
+    if (rule !== "all" && rule !== "any") return "basis_rule is not all or any";
+    if (rule === "any" && (line.get("based_on") as JsonValue[]).length < 2) return "a claim on alternatives (basis_rule any) names at least two grounds";
+  }
   if (kind === "claim" && line.has("concept_refs")) return conceptRefsProblem(line.get("concept_refs"));
   // Concepts, sections 1.2 and 5.2, step 1: a relation names one of the five relations, never same_as.
   if (kind === "relation" && !RELATION_RELS.includes(line.get("rel") as string)) return `rel is not one of ${RELATION_RELS.join(", ")}`;

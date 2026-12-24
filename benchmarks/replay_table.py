@@ -6,6 +6,7 @@ builder's first answers under the run's operation limit and the current one.
 """
 import collections
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -17,7 +18,8 @@ def task_kinds(run: Path) -> dict[str, str]:
         e = json.loads(raw)
         r = e["record"]
         if e["kind"] == "context" and r.get("call_id", "").startswith("C") and r.get("kind"):
-            kinds[r["call_id"].split("-", 1)[1].rsplit("-", 1)[0]] = r["kind"]
+            # a blank answer's retry (`<id>-e<n>`, pilot_ac.EMPTY_ANSWER_RETRIES) carries the id of the attempt it retries
+            kinds[re.sub(r"-e\d+$", "", r["call_id"]).split("-", 1)[1].rsplit("-", 1)[0]] = r["kind"]
     return kinds
 
 

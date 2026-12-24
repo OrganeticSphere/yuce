@@ -3131,7 +3131,7 @@ fn a_run_that_starts_without_a_document_takes_its_sources_as_they_come() {
     let server = Server::start(&args);
     let (mut own, mut w1) = (Client::connect(server.port, OWN), Client::connect(server.port, W1));
     let status = own.call("audit_status", json!({}));
-    assert_eq!((status["rules_version"].as_str(), status["context_checkpoints"].as_u64()), (Some("r2r-audit-rules/4"), Some(0)), "{status}");
+    assert_eq!((status["rules_version"].as_str(), status["context_checkpoints"].as_u64()), (Some("r2r-audit-rules/5"), Some(0)), "{status}");
     // no document yet: the run is not warned that no document holds a term of its questions
     assert_eq!(status.get("about_unmatched"), None, "{status}");
     assert_ne!(w1.call("audit_acquire", json!({}))["status"], "DIRECTIVE", "nothing to read yet");
@@ -3368,4 +3368,178 @@ fn a_scope_that_names_an_axis_twice_is_refused_on_the_wire_only_where_the_run_ta
         }
         drop((w1, server));
     }
+}
+
+/// The rules 5 on the wire: a swarm agent names the occurrence of a repeated quote in its answer (`quote_at`), the refusal
+/// of the quote without one names the occurrences to choose, and the record stands at the occurrence named.
+#[test]
+fn a_swarm_agent_names_the_occurrence_of_a_repeated_quote_on_the_wire() {
+    const TWICE: &str = "# Alpha\nTopic A is reported.\n\n# Again\nTopic A is reported.\n";
+    let quote = "Topic A is reported.";
+    let (first, second) = (TWICE.find(quote).unwrap(), TWICE.rfind(quote).unwrap());
+    assert_ne!(first, second);
+    let fx = Fixture::with_docs("quote_at", &[("a.md", TWICE), ("b.md", B)]);
+    let server = Server::start(&fx.args(true));
+    let (mut w1, mut own) = (Client::connect(server.port, W1), Client::connect(server.port, OWN));
+    // the first reading that shows the second occurrence
+    let t = loop {
+        let t = w1.call("audit_acquire", json!({}));
+        assert_eq!(t["kind"], "EXTEND", "{t}");
+        if section(t["prompt"].as_str().unwrap()).contains("# Again") {
+            break t;
+        }
+        assert_eq!(w1.call("audit_submit", json!({"task_id": t["task_id"], "lines": []}))["status"], "COMMITTED");
+    };
+    let (p, doc) = (t["local_id_prefix"].as_str().unwrap(), t["key"].as_str().unwrap()[4..].split('#').next().unwrap());
+    let observe = json!({"kind": "observe", "local_id": format!("{p}o1"), "doc_id": doc, "exact_quote": quote, "terms": ["topic"]});
+    let claim = json!({"kind": "claim", "local_id": format!("{p}c1"), "text": "Topic A is reported again.", "subject": "topic", "stance": "reported",
+                       "based_on": [format!("{p}o1")]});
+    // without an occurrence the quote is ambiguous, and the refusal names the occurrences of the task's sections
+    let r = w1.call("audit_submit", json!({"task_id": t["task_id"], "lines": [observe, claim]}));
+    assert_eq!(r["status"], "REPAIR_REQUIRED", "{r}");
+    let e = &r["refused"][0]["error"];
+    assert_eq!(e["code"], "AMBIGUOUS_QUOTE_SPAN", "{r}");
+    assert!(e["expected_by_kernel"]["quote_at_one_of"].as_array().is_some_and(|a| a.contains(&json!(second))), "{r}");
+    // negative or out-of-range `quote_at` on `audit_submit`, `audit_withdraw_preview`, and `audit_withdraw_text` names `quote_at`
+    let mut bad_submit = observe.clone();
+    bad_submit["quote_at"] = json!(-1);
+    let r_bad = w1.call("audit_submit", json!({"task_id": t["task_id"], "lines": [bad_submit]}));
+    assert_eq!(r_bad["status"], "REPAIR_REQUIRED", "{r_bad}");
+    assert_eq!((r_bad["error"]["code"].as_str(), r_bad["error"]["field"].as_str()), (Some("BAD_FIELD"), Some("quote_at")), "{r_bad}");
+    for bad_at in [json!(-1), json!(11.5), json!(1u64 << 53)] {
+        let p_bad = own.call("audit_withdraw_preview", json!({"doc_id": doc, "exact_quote": quote, "quote_at": bad_at}));
+        assert_eq!((p_bad["code"].as_str(), p_bad["error"]["field"].as_str()), (Some("REFUSED"), Some("quote_at")), "{p_bad}");
+        let w_bad = own.call("audit_withdraw_text", json!({"doc_id": doc, "exact_quote": quote, "quote_at": bad_at}));
+        assert_eq!((w_bad["code"].as_str(), w_bad["error"]["field"].as_str()), (Some("REFUSED"), Some("quote_at")), "{w_bad}");
+    }
+    // the same lines, the quote with the occurrence it means
+    let mut named = observe.clone();
+    named["quote_at"] = json!(second);
+    let r = w1.call("audit_submit", json!({"task_id": t["task_id"], "lines": [named, claim]}));
+    assert_eq!(r["status"], "COMMITTED", "{r}");
+    assert_eq!(r["accepted"].as_array().map(Vec::len), Some(2), "{r}");
+    // the record stands at the second occurrence: a withdrawal of the first would make nothing fall, one of the second the claim
+    let preview = |own: &mut Client, at: usize| own.call("audit_withdraw_preview", json!({"doc_id": doc, "exact_quote": quote, "quote_at": at}));
+    let at_first = preview(&mut own, first);
+    assert_eq!((at_first["status"].as_str(), at_first["fell"].as_u64(), at_first["quotes_gone"].as_u64()), (Some("PREVIEW"), Some(0), Some(0)), "{at_first}");
+    let at_second = preview(&mut own, second);
+    assert_eq!(
+        (at_second["status"].as_str(), at_second["fell"].as_u64(), at_second["quotes_gone"].as_u64()),
+        (Some("PREVIEW"), Some(1), Some(1)),
+        "{at_second}"
+    );
+}
+
+/// The rules 5 on the wire: the withdrawal of one occurrence nobody quoted is in the owner's `audit_status` and `audit_diff`,
+/// by its version and bytes, and `sbgk audit-read` over the stopped journal answers as the live server did.
+#[test]
+fn the_withdrawal_of_one_occurrence_is_in_the_status_and_the_diff_on_the_wire() {
+    const TWICE: &str = "# Alpha\nTopic A is reported.\n\n# Again\nTopic A is reported.\n";
+    let quote = "Topic A is reported.";
+    let second = TWICE.rfind(quote).unwrap();
+    let fx = Fixture::with_docs("occurrence_read", &[("a.md", TWICE), ("b.md", B)]);
+    let server = Server::start(&fx.args(true));
+    let (mut w1, mut own) = (Client::connect(server.port, W1), Client::connect(server.port, OWN));
+    // the name of the document, from a task that shows it; its sections are read empty, so no record quotes it
+    let doc = loop {
+        let t = w1.call("audit_acquire", json!({}));
+        assert_eq!(t["kind"], "EXTEND", "{t}");
+        assert_eq!(w1.call("audit_submit", json!({"task_id": t["task_id"], "lines": []}))["status"], "COMMITTED");
+        if section(t["prompt"].as_str().unwrap()).contains("# Again") {
+            break t["key"].as_str().unwrap()[4..].split('#').next().unwrap().to_string();
+        }
+    };
+    let withdrawn = own.call("audit_withdraw_text", json!({"doc_id": doc, "exact_quote": quote, "quote_at": second}));
+    assert_eq!((withdrawn["status"].as_str(), withdrawn["also_revoked"].as_u64()), (Some("REVOKED"), Some(0)), "{withdrawn}");
+    let since = withdrawn["since"].as_u64().expect("the point before the withdrawal");
+    let status = own.call("audit_status", json!({}));
+    assert_eq!(status["projections"]["withdrawn"], json!({"texts": 1, "whole_texts": 0, "occurrences": 1, "by_document": {doc.as_str(): 1}}), "{status}");
+    let diff = own.call("audit_diff", json!({"from": since}));
+    let rows = diff["withdrawn_added"].as_array().expect("the withdrawals between the points");
+    assert_eq!(rows.len(), 1, "{diff}");
+    assert_eq!(
+        (rows[0]["doc_id"].as_str(), rows[0]["bytes"].as_u64(), rows[0]["span"].clone()),
+        (Some(doc.as_str()), Some(quote.len() as u64), json!([second, second + quote.len()])),
+        "{diff}"
+    );
+    assert_eq!(rows[0]["version"].as_str().map(str::len), Some(64), "{diff}");
+    assert_eq!(diff["fell"]["count"], 0, "nobody had quoted it: {diff}");
+    drop((w1, own, server));
+
+    let wal = fx.p("run.wal");
+    let read = |args: &[&str]| {
+        let out = Command::new(BIN).arg("audit-read").args(args).args(["--wal", &wal]).output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({"stderr": String::from_utf8_lossy(&out.stderr)}));
+        (out.status.code(), v)
+    };
+    assert_eq!(read(&["diff", "--from", &since.to_string()]), (Some(0), diff));
+    let (code, offline) = read(&["status"]);
+    assert_eq!((code, offline["projections"].clone()), (Some(0), status["projections"].clone()));
+}
+
+/// MCP `audit_submit`, `audit_withdraw_preview`, and `audit_withdraw_text` hide withdrawn occurrences
+/// (including surfacing the 9th standing occurrence when 1..=8 are withdrawn) while keeping canonical WAL replay.
+#[test]
+fn mcp_submit_and_withdraw_filter_candidate_spans_while_wal_remains_canonical() {
+    const QUOTE: &str = "Topic A is reported.";
+    let mut doc_text = String::from("# Arms\n");
+    for i in 0..9 {
+        doc_text.push_str(&format!("Arm {i}: {QUOTE}\n"));
+    }
+    let offsets: Vec<usize> = doc_text.match_indices(QUOTE).map(|(idx, _)| idx).collect();
+    assert_eq!(offsets.len(), 9);
+    let ninth = offsets[8];
+    let ninth_span = json!([[ninth, ninth + QUOTE.len()]]);
+
+    let fx = Fixture::with_docs("mcp_cand_filter", &[("a.md", &doc_text), ("b.md", B)]);
+    let server = Server::start(&fx.args(true));
+    let (mut w1, mut own) = (Client::connect(server.port, W1), Client::connect(server.port, OWN));
+
+    let t = loop {
+        let task = w1.call("audit_acquire", json!({}));
+        assert_eq!(task["kind"], "EXTEND", "{task}");
+        if section(task["prompt"].as_str().unwrap()).contains("# Arms") {
+            break task;
+        }
+        assert_eq!(w1.call("audit_submit", json!({"task_id": task["task_id"], "lines": []}))["status"], "COMMITTED");
+    };
+    let (p, doc) = (t["local_id_prefix"].as_str().unwrap(), t["key"].as_str().unwrap()[4..].split('#').next().unwrap().to_string());
+
+    for &at in &offsets[..8] {
+        let w = own.call("audit_withdraw_text", json!({"doc_id": doc, "exact_quote": QUOTE, "quote_at": at}));
+        assert_eq!(w["status"], "REVOKED", "{w}");
+    }
+
+    // 1. audit_submit with ambiguous quote and with wrong quote_at both return ONLY the 9th occurrence.
+    let amb = w1.call(
+        "audit_submit",
+        json!({"task_id": t["task_id"], "lines": [{"kind": "observe", "local_id": format!("{p}o1"), "doc_id": doc, "exact_quote": QUOTE, "terms": []}]}),
+    );
+    assert_eq!(amb["status"], "REPAIR_REQUIRED", "{amb}");
+    assert_eq!(amb["error"]["code"], "AMBIGUOUS_QUOTE_SPAN", "{amb}");
+    assert_eq!(amb["error"]["expected_by_kernel"]["candidate_spans"], ninth_span, "{amb}");
+    assert_eq!(amb["refused"][0]["error"]["expected_by_kernel"]["candidate_spans"], ninth_span, "{amb}");
+
+    let wrong = w1.call("audit_submit", json!({"task_id": t["task_id"], "lines": [{"kind": "observe", "local_id": format!("{p}o2"), "doc_id": doc, "exact_quote": QUOTE, "quote_at": ninth + 1, "terms": []}]}));
+    assert_eq!(wrong["status"], "REPAIR_REQUIRED", "{wrong}");
+    assert_eq!((wrong["error"]["code"].as_str(), wrong["error"]["field"].as_str()), (Some("QUOTE_NOT_FOUND_IN_BYTES"), Some("quote_at")), "{wrong}");
+    assert_eq!(wrong["error"]["expected_by_kernel"]["candidate_spans"], ninth_span, "{wrong}");
+
+    // 2. audit_withdraw_preview and audit_withdraw_text with wrong quote_at return ONLY the 9th occurrence.
+    let prev = own.call("audit_withdraw_preview", json!({"doc_id": doc, "exact_quote": QUOTE, "quote_at": ninth + 1}));
+    assert_eq!((prev["code"].as_str(), prev["error"]["field"].as_str()), (Some("REFUSED"), Some("quote_at")), "{prev}");
+    assert_eq!(prev["error"]["expected_by_kernel"]["candidate_spans"], ninth_span, "{prev}");
+
+    let werr = own.call("audit_withdraw_text", json!({"doc_id": doc, "exact_quote": QUOTE, "quote_at": ninth + 1}));
+    assert_eq!((werr["code"].as_str(), werr["error"]["field"].as_str()), (Some("REFUSED"), Some("quote_at")), "{werr}");
+    assert_eq!(werr["error"]["expected_by_kernel"]["candidate_spans"], ninth_span, "{werr}");
+
+    drop((w1, own, server));
+
+    // 3. The stopped WAL verifies cleanly (canonical unfiltered candidate_spans stored in WAL) and audit-read succeeds.
+    let wal = fx.p("run.wal");
+    let ver = Command::new(BIN).args(["audit-verify", "--wal", &wal]).output().unwrap();
+    assert!(ver.status.success(), "audit-verify failed: {}", String::from_utf8_lossy(&ver.stdout));
+    let rd = Command::new(BIN).args(["audit-read", "status", "--wal", &wal]).output().unwrap();
+    assert!(rd.status.success(), "audit-read failed: {}", String::from_utf8_lossy(&rd.stdout));
 }

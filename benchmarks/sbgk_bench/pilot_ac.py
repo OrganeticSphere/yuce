@@ -193,6 +193,17 @@ WORKERS = 10
 REPAIRS = 2
 # A summary is the whole answer of a research question: losing it to a format slip costs more than two more calls (live run 10A-3)
 SUMMARY_REPAIRS = 4
+# A blank answer of a kernel-side task call (a finished call with no text, not even []) is asked again with the same prompt this
+# many times before it is read; the retry spends no repair. GPT-6 Luna on Carbon's build, FBL_b1_luna_K2 (03.12.2026): 8 blank
+# answers of 176 calls, 4 output tokens and no error each; two fell on a last repair and stopped the run. Architect 04.12.2026,
+# fix 1: retry once, write every blank answer and its retry to the call journal and the run's counters; a blank retry is read
+# as before (a format refusal, then PARSE_FAILURE on a last repair).
+EMPTY_ANSWER_RETRIES = 1
+# A card the dedicated builder could not close (its repairs ran out and [] does not close it) is taken again this many times; the
+# kernel gives it back with its unanswered pairs. Each re-take is a CARD_RETAKEN event; a card still open after them stops the run
+# with an error. Before, the builder left its loop without a word and the phase waited for its deadline: row A of Benchmark 2
+# stage 2.1 (04.12.2026) stood still from 09:41 for an hour after the model cut one pair id short three times. Architect 04.12.2026.
+BUILDER_CARD_RETAKES = 2
 # A link check given back this often stops the run (a task that cannot be done must not loop at the price of model calls).
 MAX_RELEASES = 5  # a safety net: the dispatcher gives a key up as unresolved after 3 failed leases
 MAX_CALLS = 1500  # quality first: arm C must reach its answers; money is held by the budget brake
@@ -1454,12 +1465,16 @@ class Log:
                 self.stopped = "TIMEOUT: phase deadline expired"
             return not self.stopped
 
-    def invoke(self, model: Model, prompt: str, *, call_id: str, arm: str, role: str, phase: int, context: dict | None = None) -> Call | None:
+    def invoke(self, model: Model, prompt: str, *, call_id: str, arm: str, role: str, phase: int, context: dict | None = None,
+               marks: dict | None = None) -> Call | None:
+        """`marks`: fields written into this call's started and finished records as they are (empty_retry_of)."""
         with self.lock:
             if not self.active():
                 return None
             snapshot = dict(context or {})
             model, policy_meta = self.policy.select(model,arm,role,phase,snapshot,ANSWER_TIMEOUT_S)
+            if marks:
+                policy_meta = {**policy_meta, **marks}
             if self.started >= self.max_calls or (phase >= 2 and self.phase_calls.get(phase, 0) >= PHASE2_MAX_CALLS):
                 self.stopped = f"CALL_CAP: total={self.max_calls}, per withdrawal phase={PHASE2_MAX_CALLS}"
                 return None
@@ -1530,6 +1545,9 @@ class Log:
                 setattr(c, key, value)
             else:
                 c.extra[key] = value
+        if blank_answer(c):
+            # every arm's blank answer is marked in the call journal; only kernel-side task calls retry it (EMPTY_ANSWER_RETRIES)
+            c.extra["empty_answer"] = True
         c.finished_at = time.time()
         with self.lock:
             self.calls.append(c)
@@ -1603,6 +1621,42 @@ def model_refused(c: "Call") -> bool:
     """The model's safeguards declined the call (Claude Code: "safeguards flagged this message"), unlike a transport or provider
     failure: the task closes and the run goes on (live run 10A-8)."""
     return not c.ok and MODEL_REFUSED in (c.error or "")
+
+
+def blank_answer(c: "Call | None") -> bool:
+    """A finished call that brought no text at all: not [] and not a refusal, nothing (FBL_b1_luna_K2: 4 output tokens, no error)."""
+    return c is not None and c.ok and not (c.text or "").strip()
+
+
+def invoke_retrying_blank(log: "Log", model: Model, prompt: str, *, call_id: str, role: str, phase: int, context: dict,
+                          where: dict, before_retry=None) -> "Call | None":
+    """One kernel-side task call; a blank answer is asked again with the same prompt and context, up to EMPTY_ANSWER_RETRIES times,
+    without spending a repair (architect 04.12.2026, fix 1). Each retry is a call of its own in the journal (call id `<id>-e<n>`,
+    `empty_retry_of`), counted against the call cap and the brake like any call; each blank answer gets an EMPTY_ANSWER event
+    saying whether it was retried. `before_retry()` runs before each retry (the circles' lease renewal); False keeps the blank
+    answer. The last answer is returned as it came: a blank one is read as before."""
+    c = log.invoke(model, prompt, call_id=call_id, arm="C", role=role, phase=phase, context=context)
+    for n in range(1, EMPTY_ANSWER_RETRIES + 2):
+        if not blank_answer(c):
+            return c
+        retried = n <= EMPTY_ANSWER_RETRIES and log.active()
+        log.event(**where, arm="C", phase=phase, kind=role, call_id=c.call_id, outcome="EMPTY_ANSWER", retried=retried,
+                  output_tokens=(c.usage or {}).get("output"), model=c.model)
+        if not retried:
+            return c
+        if before_retry is not None and not before_retry():
+            log.event(**where, arm="C", phase=phase, kind=role, call_id=c.call_id, outcome="EMPTY_ANSWER_RETRY_NOT_STARTED",
+                      stopped=log.stopped, reason="lease")
+            return c
+        retry = log.invoke(model, prompt, call_id=f"{call_id}-e{n}", arm="C", role=role, phase=phase, context=context,
+                           marks={"empty_retry_of": c.call_id})
+        if retry is None:
+            # the run stopped or reached its call cap before the retry started: the blank answer is read as it came
+            log.event(**where, arm="C", phase=phase, kind=role, call_id=c.call_id, outcome="EMPTY_ANSWER_RETRY_NOT_STARTED",
+                      stopped=log.stopped)
+            return c
+        c = retry
+    return c
 
 
 def json_lines_only(text: str) -> str:
@@ -1813,7 +1867,22 @@ def c_worker(k: Kernel, agent: str, model: Model, log: Log, phase: list[int], st
                           outcome="ACK_UNKNOWN", error=f"{type(exc).__name__}: {exc}", lines_submitted=len(lines), after_stop=stop.is_set())
                 raise
 
-        c = log.invoke(model, prompt, call_id=f"C{ph}-{task}-0", arm="C", role=t["kind"], phase=ph, context=context)
+        where = {**circle_context, "agent": agent, "task": task, "key": t.get("key")}
+
+        def renew_before_retry() -> bool:
+            # a blank answer's retry is one more call under the task's lease: in circles it is renewed first, as before a repair
+            if not CIRCLES:
+                return True
+            renewed = rpc.call("audit_renew", task_id=task)
+            if renewed.get("status") == "RENEWED":
+                return True
+            log.event(**circle_context, arm="C", phase=ph, agent=agent, task=task, outcome="TASK_LEASE_LOST", reply=renewed)
+            if renewed.get("status") != "STALE_TASK":
+                raise RuntimeError(f"task renewal failed: {renewed}")
+            return False
+
+        c = invoke_retrying_blank(log, model, prompt, call_id=f"C{ph}-{task}-0", role=t["kind"], phase=ph, context=context, where=where,
+                                  before_retry=renew_before_retry)
         if c is None:
             return False
         if report_agent_timeout(rpc,c,task,log,agent=agent,phase=ph,context=context):
@@ -1864,7 +1933,8 @@ def c_worker(k: Kernel, agent: str, model: Model, log: Log, phase: list[int], st
                 tries, broken, explicit_empty = 0, 0, False
                 relate_open = True
                 prompt = r["prompt"] + EMPTY_RESPONSE_RULE
-                next_call = log.invoke(model, prompt, call_id=f"C{ph}-{task}-r0", arm="C", role=t["kind"], phase=ph, context=dict(context, relate=True))
+                next_call = invoke_retrying_blank(log, model, prompt, call_id=f"C{ph}-{task}-r0", role=t["kind"], phase=ph,
+                                                  context=dict(context, relate=True), where=where, before_retry=renew_before_retry)
                 if next_call is None:
                     break
                 c = next_call
@@ -1897,8 +1967,9 @@ def c_worker(k: Kernel, agent: str, model: Model, log: Log, phase: list[int], st
                         timed_out=True
                         break
                 log.after_call("C",t["kind"],ph,context,reply=r)
-                next_call = log.invoke(model, repair_prompt(prompt, r, "lines", c.text, accepted), call_id=f"C{ph}-{task}-{'r' if relate_turn else ''}{tries}",
-                               arm="C", role=t["kind"], phase=ph, context=dict(context, repair=tries))
+                next_call = invoke_retrying_blank(log, model, repair_prompt(prompt, r, "lines", c.text, accepted),
+                                                  call_id=f"C{ph}-{task}-{'r' if relate_turn else ''}{tries}", role=t["kind"], phase=ph,
+                                                  context=dict(context, repair=tries), where=where, before_retry=renew_before_retry)
                 if next_call is None:
                     break
                 c = next_call
@@ -1971,11 +2042,14 @@ def c_worker(k: Kernel, agent: str, model: Model, log: Log, phase: list[int], st
 
 
 def build_card(rpc: Rpc, card: dict, model: Model, log: Log, phase: int, stop: threading.Event,
-               *, agent: str = "gb", task_id: str | None = None, circle_context: dict | None = None) -> bool | None:
-    """The same card, parsing and repairs for dedicated and leased builders."""
+               *, agent: str = "gb", task_id: str | None = None, circle_context: dict | None = None, retake: int = 0) -> bool | None:
+    """The same card, parsing and repairs for dedicated and leased builders. `retake`: how many times the dedicated builder has
+    taken this card again (BUILDER_CARD_RETAKES); a re-take's calls get ids of their own."""
     role = "BUILD" if task_id else "REFINER" if CIRCLES_REFINER is not None and agent == "gb" else "BUILDER"
     circle_context = circle_context or {}
     attempt_id = f"{card['card_id']}-{task_id}" if task_id else card["card_id"]
+    if retake:
+        attempt_id += f"-t{retake}"
     if not task_id and AGENT_ATTEMPTS is not None:attempt_id+=f"-agent{card.get('agent_attempt',1)}-{secrets.token_hex(16)}"
     submitted_ops = 0
     hint_kinds=sorted({h.get("kind") for h in (card.get("ontology_revision") or {}).get("hints") or [] if h.get("kind")})
@@ -2138,7 +2212,7 @@ def build_card(rpc: Rpc, card: dict, model: Model, log: Log, phase: int, stop: t
             given_up = True  # the lease is gone: the worker must not release it again
     log.event(**circle_context,arm="C", phase=ph, agent=agent, card=cid, task=task_id, kind=role, card_authors=sorted({x["author"] for x in card["records"] if x.get("author")}), builder_model=actual_model, records=len(card["records"]), outcome=r.get("status"), repairs=tries,
               broken_lines=broken, parse_failure=parse_failure, explicit_empty=explicit_empty, model_invoked=True,
-              abandoned=abandoned, first_try=(tries == 0 and not abandoned),
+              abandoned=abandoned, first_try=(tries == 0 and not abandoned and not retake), **({"retake": retake} if retake else {}),
               **card_fields,
               operations_submitted=submitted_ops, closed_without_operations=r.get("status") == "CARD_DONE" and submitted_ops == 0)
     if given_up:
@@ -2148,6 +2222,7 @@ def build_card(rpc: Rpc, card: dict, model: Model, log: Log, phase: int, stop: t
 
 def c_builder(k: Kernel, model: Model, log: Log, phase: list[int], stop: threading.Event) -> None:
     rpc = k.connect("gb")
+    retakes: dict[str, int] = {}
     try:
         while not stop.is_set() and log.active():
             card = rpc.call("audit_next_card")
@@ -2161,9 +2236,23 @@ def c_builder(k: Kernel, model: Model, log: Log, phase: list[int], stop: threadi
                 idle_wait(log, stop, pause)
                 continue
             circle_context={k:card[k] for k in ("circle","circle_phase","sync_step") if k in card}
-            closed=build_card(rpc, card, model, log, phase[0], stop, circle_context=circle_context or None)
-            if closed is None:continue
-            if not closed:break
+            cid = card["card_id"]
+            closed=build_card(rpc, card, model, log, phase[0], stop, circle_context=circle_context or None, retake=retakes.get(cid, 0))
+            if closed is None or closed:
+                continue
+            if stop.is_set() or not log.active():
+                break  # build_card has recorded why the run stops
+            # the card is still open (its repairs ran out): the kernel gives it back with its unanswered pairs
+            n = retakes.get(cid, 0)
+            if n >= BUILDER_CARD_RETAKES:
+                log.fail(f"BUILDER_CARD_NOT_CLOSED: {cid} still open after {n} re-takes", **circle_context, arm="C", phase=phase[0],
+                         agent="gb", card=cid, retakes=n)
+                stop.set()
+                break
+            retakes[cid] = n + 1
+            log.event(**circle_context, arm="C", phase=phase[0], agent="gb", card=cid,
+                      kind="REFINER" if CIRCLES_REFINER is not None else "BUILDER", outcome="CARD_RETAKEN",
+                      retake=n + 1, limit=BUILDER_CARD_RETAKES)
     finally:
         rpc.close()
 
@@ -3729,6 +3818,8 @@ def measures(a: dict, c: dict, docs: dict[str, str] | None = None) -> dict:
         "builder": {"cards": len(cards), "empty_cards": sum(1 for e in c["events"] if e.get("card") and e.get("empty")),
                     "first_try": sum(1 for e in cards if e["first_try"]), "repairs": sum(e["repairs"] for e in cards),
                     "abandoned": sum(1 for e in cards if e["abandoned"]), "parse_failures": sum(1 for e in cards if e.get("parse_failure")),
+                    # `abandoned` counts takes left open; a re-take follows each but a card's last, so cards left open = abandoned - retaken
+                    "retaken": sum(1 for e in c["events"] if e.get("outcome") == "CARD_RETAKEN"),
                     **RUN_HOOK.measures(cards),
                     "by_model": {name: {"cards": sum(e.get("builder_model") == name for e in cards),
                                        "first_try": sum(e.get("builder_model") == name and e["first_try"] for e in cards),
@@ -3764,6 +3855,13 @@ def measures(a: dict, c: dict, docs: dict[str, str] | None = None) -> dict:
         "closing_lines_cut": sum(1 for e in a.get("events") or [] if e.get("kind") == "CLOSING_LINE_CUT"),
         # both arms: a declined task closes in either and its arm goes on (arm A's events carry arm "A")
         "model_refusals": [e for e in c["events"] + (a.get("events") or []) if e.get("outcome") == "MODEL_REFUSED"],
+        # blank answers by arm, counted from the call journal: arm C asks a blank task answer again (EMPTY_ANSWER_RETRIES) without
+        # spending a repair, arm A reads it as before; blank_retries are retries that came back blank too (architect 04.12.2026)
+        "empty_answers": {name: {"blank": sum(1 for x in arm["calls"] if x.get("empty_answer")),
+                                 "retries": sum(1 for x in arm["calls"] if x.get("empty_retry_of")),
+                                 "blank_retries": sum(1 for x in arm["calls"] if x.get("empty_retry_of") and x.get("empty_answer"))}
+                          for name, arm in (("A", a), ("C", c))},
+        "empty_answer_retries": EMPTY_ANSWER_RETRIES,
         "errors_after_stop": [e for e in c["events"] + a["events"] if e.get("outcome") == "ERROR_AFTER_STOP"],
         "semantic_check": "manual and blind: answers_blind.md by checklist.md; the variant key is in answers_key.json",
         "strategies": STRATEGIES,

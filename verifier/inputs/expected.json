@@ -410,6 +410,50 @@
     "quotes": 5
    },
    "what": "a journal of the rules r2r-audit-rules/4 (amendment 5, P5-4): no document at the start, three sources and a notice put later, claims on claims, a planned change, three context checkpoints, a withdrawal with its reason"
+  },
+  "rules5-pinned-any.wal": {
+   "frames": 12,
+   "wal_head": "9aa53cf70a1b671866c021d1da435f3cad9e3109606f1f5b15cae1011ddfdd2e",
+   "seals": [
+    {
+     "n": 7,
+     "seal_hash": "b77fa5a17d1b6b48c3689add516f242805d52a4aa1ef660bf6299e53b32a8019"
+    },
+    {
+     "n": 10,
+     "seal_hash": "902bce6515351ae07f5aea7be01ccbf34d495af91249f116ced0cc4b066f88b3"
+    }
+   ],
+   "tail": {
+    "kind": "closed",
+    "frames_after_last_seal": 1
+   },
+   "sha256": "9c9bada9e3ff9316f86af4b12f7aa355334f716b8c43b2fbd26a79933619f695",
+   "kernel": {
+    "exit": 0,
+    "status": "VERIFIED"
+   },
+   "docs": "valid/rules5-pinned-any.docs",
+   "J2": {
+    "result": "PASS",
+    "documents": 0,
+    "settings_hash": "6b3606913caec5aaa55cef68c181172fc5a8ce84ba9a3574311b1c6f5a03a73e"
+   },
+   "J3": {
+    "result": "PASS",
+    "records": 8,
+    "quotes": 4
+   },
+   "what": "a journal of the rules r2r-audit-rules/5 (amendment 7, P7-5): a quote that occurs twice observed at each occurrence (quote_at), one occurrence withdrawn and the other standing, a claim on alternatives (basis_rule any) standing after one of its two sources is withdrawn, a seal before the withdrawals and one after",
+   "J4a": {
+    "result": "PASS",
+    "cascade": {
+     "seals_checked": 2,
+     "checked_through_frame": 10,
+     "unchecked_frames": 0
+    },
+    "note": "amendment 7: not in set A of amendment 6; the cascade at both seals equals the kernel's sealed projections"
+   }
   }
  },
  "corrupt": {
@@ -492,7 +536,7 @@
    "kernel": {
     "exit": 1,
     "status": "REFUSED",
-    "message": "this kernel replays r2r-audit-rules/3 and r2r-audit-rules/4; the journal names another"
+    "message": "this kernel replays r2r-audit-rules/3, r2r-audit-rules/4 and r2r-audit-rules/5; the journal names another"
    },
    "delivery1": {
     "exit": 0,
