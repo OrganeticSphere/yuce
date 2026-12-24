@@ -467,10 +467,9 @@ handed out one slip at a time, and what is accepted is bound into one record tha
 
 YuCe was conceived and led by Aset Uisin (OrganeticSphere). It was built with a team of AI models, each in its own role:
 
-* **Gemini Neon**: architecture and system design.
-* **Claude Opus 5.5**: software development.
-* **Claude Fable 5.2**: research and software development.
-* **ChatGPT-6.2 Sol**: software development, code review and verification.
+- **Gemini Carbon**: architecture and system design.
+- **ChatGPT-6.3 Astra**: software development, code review and verification.
+- **Gemini Neon**: software development.
 
 The benchmark answers were graded by other models, named with each comparison in [BENCHMARKS.md](BENCHMARKS.md).
 
