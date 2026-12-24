@@ -2,5 +2,5 @@
 from ._cli import binary_path
 from .client import FORBIDDEN, UNAUTHORIZED, Client, ConnectionClosed, RpcError, YuceError, claim, observe
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 __all__ = ["Client", "ConnectionClosed", "FORBIDDEN", "RpcError", "UNAUTHORIZED", "YuceError", "binary_path", "claim", "observe"]

@@ -210,7 +210,7 @@ fn the_summary_tells_fallen_records_from_records_that_never_stood() {
     let r = run();
     let s = summary(&r.s);
     assert_eq!((s["fallen"].clone(), s["quotes_gone"].clone(), s["other_not_standing"].clone()), (json!(2), json!(1), json!(0)));
-    assert_eq!(s["withdrawn"], json!({"texts": 1, "by_document": {"trial": 1}}));
+    assert_eq!(s["withdrawn"], json!({"texts": 1, "whole_texts": 1, "occurrences": 0, "by_document": {"trial": 1}}));
     assert_eq!(s["records"]["claim"], json!({"total": 4, "standing": 3}));
 }
 

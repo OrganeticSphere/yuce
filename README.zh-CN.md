@@ -18,11 +18,12 @@ YuCe 处理的是后半段：**某条证据被撤回后，哪些已被接受的�
 
 ## 0.3 新增
 
+- **重复引用的定点、备选依据与批量流式写入（0.3.3）。** 在 0.3.3 默认启用的规则 `r2r-audit-rules/5` 下，观察记录和文本撤回可以用字节偏移（`quote_at`）指定重复文本中的某一次出现而不影响其余位置；结论可以声明 `basis_rule: "any"`（至少两条依据），只要仍有一条依据有效就继续成立，并把失效的备选依据标为 `weakened`。`yuce audit-stream batch` 可在单进程内批量写入多步流式指令而无需逐步重放日志，内核采用 256 分片写时复制（CoW）状态结构消除长日志写入的二次方复制开销；编程智能体技能 `skills/exact-quote-evidence-journal` 升级至 `1.0.5`。
 - **带作用范围的概念（0.3.2）。** 在规则 `r2r-audit-rules/4` 下，日志可以接收 `concept`、`definition` 和 `same_as` 记录；结论可以标明它所谈的概念，每个概念带有作用范围（具名的轴，例如器官或细胞系）和极性：`asserted`、`negated` 或 `excluded`。内核只比较写入者写下的内容，不阅读文本：除非两条结论都在同一作用范围内把该概念标为 `asserted`，否则它们之间的 `same_as` 会被拒绝。概念记录目前不决定任何事：`same_as` 只是一条会成立或失效的记录，不会在撤回的级联中把结论合并。
 - **后来的封印延续先前的封印（0.3.2）。** `yuce audit-consistency` 按 RFC 6962 / RFC 9162 证明后一个封印的树延续了前一个封印的树，`yuce audit-consistency-verify` 无需日志即可核验该证明。`yuce audit-checkpoint` 把封印写成 C2SP `tlog-checkpoint`，`yuce audit-witness-verify` 用你信任的密钥核验见证者在其上的联署（`tlog-cosignature`，Ed25519）。它保护的是把先前封印保存在写入者无法触及之处的接收方；内核本身不运行见证服务。
 - **多份日志的切面与观察报告（0.3.1）。** 多方各自保存日志；`yuce audit-cut` 在指定的封印处把它们连同彼此之间的导出绑定在一起，接收方可以离线核验整个包。`yuce audit-observation` 为每条结论给出三条相互独立的轴（依据、争议、时间），从不合并为一个分数。
-- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起为默认）下，结论也可以依据其他结论。
-- **`yuce-verify` 0.3.2。** 独立核验器检查以上全部内容：新记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
+- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起引入；0.3.3 中仍可用 `--rules r2r-audit-rules/4` 选择）下，结论也可以依据其他结论。
+- **`yuce-verify` 0.3.3。** 独立核验器检查以上全部内容：`r2r-audit-rules/5`（`quote_at` 与 `basis_rule: "any"`，修正案 7）、概念记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
 - **通过 pip 安装服务器。** `pip install organetic-yuce` 在 Windows、Linux 和 macOS 上安装 `yuce` 命令（见[快速开始](#快速开始)）。
 
 0.2 带来的功能仍然保留：什么失去了依据及原因（`yuce audit-read fallen`）、单条结论的凭证（`yuce audit-proof`、`yuce audit-proof-verify`）、文档的覆盖情况（`yuce audit-read coverage`）、日志旁的 SQLite 索引（`yuce audit-index`），以及 W3C PROV-O 来源记录（`yuce audit-prov`）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，限制见 [LIMITATIONS.md](LIMITATIONS.md)。
@@ -92,7 +93,7 @@ yuce audit-serve --docs ./contracts --run-id contracts-1 --wal contracts.wal \
 ## 它不做什么
 
 - **只核对字节和结构，不核对含义。** 内核确认引用确实出现在原文中、结论的依据仍然有效，但不判断结论是否准确理解了原文。
-- **一条结论在 `based_on` 中列出的引用都是必需的。** 撤回其中任何一条，这条结论就失去依据；只有以另一条独立证据为依据的记录会保留。
+- **默认情况下，一条结论在 `based_on` 中列出的依据都是必需的。** 撤回其中任何一条，这条结论就失去依据；在 `r2r-audit-rules/5`（0.3.3）下，结论可以显式声明 `basis_rule: "any"`，此时只要仍有一条列出的备选依据有效，结论就继续保留。
 - **内核只能看到已登记的依赖；** 未在 `based_on` 中写明的依赖，内核无从发现。
 - **仅靠哈希链不能证明历史未被改写。** 要发现被整体重算的日志，或被截短为有效前缀的日志，需要一个保存在日志之外、可信的检查点，例如回执或签名检查点。
 - **内核不会自己发现来源被撤回；** 撤回由所有者或外部系统发起。

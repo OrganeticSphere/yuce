@@ -67,6 +67,13 @@ pub type IdBuild = BuildHasherDefault<IdHasher>;
 #[derive(Clone, Copy)]
 pub struct KeyedIdBuild(u64);
 
+impl KeyedIdBuild {
+    #[inline]
+    pub const fn with_key(key: u64) -> Self {
+        Self(key | 1)
+    }
+}
+
 impl Default for KeyedIdBuild {
     fn default() -> Self {
         static KEY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -89,8 +96,12 @@ pub struct KeyedIdHasher {
 
 impl Hasher for KeyedIdHasher {
     fn finish(&self) -> u64 {
-        let mixed = self.id.finish().wrapping_mul(self.key);
-        mixed ^ (mixed >> 32)
+        // Bijective SplitMix64 finalizer keyed by `self.key`: mixes high bits downward as well as low bits upward,
+        // eliminating the bits-24..32 dead zone where ~10% of odd keys collapsed `(i << 24)` into < 512 low-16-bit buckets.
+        let mut z = self.id.finish() ^ self.key;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -155,19 +166,35 @@ pub type FxSet<K> = std::collections::HashSet<K, FxBuild>;
 mod keyed_tests {
     use super::*;
 
-    /// Ids that an agent searched for so that their first bits agree: unkeyed they share one bucket, keyed they spread.
+    const FIXED_KEYS: [u64; 6] = [
+        0x0000_0000_0000_0001, // worst-case sparse odd key (collapsed old multiply-xor to 4 buckets on `i << 24`)
+        0x0000_0000_0000_0011,
+        0x517c_c1b7_2722_0a95,
+        0x9e37_79b9_7f4a_7c15,
+        0xdead_beef_cafe_babe,
+        0xffff_ffff_ffff_ffff,
+    ];
+
+    /// Ids that an agent searched for so that their first bits agree: unkeyed they share one bucket, keyed they spread
+    /// deterministically across every fixed key and bit offset.
     #[test]
     fn ids_that_share_their_first_bits_spread_under_the_key() {
-        let ids: Vec<[u8; 32]> = (0..1024u64)
-            .map(|i| {
-                let mut id = [0u8; 32];
-                id[..8].copy_from_slice(&(i << 24).to_le_bytes());
-                id
-            })
-            .collect();
-        let buckets = |hash: &dyn Fn(&[u8; 32]) -> u64| ids.iter().map(|id| hash(id) & 0xFFFF).collect::<std::collections::BTreeSet<_>>().len();
-        let (plain, keyed) = (IdBuild::default(), KeyedIdBuild::default());
-        assert_eq!(buckets(&|id| plain.hash_one(id)), 1, "the case this table is for");
-        assert!(buckets(&|id| keyed.hash_one(id)) > 512);
+        for shift in [24u32, 32, 48] {
+            let ids: Vec<[u8; 32]> = (0..1024u64)
+                .map(|i| {
+                    let mut id = [0u8; 32];
+                    id[..8].copy_from_slice(&(i << shift).to_le_bytes());
+                    id
+                })
+                .collect();
+            let buckets = |hash: &dyn Fn(&[u8; 32]) -> u64| ids.iter().map(|id| hash(id) & 0xFFFF).collect::<std::collections::BTreeSet<_>>().len();
+            let plain = IdBuild::default();
+            assert_eq!(buckets(&|id| plain.hash_one(id)), 1, "unkeyed baseline at shift {shift}");
+            for key in FIXED_KEYS {
+                let keyed = KeyedIdBuild::with_key(key);
+                let spread = buckets(&|id| keyed.hash_one(id));
+                assert!(spread > 900, "shift={shift}, key={key:#x}: got only {spread} distinct buckets");
+            }
+        }
     }
 }

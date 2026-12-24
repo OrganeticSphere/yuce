@@ -172,6 +172,7 @@ impl Builder {
             ontology: Some(json!({"pending":[],"hints":shown_spec["hints"],"review_task":shown_spec})),
             review: Some(spec["id"].as_str()?.to_string()),
             functions: None,
+            sources: Default::default(),
         };
         self.done_ops = 0;
         self.proposed.clear();

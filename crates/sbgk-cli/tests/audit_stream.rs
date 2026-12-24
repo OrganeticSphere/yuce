@@ -64,7 +64,8 @@ fn quote(local_id: &str, doc: &str, text: &str) -> Value {
 
 /// The journal of amendment 5, P5-4, written into `wal`; returns the ids of the claims of the first epoch.
 fn write_stream(dir: &Folder, wal: &str) -> Vec<String> {
-    let started = step(wal, "start", &["--run-id", "stream-context-checkpoints"]);
+    // the input of amendment 5 is a journal of the rules 4, as it was written by 0.3.0: the newest rules are 5 since 09.12.2026
+    let started = step(wal, "start", &["--run-id", "stream-context-checkpoints", "--rules", "r2r-audit-rules/4"]);
     assert_eq!(
         (started["status"].as_str(), started["rules_version"].as_str(), started["entries"].as_u64()),
         (Some("STARTED"), Some("r2r-audit-rules/4"), Some(1))
@@ -274,4 +275,70 @@ fn a_context_checkpoint_refuses_a_record_that_fell_and_a_journal_of_rules_3_read
         (Some("NO_CONTEXT_CHECKPOINT"), Some(0), Some("r2r-audit-rules/3"))
     );
     assert_eq!(read(&old, "status", &[]).get("context_checkpoints"), None);
+}
+
+/// Rules 5, written by the command line: a quote that occurs twice is taken at each occurrence it names, one occurrence is
+/// withdrawn and the other stands, and a claim on alternatives stands after one of its sources is withdrawn, its lost ground
+/// shown. The journal is the input `valid/rules5-pinned-any.wal` of the independent verifier: `YUCE_BLESS_RULES5_INPUT=1`
+/// writes it again.
+#[test]
+fn a_journal_of_the_rules_5_names_occurrences_and_alternatives() {
+    const A: &str = "Trial one. Dose is 5 mg. Trial two. Dose is 5 mg. End.\n";
+    const B: &str = "A second paper reports the same effect of the drug.";
+    const C: &str = "A third paper reports the same effect of the drug.";
+    let dir = Folder::new("rules5");
+    let wal = dir.0.join("run.wal").to_str().unwrap().to_string();
+    let started = step(&wal, "start", &["--run-id", "rules5-pinned-any"]);
+    assert_eq!(started["rules_version"], "r2r-audit-rules/5", "{started}");
+    for (doc, text) in [("a", A), ("b", B), ("c", C), ("notice", "The first trial was withdrawn; so was the second paper.\n")] {
+        step(&wal, "put", &["--doc-id", doc, "--file", &dir.file(&format!("{doc}.txt"), text)]);
+    }
+    let pinned = |local: &str, at: usize| json!({"kind":"observe","local_id":local,"doc_id":"a","exact_quote":"Dose is 5 mg.","terms":[],"quote_at":at});
+    let lines = json!([
+        pinned("o1", 11),
+        pinned("o2", 36),
+        quote("ob", "b", B),
+        quote("oc", "c", C),
+        {"kind":"claim","local_id":"any","text":"The drug has the effect.","subject":"effect","stance":"reported","based_on":["ob","oc"],"basis_rule":"any"},
+        {"kind":"claim","local_id":"every","text":"Both papers report it.","subject":"both","stance":"reported","based_on":["ob","oc"]},
+        {"kind":"claim","local_id":"on_any","text":"The effect is reported.","subject":"reported","stance":"reported","based_on":["any"]},
+        {"kind":"claim","local_id":"dose","text":"The second trial gave 5 mg.","subject":"dose","object":"5 mg","stance":"reported","based_on":["o2"]},
+    ]);
+    let stored = step(&wal, "submit", &["--task", "t1", "--lines", &dir.file("lines.json", &lines.to_string())]);
+    assert_eq!(stored["accepted"].as_array().map(Vec::len), Some(8), "{stored}");
+    let ids: Vec<String> = stored["accepted"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    // a repeated quote without its occurrence is refused, as before
+    let repeated = json!([{"kind":"observe","local_id":"o3","doc_id":"a","exact_quote":"Dose is 5 mg.","terms":[]}]);
+    let (code, out) =
+        sbgk(&["audit-stream", "submit", "--wal", &wal, "--actor", "agent", "--task", "t2", "--lines", &dir.file("repeated.json", &repeated.to_string())]);
+    assert_eq!((code, out["error"]["code"].as_str()), (1, Some("AMBIGUOUS_QUOTE_SPAN")), "{out}");
+    step(&wal, "seal", &[]);
+    // the first occurrence goes, the second stays; then the second paper goes, and the claim on alternatives stands on the third
+    let first = step(&wal, "withdraw", &["--reason-source-id", "notice", "--doc-id", "a", "--exact-quote", "Dose is 5 mg.", "--quote-at", "11"]);
+    assert_eq!(first["also_revoked"], 1, "{first}");
+    step(&wal, "withdraw", &["--reason-source-id", "notice", "--doc-id", "b", "--exact-quote", B]);
+    step(&wal, "seal", &[]);
+    step(&wal, "close", &[]);
+    let fallen = read(&wal, "fallen", &[]);
+    let fell: Vec<&str> = fallen["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(fell, vec![ids[5].as_str()], "only the claim on every ground fell: {fallen}");
+    assert_eq!(fallen["weakened"].as_array().map(Vec::len), Some(1), "{fallen}");
+    assert_eq!((fallen["weakened"][0]["id"].as_str(), fallen["weakened"][0]["lost_grounds"][0].as_str()), (Some(ids[4].as_str()), Some(ids[2].as_str())));
+    let record = read(&wal, "record", &["--record", &ids[4]]);
+    assert_eq!(record["lost_grounds"], json!([ids[2]]), "{record}");
+    let (code, verified) = sbgk(&["audit-verify", "--wal", &wal]);
+    assert_eq!((code, verified["status"].as_str()), (0, Some("VERIFIED")), "{verified}");
+    // an export at the last seal carries the claim on alternatives with the ground that stands, and no withdrawn text
+    let out = dir.0.join("export.txt").to_str().unwrap().to_string();
+    let (code, exported) = sbgk(&["audit-cut", "export", "--wal", &wal, "--out", &out, "--records", &dir.file("any.json", &json!([ids[4]]).to_string())]);
+    assert_eq!(code, 0, "{exported}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains(C) && !text.contains(B), "{text}");
+    let written = std::fs::read(&wal).unwrap();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verifier/inputs/valid/rules5-pinned-any.wal");
+    if std::env::var_os("YUCE_BLESS_RULES5_INPUT").is_some() {
+        std::fs::write(&input, &written).unwrap();
+    }
+    let kept = std::fs::read(&input).unwrap_or_default();
+    assert!(kept == written, "the input is not this journal: YUCE_BLESS_RULES5_INPUT=1 writes it again");
 }

@@ -75,7 +75,7 @@ fn a_new_journal_names_rules_4_and_a_journal_of_rules_3_is_written_and_replayed_
     assert_eq!((s.rules_version(), genesis_of(&new.0)["rules_version"].as_str()), (RULES_VERSION, Some(RULES_VERSION)));
     assert!(s.set_rules_version(RULES_VERSION_3).is_err(), "the rules are chosen before the journal is started");
     let mut prepared = AuditState::prepare_from_docs(&AuditOntology::base(), "stream", Vec::new()).unwrap();
-    assert!(prepared.set_rules_version("r2r-audit-rules/5").is_err());
+    assert!(prepared.set_rules_version("r2r-audit-rules/99").is_err());
 
     let mut t = stream_under_rules_3(&old.0);
     assert_eq!((t.rules_version(), genesis_of(&old.0)["rules_version"].as_str()), (RULES_VERSION_3, Some(RULES_VERSION_3)));
@@ -835,6 +835,39 @@ fn a_chain_of_claims_that_one_submission_brings_is_walked_once() {
     // a fallen ground is found fallen by the same walk: the quote goes, and no claim can be put on the chain
     s.revoke_observation("owner", &ids[0]).unwrap();
     assert_eq!(refused(&mut s, "late", &[fact("late", "late", "1", &[&at(ids.last().unwrap())])]).code, Code::EvidenceNotActive);
+    let held = told(&s);
+    drop(s);
+    assert_eq!(told(&AuditState::open(&path.0).unwrap()), held);
+}
+
+/// Rules 5: the walk of a record's own grounds reads a claim on alternatives by its rule, as the whole pass does (in a test
+/// build `stands_now` compares the two). Inside a batch no flags are kept, so the walk alone decides: a claim that lost one
+/// ground of two is rested on, one that lost both is not (the review of PR 102: the walk asked for every ground, and a batch
+/// was refused EVIDENCE_NOT_ACTIVE for a claim that stood).
+#[test]
+fn inside_a_batch_a_claim_on_alternatives_is_read_by_its_rule() {
+    let path = TempPath::new();
+    let mut s = stream(&path.0);
+    s.put_document("agent", "s1", b"A = 1.\n").unwrap();
+    s.put_document("agent", "s2", b"A is one.\n").unwrap();
+    let mut either = fact("either", "a", "1", &["o1", "o2"]);
+    either["basis_rule"] = json!("any");
+    let ids = submit(&mut s, "t1", &[quote("o1", "s1", "A = 1."), quote("o2", "s2", "A is one."), either, fact("on", "b", "1", &["either"])]);
+    let scope = json!({"docs":["s1","s2"],"topic":null,"ranges":[]});
+    // a claim on the claim on alternatives, and one on the claim that rests on it: the walk goes two records deep
+    let batch = |s: &mut AuditState, id: &str| {
+        let lines = [fact(&format!("{id}a"), &format!("{id}a"), "1", &[&at(&ids[2])]), fact(&format!("{id}b"), &format!("{id}b"), "1", &[&at(&ids[3])])];
+        s.submit_operations_id(id, "agent", &[json!({"kind":"submit","directive":id,"scope":scope,"lines":lines})], None).unwrap()
+    };
+    s.revoke_observation("owner", &ids[0]).unwrap();
+    assert!(s.is_grounded(&ids[2]) && s.is_grounded(&ids[3]));
+    let taken = batch(&mut s, "one-left");
+    assert!(taken["error"].is_null(), "{taken}");
+    assert_eq!(taken["results"][0]["accepted"].as_array().map(Vec::len), Some(2), "{taken}");
+    s.revoke_observation("owner", &ids[1]).unwrap();
+    assert!(!s.is_grounded(&ids[2]) && !s.is_grounded(&ids[3]));
+    let refused = batch(&mut s, "none-left");
+    assert_eq!(refused["error"]["code"], "EVIDENCE_NOT_ACTIVE", "{refused}");
     let held = told(&s);
     drop(s);
     assert_eq!(told(&AuditState::open(&path.0).unwrap()), held);

@@ -52,6 +52,7 @@ pub(crate) struct AuditJournal {
     opened_bytes: u64,
     ready: bool,
     poisoned: bool,
+    sync_each_frame: bool,
     #[cfg(test)]
     fail_sync_once: bool,
 }
@@ -93,11 +94,14 @@ pub(crate) fn json_depth(v: &Value) -> usize {
     }
 }
 
+/// Maximum non-negative exact IEEE-754 / RFC 8785 integer permitted in a `/3` journal (`2^53 - 1`).
+pub const MAX_SAFE_INT: u64 = (1u64 << 53) - 1;
+
 /// Whether every number in `v` is an integer from 0 to 2^53-1, the only numbers of a `/3` journal (SPEC_V02_STEP2 section 1): a
 /// reader in another language parses them exactly, and RFC 8785 writes them one way.
 pub(crate) fn safe_integers(v: &Value) -> bool {
     match v {
-        Value::Number(n) => n.as_u64().is_some_and(|n| n < 1 << 53),
+        Value::Number(n) => n.as_u64().is_some_and(|n| n <= MAX_SAFE_INT),
         Value::Array(a) => a.iter().all(safe_integers),
         Value::Object(m) => m.values().all(safe_integers),
         _ => true,
@@ -371,6 +375,7 @@ fn sized(mut bytes: Vec<u8>, hash: Hash) -> KResult<(Vec<u8>, Hash)> {
 }
 
 fn encode(format: FrameFormat, seq: u64, previous: &Hash, payload: &Value, records_root: Option<&Hash>) -> KResult<(Vec<u8>, Hash)> {
+    super::records::check_value_no_reserved_serde_keys(payload)?;
     match (format, records_root) {
         (FrameFormat::V2, None) => frame(seq, previous, payload),
         (FrameFormat::V3, Some(root)) => frame_v3(seq, previous, payload, root),
@@ -451,7 +456,12 @@ impl FrameChain {
 impl AuditJournal {
     /// Create a new log. Existing paths, including empty files, are never replaced. A `/3` genesis names the records root of its
     /// frame (the empty root); a `/2` genesis names none.
+    #[cfg(test)]
     pub(crate) fn create(path: &Path, genesis: &Value, format: FrameFormat, records_root: Option<&Hash>) -> KResult<Self> {
+        Self::create_with_sync(path, genesis, format, records_root, true)
+    }
+
+    pub(crate) fn create_with_sync(path: &Path, genesis: &Value, format: FrameFormat, records_root: Option<&Hash>, sync_each_frame: bool) -> KResult<Self> {
         let (bytes, hash) = encode(format, 0, &ZERO_HASH, genesis, records_root)?;
         let file = hold(path, true)?;
         let mut journal = Self {
@@ -465,6 +475,7 @@ impl AuditJournal {
             opened_bytes: 0,
             ready: true,
             poisoned: false,
+            sync_each_frame,
             #[cfg(test)]
             fail_sync_once: false,
         };
@@ -489,6 +500,7 @@ impl AuditJournal {
             opened_bytes: scan.bytes,
             ready: false,
             poisoned: false,
+            sync_each_frame: true,
             #[cfg(test)]
             fail_sync_once: false,
         };
@@ -757,22 +769,49 @@ impl AuditJournal {
         Ok(())
     }
 
+    /// Control whether each appended frame calls `sync_data()` immediately (`true`, default) or defers the durability barrier
+    /// until `sync_wal()` is called explicitly before emitting any acknowledgements.
+    pub(crate) fn set_sync_each_frame(&mut self, sync: bool) {
+        self.sync_each_frame = sync;
+    }
+
+    /// Flush buffered WAL frames to durable storage. On I/O failure, poison the writer so no further appends or ACKs proceed.
+    pub(crate) fn sync_wal(&mut self) -> KResult<()> {
+        if self.poisoned {
+            return Err(error("audit WAL writer is poisoned; reopen and replay before continuing"));
+        }
+        #[cfg(test)]
+        let result =
+            if std::mem::take(&mut self.fail_sync_once) { Err(std::io::Error::other("injected audit WAL sync failure")) } else { self.file.sync_data() };
+        #[cfg(not(test))]
+        let result = self.file.sync_data();
+        if let Err(e) = result {
+            self.poisoned = true;
+            return Err(io_error("sync", e));
+        }
+        Ok(())
+    }
+
     fn write_frame(&mut self, bytes: &[u8]) -> KResult<()> {
         let total = self.complete_bytes.checked_add(bytes.len() as u64).filter(|n| *n <= MAX_LOG_BYTES).ok_or_else(|| error("audit WAL exceeds 1 GiB"))?;
+        let sync = self.sync_each_frame;
         let result = (|| -> std::io::Result<()> {
             if self.file.metadata()?.len() != self.complete_bytes {
                 return Err(std::io::Error::other("audit WAL length changed outside this writer"));
             }
             self.file.write_all(bytes)?;
-            #[cfg(test)]
-            if std::mem::take(&mut self.fail_sync_once) {
-                return Err(std::io::Error::other("injected audit WAL sync failure"));
+            if sync {
+                #[cfg(test)]
+                if std::mem::take(&mut self.fail_sync_once) {
+                    return Err(std::io::Error::other("injected audit WAL sync failure"));
+                }
+                self.file.sync_data()?;
             }
-            self.file.sync_data()
+            Ok(())
         })();
         if let Err(e) = result {
             self.poisoned = true;
-            return Err(io_error("append/sync", e));
+            return Err(io_error(if sync { "append/sync" } else { "append" }, e));
         }
         self.complete_bytes = total;
         self.opened_bytes = total;
@@ -867,6 +906,23 @@ mod tests {
         assert_eq!(back.head(), new_head);
         assert_eq!(payloads.len(), 4);
         assert_eq!(payloads[3], json!({"command": "third"}));
+    }
+
+    #[test]
+    fn deferred_batch_sync_flushes_and_poisons_on_sync_failure() {
+        let path = TempPath::new();
+        let mut journal = AuditJournal::create_with_sync(&path.0, &json!({"engine": "genesis", "audit": {}}), FrameFormat::V2, None, false).unwrap();
+        journal.append(&json!({"command": "first"}), None).unwrap();
+        journal.append(&json!({"command": "second"}), None).unwrap();
+        journal.sync_wal().unwrap();
+        assert_eq!(journal.sequence(), 2);
+
+        journal.inject_sync_failure_once();
+        journal.append(&json!({"command": "third"}), None).unwrap();
+        let err = journal.sync_wal().unwrap_err();
+        assert!(err.message.contains("injected audit WAL sync failure"), "{err:?}");
+        assert!(journal.append(&json!({"command": "fourth"}), None).is_err());
+        assert!(journal.sync_wal().is_err());
     }
 
     #[test]

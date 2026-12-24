@@ -23,13 +23,33 @@ pub const BUILDER_OPS: [&str; 5] = ["map_term", "propose_concept", "link", "mark
 pub const CONCEPT_OPS: [&str; 2] = ["map_term", "propose_concept"];
 /// Relations the builder may propose with `link` (`duplicate_of` and `contradicts` also come from their own ops).
 pub const LINK_RELATIONS: [&str; 6] = ["supports", "contradicts", "qualifies", "supersedes", "depends_on", "same_as"];
+/// The one meaning of supersedes, as a literal for `concat!`: see `SUPERSEDES_RULE`.
+macro_rules! supersedes_rule {
+    () => {
+        "supersedes runs from a newer conclusion to the older conclusion it replaces, about the same thing and scope, never to its \
+         own quote: the newer one ends, removes, replaces or deprecates what the older one states, even when the older one also \
+         gives details of it and the newer one does not name the older report; when the older conclusion joins two separate \
+         mechanisms and the newer one ends only one of them, the relation is qualifies, not supersedes."
+    };
+}
+/// The one meaning of supersedes for the reader, the builder of record and pair cards, the evolution card and the link check
+/// (fix 1 of the architect's order of 04.12.2026). Before it the evolution card said "only for the same thing and scope" and the
+/// check "ends, removes, replaces or deprecates the mechanism", so a pair the card's rule let through, the check's rule refused
+/// (benchmark 2, stage 2.1, row A: the key link of tasks-core).
+pub const SUPERSEDES_RULE: &str = supersedes_rule!();
 /// When the quotes prove a relation: one text for the builder that proposes a link and the agent that checks it (live run 10A-5:
 /// the checks rejected 46 of 55 proposed links, 30 of 32 qualifies, mostly as two facts stated side by side).
-pub const LINK_CRITERIA: &str = "qualifies needs a quote that one record limits, conditions or scopes the other (across reports: that \
-    the one report's rule applies to the other's scope); supports needs a quote that gives the other's reason or evidence; depends_on \
-    needs a quote that one holds only because the other does; supersedes runs from a newer conclusion to the older conclusion it \
-    replaces, never to its own quote; same_as needs the same meaning about the same subject; contradicts needs that both cannot hold. \
-    Two facts stated side by side (in one report, section or episode) are no relation.";
+pub const LINK_CRITERIA: &str = concat!(
+    "qualifies needs a quote that one record limits, conditions or scopes the other (across reports: that the one report's rule \
+     applies to the other's scope); supports needs a quote that gives the other's reason or evidence; depends_on needs a quote that \
+     one holds only because the other does; same_as needs the same meaning about the same subject; contradicts needs that both \
+     cannot hold. Two facts stated side by side (in one report, section or episode) are no relation. ",
+    supersedes_rule!()
+);
+/// What a pair card says of an observe of an exported record (fix 3 of the architect's order of 04.12.2026): its quote, the head of
+/// the export paragraph, repeated the claim, and the source the record rests on was not on the card.
+pub const SOURCE_QUOTES_RULE: &str = "An observe of an exported record shows in source_quotes the source quotes that record rests on; \
+    when its quote only repeats the text of a claim shown here, the quote names that claim instead.";
 /// The address layer (offline the same rule put both sides of 14 to 15 of 22 read version changes under
 /// one function, where 5 shared a concept). The example comes from an unrelated domain, so that no term of a corpus is suggested.
 /// The function is optional (Fable 5.1's consultation of 01.11: a forced choice breeds catch-all functions).
@@ -86,6 +106,48 @@ pub struct Card {
     /// With the address layer on: the known functions, each with examples of its concepts. Every
     /// propose_concept of this card then names the function its concept belongs to.
     pub functions: Option<Vec<(String, usize, Vec<String>)>>,
+    /// Pair cards: for each observe of the head of an export paragraph, the source quotes that paragraph rests on (cut to
+    /// `SOURCE_QUOTE_CHARS`) and the claim shown here whose text the head only repeats (fix 3 of the architect's order of
+    /// 04.12.2026). Empty on other cards.
+    pub sources: BTreeMap<RecordId, (String, Option<RecordId>)>,
+}
+
+/// The most characters of source quotes a pair card shows per observe. On the pair cards of benchmark 2, stage 2.1 (rows A and
+/// B, 545 cards), the quotes of a paragraph had a median of 90 to 102 characters and at most 840, about as long as the repeated
+/// head they replace.
+pub const SOURCE_QUOTE_CHARS: usize = 400;
+
+/// What a pair card shows of the observes of exported records among `shown`: see `Card::sources`.
+fn export_sources<S: AuditStore>(s: &S, shown: &[&RecordView]) -> BTreeMap<RecordId, (String, Option<RecordId>)> {
+    let mut out = BTreeMap::new();
+    // each document read once per card: its text if it is an export, and where the kernel bound its quotes
+    let mut docs: BTreeMap<&str, Option<(String, BTreeMap<RecordId, usize>)>> = BTreeMap::new();
+    for r in shown.iter().filter(|r| r.kind == RecordKind::Observe) {
+        let (Some(doc), Some(quote)) = (r.doc_id.as_deref(), r.quote.as_deref().filter(|q| q.starts_with("Record "))) else { continue };
+        let read = docs.entry(doc).or_insert_with(|| {
+            let text = s.doc_text(doc).filter(|t| t.starts_with(super::cut::EXPORT_FORMAT))?;
+            Some((text, s.bound_quotes(doc).into_iter().map(|(id, a, _)| (id, a)).collect()))
+        });
+        let Some((text, bound)) = read.as_ref() else { continue };
+        let at = bound.get(&r.id).copied().or_else(|| text.find(quote));
+        let Some(quotes) = at.and_then(|a| super::cut::source_quotes(text, a, quote.len())) else { continue };
+        // the head is `Record <64 hex digits>: <text>`
+        let said = quote.get("Record ".len() + 64 + ": ".len()..);
+        let repeats =
+            shown.iter().find(|c| c.kind == RecordKind::Claim && c.based_on.contains(&r.id) && said.is_some() && c.text.as_deref() == said).map(|c| c.id);
+        let quotes = if quotes.chars().count() > SOURCE_QUOTE_CHARS {
+            let cut = quotes.char_indices().nth(SOURCE_QUOTE_CHARS - 1).map_or(quotes.len(), |(i, _)| i);
+            // no escape (`\n`, `\\`) cut in half: an odd run of backslashes at the cut ends with the first half of one, an even run
+            // is whole escaped backslashes and stays (Carbon's review of PR 100, 06.12.2026)
+            let kept = &quotes[..cut];
+            let run = kept.len() - kept.trim_end_matches('\\').len();
+            format!("{}…", if run % 2 == 1 { &kept[..kept.len() - 1] } else { kept })
+        } else {
+            quotes
+        };
+        out.insert(r.id, (quotes, repeats));
+    }
+    out
 }
 
 fn record_json(r: &RecordView) -> Value {
@@ -103,6 +165,21 @@ fn record_json(r: &RecordView) -> Value {
 }
 
 impl Card {
+    /// A record as this card shows it: with the source quotes of an exported record, and in place of a head that only repeats a
+    /// claim shown here, the name of that claim (`Card::sources`).
+    fn shown(&self, r: &RecordView) -> Value {
+        let mut v = record_json(r);
+        if let Some((quotes, repeats)) = self.sources.get(&r.id) {
+            if !quotes.is_empty() {
+                v["source_quotes"] = json!(quotes);
+            }
+            if let Some(claim) = repeats {
+                v["quote"] = json!(format!("same text as claim {}", claim.short()));
+            }
+        }
+        v
+    }
+
     pub fn to_json(&self) -> Value {
         let cands: BTreeMap<&String, Vec<Value>> = self
             .candidates
@@ -113,8 +190,8 @@ impl Card {
             .collect();
         let mut out = json!({"status": "CARD", "card_id": self.card_id, "cursor_from": self.cursor_from, "cursor_to": self.cursor_to,
                "kind": if super::quality::evolution::is_card(self) {"EVOLUTION_LINK_CARD"} else if ontology_review::task(self).is_some() {"ONTOLOGY_REVIEW_CARD"} else if self.review.is_some() { "REVISION_CARD" } else if self.pair.is_some() { "PAIR_CARD" } else { "RECORD_CARD" }, "pair_metadata": self.pair,
-               "records": self.records.iter().map(record_json).collect::<Vec<_>>(), "candidates": cands,
-               "neighbors": self.neighbors.iter().map(record_json).collect::<Vec<_>>(), "concept_types": self.concept_types,
+               "records": self.records.iter().map(|r| self.shown(r)).collect::<Vec<_>>(), "candidates": cands,
+               "neighbors": self.neighbors.iter().map(|r| self.shown(r)).collect::<Vec<_>>(), "concept_types": self.concept_types,
                "allowed_ops": if self.pair.is_some() { vec!["link","mark_duplicate","flag_conflict"] } else if self.max_links == 0 { CONCEPT_OPS.to_vec() } else { BUILDER_OPS.to_vec() },
                "link_relations": if self.max_links == 0 { &[][..] } else { &LINK_RELATIONS[..] }, "max_ops": self.max_ops, "max_links": self.max_links, "prompt": self.prompt()});
         if super::quality::evolution::is_card(self) {
@@ -159,14 +236,14 @@ impl Card {
             return "REVISION_CARD: explicitly confirm or reject the shown pending proposal using shown grounded records. Only revise_concept is allowed. [] does not close an unresolved review.".to_string();
         }
         if super::quality::evolution::is_card(self) {
-            return "EVOLUTION_LINK_CARD: decide EVERY listed pair explicitly. For a justified relation submit {\"op\":\"link\",\"from\":\"@claim\",\"rel\":\"supersedes|qualifies|contradicts|same_as\",\"to\":\"@claim\",\"basis\":[\"@observe from each end\"]}; otherwise {\"op\":\"none\",\"pair\":\"E...\",\"reason\":\"why no relation is proved\"}. supersedes runs NEW to OLD. Shared concepts (including provisional) select candidates only, never prove identity, same scope, or a relation. Compare both quotes, report dates, subjects, versions and scope. A later state supersedes an earlier one only for the same thing and scope; it need not name the earlier report. qualifies requires an actual boundary applying to the other claim; same_as requires the same fact. Do not link merely related topics. Every link needs a shown grounded Observe from EACH endpoint cone. A separate nonauthor verifies proposals. [] leaves undecided pairs open. Write one JSON object per line, with no array, prose or code fence; a none reason is at most 240 characters.".into();
+            return format!("EVOLUTION_LINK_CARD: decide EVERY listed pair explicitly. For a justified relation submit {{\"op\":\"link\",\"from\":\"@claim\",\"rel\":\"supersedes|qualifies|contradicts|same_as\",\"to\":\"@claim\",\"basis\":[\"@observe from each end\"]}}; otherwise {{\"op\":\"none\",\"pair\":\"E...\",\"reason\":\"why no relation is proved\"}}. supersedes runs NEW to OLD. Shared concepts (including provisional) select candidates only, never prove identity, same scope, or a relation. Compare both quotes, report dates, subjects, versions and scope. {SOURCE_QUOTES_RULE} {SUPERSEDES_RULE} qualifies requires an actual boundary applying to the other claim; same_as requires the same fact. Do not link merely related topics. Every link needs a shown grounded Observe from EACH endpoint cone. A separate nonauthor verifies proposals. [] leaves undecided pairs open. Write one JSON object per line, with no array, prose or code fence; a none reason is at most 240 characters.");
         }
         if self.pair.is_some() {
             return format!(
                 "PAIR_CARD: compare the OLD and NEW assertions in records, their exact Observe cone in neighbors, and \
                 report metadata. Metadata and shared tokens are retrieval signals, not evidence of a semantic relation. Propose \
                 only a link/mark_duplicate/flag_conflict between these two assertions, using basis ids shown. Otherwise answer []. \
-                Supersedes runs NEW -> OLD. At most {} operations and {} links. {}",
+                Supersedes runs NEW -> OLD. At most {} operations and {} links. {SOURCE_QUOTES_RULE} {}",
                 self.max_ops, self.max_links, LINK_CRITERIA
             );
         }
@@ -432,7 +509,8 @@ impl Builder {
         let p = self.pending_pair(s)?.clone();
         let ends = super::quality::evolution::ends(&p);
         let records: Vec<RecordView> = ends.iter().filter_map(|id| s.record(id)).collect();
-        let neighbors = super::pairs::cone(s, &ends).into_iter().filter(|r| !ends.contains(&r.id)).collect();
+        let neighbors: Vec<RecordView> = super::pairs::cone(s, &ends).into_iter().filter(|r| !ends.contains(&r.id)).collect();
+        let sources = export_sources(s, &records.iter().chain(&neighbors).collect::<Vec<_>>());
         let card = Card {
             card_id: p.id(),
             cursor_from: 0,
@@ -447,6 +525,7 @@ impl Builder {
             ontology: None,
             review: None,
             functions: None,
+            sources,
         };
         self.done_ops = 0;
         self.proposed.clear();
@@ -605,6 +684,7 @@ impl Builder {
             ontology,
             review: None,
             functions: super::quality::enabled(s, "concept_functions").then(|| super::quality::known_functions(s, 3)),
+            sources: BTreeMap::new(),
         };
         self.restore(s, &card);
         self.open = Some(card.clone());

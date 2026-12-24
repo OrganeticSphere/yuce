@@ -143,7 +143,7 @@ pub fn cmd_mcp(a: &Args) {
             (None, None) => fail("give the run its question: --ask <question> (and --about <term,term>), or --questions <file>"),
         }
     }
-    let args = Args { pos: Vec::new(), kv, sw: HashSet::new(), from_settings: HashSet::new() };
+    let args = Args { pos: Vec::new(), kv, sw: HashSet::new(), duplicates: Vec::new(), from_settings: HashSet::new() };
     let start = audit_mcp::start_audit_server(&args, asked);
     let subjects_file = format!("{}.subjects.json", wal.display());
     let (agent, owner) = tokens(&subjects_file);
@@ -399,7 +399,7 @@ mod tests {
     fn the_terms_of_a_question_leave_out_short_and_stop_words() {
         assert_eq!(terms_of("What do these documents say about refunds and the refund window?"), vec!["refunds", "refund", "window"]);
         // a script with spaces between words gives its words, lower-cased
-        assert_eq!(terms_of("Ποιες αποφάσεις για το HYP-03;"), vec!["ποιες", "αποφάσεις", "hyp-03"]);
+        assert_eq!(terms_of("Ποιες αποφάσεις για το REF-03;"), vec!["ποιες", "αποφάσεις", "ref-03"]);
         // written without spaces, a question gives no terms: the start asks for --about
         assert!(terms_of("这些文档关于退款说了什么？").is_empty());
         assert!(terms_of("返金の期限はいつですか").is_empty());

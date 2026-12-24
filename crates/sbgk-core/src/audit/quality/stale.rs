@@ -163,7 +163,9 @@ pub fn investigation_section<S: AuditStore>(s: &S, id: RecordId, section: &(Stri
     let (d, a, b) = section;
     let doc = s.doc_text(d).unwrap_or_default();
     let scope = Scope { docs: vec![d.clone()], ranges: vec![(d.clone(), *a, *b)], ..Default::default() };
-    let text=format!("TASK INVESTIGATE: priority reread after a withdrawal. {}\nFind independent later confirmation of the same subject/version/scope. Do not reuse withdrawn evidence; absence of confirmation leaves current state unconfirmed.\nSECTION doc_id=\"{d}\" (bytes {a}..{b}):\n<<<\n{}\n>>>\n",warning(s,id),&doc[*a..*b]);
+    // the reread goes to the reports that held the withdrawn evidence: its bytes are shown as marks, never as text to retell
+    let (shown, note) = super::super::directives::shown_range(s, d, &doc, *a, *b);
+    let text=format!("TASK INVESTIGATE: priority reread after a withdrawal. {}\nFind independent later confirmation of the same subject/version/scope. Do not reuse withdrawn evidence; absence of confirmation leaves current state unconfirmed.\n{note}SECTION doc_id=\"{d}\" (bytes {a}..{b}):\n<<<\n{shown}\n>>>\n",warning(s,id));
     (text, scope, vec![])
 }
 

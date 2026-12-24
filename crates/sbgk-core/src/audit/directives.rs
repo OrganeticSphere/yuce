@@ -20,6 +20,9 @@ pub(crate) mod gaps;
 pub use coverage::{by_status, coverage, Coverage, PACK_COLUMNS, UNIT_COLUMNS, UNIT_STATUSES};
 pub use gaps::{GapProfile, GapTier};
 pub use requests::REQUEST_TYPES;
+// the order of a summary's claims, as a point another crate may supply
+pub mod summary_order;
+pub use summary_order::{SummaryClaim, SummaryOrder, SummaryView};
 
 #[derive(Debug, Clone, Default)]
 pub struct ResearchQuestion {
@@ -36,7 +39,7 @@ pub struct ResearchQuestion {
 
 pub mod circles;
 // reading units and withdrawn text
-mod units;
+pub(crate) mod units;
 
 /// The words the directives name the documents by when the run gives none (0.2.3): "an audit swarm over the provided source
 /// documents". The measured runs before 0.2.3 said "a corpus of engineering reports", whatever the documents were.
@@ -237,6 +240,8 @@ struct Lease {
     repair_lines: Option<usize>,
     /// A reading of documents: the version of their bytes when the task was issued (`sources.rs`).
     source_version: Option<String>,
+    /// A summary whose window a supplied order was asked for (`summary_order`): what the task's checkpoint says of it.
+    summary_order: Option<Value>,
 }
 
 /// Hints per claim in a RELATE turn (offline on four runs: the best three held the other side of 8 to 9 of 11 to 12 stale facts).
@@ -650,7 +655,7 @@ fn rule_error(p: &Value) -> Value {
         let mut error = e.clone();
         let mut expected = error["expected_by_kernel"].as_object().cloned().map(Value::Object).unwrap_or_else(|| json!({}));
         expected["rule"] = json!("byte_quote");
-        for k in ["hint", "exact_bytes_in_section", "suggested_span"] {
+        for k in ["hint", "exact_bytes_in_section", "suggested_span", "suggested_quote_at", "quote_at_one_of"] {
             if let Some(v) = p.get(k) {
                 expected[k] = v.clone();
             }
@@ -674,7 +679,7 @@ fn rule_error(p: &Value) -> Value {
     } else if p.get("negation_before").is_some() || p.get("ends_mid_clause").is_some() {
         let rule = if p.get("negation_before").is_some() { "negation_before" } else { "ends_mid_clause" };
         let mut expected = json!({"rule": rule});
-        for k in ["negation_before", "trailing_word", "exact_bytes_in_section", "suggested_span"] {
+        for k in ["negation_before", "trailing_word", "exact_bytes_in_section", "suggested_span", "suggested_quote_at"] {
             if let Some(x) = p.get(k) {
                 expected[k] = x.clone();
             }
@@ -823,6 +828,10 @@ pub struct Dispatcher {
     /// The sections of each document, by the stamp of the text they were cut from and the section size (`sections_of`). Derived
     /// from the documents alone and never written: a restart cuts them again.
     section_cuts: std::sync::Mutex<BTreeMap<String, SectionCut>>,
+    /// The order of a summary's claims supplied from outside, when there is one (`summary_order`), and what the checkpoint of
+    /// each task whose window it was asked for will say, by task id, from the task's prompt to its lease.
+    summary_order: Option<std::sync::Arc<dyn SummaryOrder>>,
+    order_notes: std::sync::Mutex<BTreeMap<String, Value>>,
 }
 
 /// The stamp of a document's text, the section size, and the sections cut from that text at that size.
@@ -925,11 +934,21 @@ fn admissible<S: AuditStore>(s: &S, f: &Flags, id: &RecordId, memo: &mut BTreeMa
         f.grounded(s, id)
             && !matches!(r.kind, RecordKind::Hypothesis | RecordKind::Question | RecordKind::Done)
             && !r.kind.is_concept_kind()
-            && r.based_on.iter().all(|b| admissible(s, f, b, memo))
+            && r.grounds_hold(|b| admissible(s, f, b, memo))
             && r.ends.as_ref().is_none_or(|(a, _, b)| admissible(s, f, a, memo) && admissible(s, f, b, memo))
     });
     memo.insert(*id, ok);
     ok
+}
+
+/// Document, original byte range, displayed text and whether the display marks withdrawn bytes.
+type PromptSection = (String, usize, usize, String, bool);
+
+/// `text[a..b]` of a document as a directive written outside this module shows it (the reread after a withdrawal of
+/// `quality::stale`): its withdrawn bytes as marks, and the note said before such a section, empty when it marks nothing.
+pub(crate) fn shown_range<S: AuditStore>(s: &S, doc: &str, text: &str, a: usize, b: usize) -> (String, &'static str) {
+    let (shown, marked) = units::shown_section(text, a, b, &s.closed_spans(doc));
+    (shown, if marked { units::WITHDRAWN_NOTE } else { "" })
 }
 
 /// The topics of a research question: a text names one when it contains it (whitespace collapsed, any case: agents write topics
@@ -986,6 +1005,16 @@ fn closure<S: AuditStore>(s: &S, f: &Flags, root: &RecordId) -> BTreeSet<RecordI
 
 fn short_list(ids: &[RecordId]) -> Vec<String> {
     ids.iter().map(|i| i.short()).collect()
+}
+
+/// What a summary answers from (`Dispatcher::summary_window`): the claims that made the cut, best first, and every claim chosen
+/// before it; with a supplied order (`summary_order`), the claims it shows after the cut, each with the claim of the cut it goes
+/// with, and what the task's checkpoint says of the order.
+struct SummaryWindow {
+    support: Vec<RecordId>,
+    chosen: BTreeSet<RecordId>,
+    after: Vec<(RecordId, RecordId)>,
+    note: Option<Value>,
 }
 
 /// The records a SUMMARIZE window shows: retained rows first, then ordinary claims, each unit all or nothing. Without the time
@@ -1160,12 +1189,74 @@ fn rec_line_dated(r: &RecordView, date: &str) -> String {
     format!("  {} {} by {}: {body}{basis}", r.id.short(), r.kind.name(), r.author)
 }
 
-/// Read-only diagnostics of an observe line by the store's own quote rule (`state::quote_span`): the store's refusal with the quote
-/// itself, and a hint where it helps. A quote that misses the section only on spacing (a line break inside the phrase) is still
-/// refused: nothing is normalized; a multi-line quote whose bytes match is fine.
-fn quote_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) -> Option<Value> {
+/// Rules 5: what an observe line says of the occurrence of its quote.
+#[derive(Clone, Copy)]
+enum Place {
+    /// No occurrence named: the quote stands once in its document.
+    Once,
+    /// `quote_at`: the occurrence that starts at this byte.
+    At(usize),
+}
+
+/// The place an observe line names for its quote, as the kernel will read the line. `None` for a line whose `quote_at` the
+/// kernel refuses as a field (a store of earlier rules, a value that is no offset): the dispatcher says nothing of the quote of
+/// such a line, the refusal is the kernel's.
+fn quote_place<S: AuditStore>(s: &S, line: &Value) -> Option<Place> {
+    match line.get("quote_at") {
+        None => Some(Place::Once),
+        Some(at) => super::records::offset(at, "quote_at").ok().filter(|_| s.quote_occurrences()).map(Place::At),
+    }
+}
+
+/// The store's quote rule for a line: `state::quote_span_with_closed`, and for a line that names its occurrence
+/// `state::quote_span_at_with_closed`.
+fn span_of<S: AuditStore>(s: &S, scope: &Scope, doc: &str, bytes: Option<&[u8]>, quote: &str, place: Place) -> crate::error::KResult<crate::arena::Occurrence> {
+    match place {
+        Place::Once => super::state::quote_span_with_closed(scope, doc, bytes, quote, || s.closed_spans(doc)),
+        Place::At(at) => super::state::quote_span_at_with_closed(scope, doc, bytes, quote, at, || s.closed_spans(doc)),
+    }
+}
+
+/// The byte ranges of a task in one document: its sections, or the whole document for a task that names none.
+fn task_ranges(scope: &Scope, doc: &str, len: usize) -> Vec<(usize, usize)> {
+    if scope.ranges.is_empty() {
+        vec![(0, len)]
+    } else {
+        scope.ranges.iter().filter(|(d, _, _)| d == doc).map(|(_, a, b)| (*a, *b)).collect()
+    }
+}
+
+/// The occurrences of a quote a refusal names, as many as the kernel's own refusal lists.
+const OCCURRENCES_SHOWN: usize = 8;
+
+/// Rules 5: where `quote` starts inside `ranges` of `text`, each occurrence that holds no byte of `closed`, in the order they
+/// stand: the occurrences a line of this task may name by `quote_at`.
+fn standing_starts(text: &str, ranges: &[(usize, usize)], closed: &[(usize, usize)], quote: &str) -> Vec<usize> {
+    if quote.is_empty() {
+        return Vec::new();
+    }
+    crate::arena::find_all(text.as_bytes(), quote.as_bytes())
+        .into_iter()
+        .filter(|o| ranges.iter().any(|(a, b)| *a <= o.start && o.end <= *b) && !units::touches_withdrawn(closed, o.start, o.end))
+        .map(|o| o.start)
+        .take(OCCURRENCES_SHOWN)
+        .collect()
+}
+
+const AMBIGUOUS_HINT: &str = "the whole document holds this quote more than once: extend it with neighbouring words, across a line break when \
+                              the line itself repeats";
+/// Rules 5: the same refusal, with the other way out of it.
+const AMBIGUOUS_HINT_AT: &str = "the whole document holds this quote more than once: extend it with neighbouring words, across a line break when \
+                                 the line itself repeats, or keep it and add quote_at, the byte offset in the document where the occurrence \
+                                 you quote starts (quote_at_one_of lists the occurrences in the sections of this task)";
+
+/// Read-only diagnostics of an observe line by the store's own quote rule (`state::quote_span`, and `state::quote_span_at` for a
+/// line that names its occurrence): the store's refusal with the quote itself, and a hint where it helps. A quote that misses the
+/// section only on spacing (a line break inside the phrase) is still refused: nothing is normalized; a multi-line quote whose
+/// bytes match is fine.
+fn quote_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str, place: Place) -> Option<Value> {
     let text = s.doc_text(doc);
-    let e = super::state::quote_span(scope, doc, text.as_deref().map(str::as_bytes), quote).err()?;
+    let e = span_of(s, scope, doc, text.as_deref().map(str::as_bytes), quote, place).err()?;
     let mut p = json!({"doc_id": doc, "exact_quote": quote.chars().take(160).collect::<String>(), "error": e.to_json()});
     match e.code {
         Code::BadField if e.field.as_deref() == Some("doc_id") => {
@@ -1174,6 +1265,15 @@ fn quote_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) ->
                                 its @id in based_on, not quoted again"
             );
             p["choose_one_of"] = json!(scope.docs);
+        }
+        // rules 5: the bytes at the place named are not the quote, or the place is outside the task. The refusal is the
+        // kernel's; the occurrences in this task's sections are named beside it, none that holds withdrawn bytes
+        _ if e.field.as_deref() == Some("quote_at") => {
+            let text = text.unwrap_or_default();
+            let starts = standing_starts(&text, &task_ranges(scope, doc, text.len()), &s.closed_spans(doc), quote);
+            if !starts.is_empty() {
+                p["quote_at_one_of"] = json!(starts);
+            }
         }
         Code::QuoteNotFoundInBytes => {
             let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1190,7 +1290,10 @@ fn quote_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) ->
             // (Codex's review of 77a803e, R03: one span left in B while A held two is no unique place)
             let candidates: Vec<String> = sections.iter().flat_map(|sec| spaced_matches(sec, quote)).collect();
             if let [exact] = candidates.as_slice() {
-                if super::state::quote_span(scope, doc, Some(text.as_bytes()), exact).is_ok() {
+                // bytes the owner withdrew are never shown to be copied: the refusal and the hint in words stand without them
+                let closed = s.closed_spans(doc);
+                let span = super::state::quote_span(scope, doc, Some(text.as_bytes()), exact);
+                if span.is_ok_and(|span| !units::touches_withdrawn(&closed, span.start, span.end)) {
                     p["exact_bytes_in_section"] = json!(exact);
                 }
             }
@@ -1202,22 +1305,25 @@ fn quote_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) ->
             }
         }
         Code::AmbiguousQuoteSpan => {
-            p["hint"] = json!(
-                "the whole document holds this quote more than once: extend it with neighbouring words, across a line break when \
-                               the line itself repeats"
-            );
+            p["hint"] = json!(AMBIGUOUS_HINT);
             // live run 10A-6: a report repeats a 139-byte block; extended twice by a line, the quote stayed ambiguous and its 11
             // other lines were lost. The shortest extension inside the task's section that the store's rule takes is shown, to be
             // copied and sent again; the line stays refused
             let text = text.unwrap_or_default();
-            let ranges: Vec<(usize, usize)> = if scope.ranges.is_empty() {
-                vec![(0, text.len())]
-            } else {
-                scope.ranges.iter().filter(|(d, _, _)| d == doc).map(|(_, a, b)| (*a, *b)).collect()
-            };
-            if let Some(longer) = unique_extension(&text, &ranges, quote) {
+            let ranges = task_ranges(scope, doc, text.len());
+            let closed = s.closed_spans(doc);
+            if let Some(longer) = unique_extension(&text, &ranges, &closed, quote) {
                 if super::state::quote_span(scope, doc, Some(text.as_bytes()), &longer).is_ok() {
                     p["exact_bytes_in_section"] = json!(longer);
+                }
+            }
+            // rules 5: the quote may stay as it is and name its occurrence. The occurrences of this task's sections are listed,
+            // none that holds withdrawn bytes; with none to name, and under earlier rules, the refusal is what it was
+            if s.quote_occurrences() {
+                let starts = standing_starts(&text, &ranges, &closed, quote);
+                if !starts.is_empty() {
+                    p["hint"] = json!(AMBIGUOUS_HINT_AT);
+                    p["quote_at_one_of"] = json!(starts);
                 }
             }
         }
@@ -1226,16 +1332,21 @@ fn quote_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) ->
     if let (Some(exact), Some(text)) = (p["exact_bytes_in_section"].as_str(), s.doc_text(doc)) {
         if let Ok(span) = super::state::quote_span(scope, doc, Some(text.as_bytes()), exact) {
             p["suggested_span"] = json!({"doc_id":doc,"start_byte":span.start,"end_byte":span.end});
+            // a line that named an occurrence names the one of the bytes suggested
+            if matches!(place, Place::At(_)) {
+                p["suggested_quote_at"] = json!(span.start);
+            }
         }
     }
     Some(p)
 }
 
 /// S0 for a quote the store takes: one that cuts a negation off its sentence or ends in the middle of a clause says, alone, other
-/// than its source. The whole clause is shown when the store's own rule takes it.
-fn clause_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) -> Option<Value> {
+/// than its source. The whole clause is shown when the store's own rule takes it. A line that names its occurrence is read at
+/// that occurrence: its sentence is the one that stands there.
+fn clause_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str, place: Place) -> Option<Value> {
     let text = s.doc_text(doc)?;
-    let at = super::state::quote_span(scope, doc, Some(text.as_bytes()), quote).ok()?;
+    let at = span_of(s, scope, doc, Some(text.as_bytes()), quote, place).ok()?;
     // Diagnostics have the same scope as the task: even the negation's lead must not disclose unissued source bytes.
     let (a, b) = scope.ranges.iter().find(|(d, a, b)| d == doc && *a <= at.start && at.end <= *b).map_or((0, text.len()), |(_, a, b)| (*a, *b));
     let section = text.get(a..b)?;
@@ -1245,18 +1356,38 @@ fn clause_problem<S: AuditStore>(s: &S, scope: &Scope, doc: &str, quote: &str) -
         return None;
     }
     let mut p = json!({"doc_id": doc, "exact_quote": quote.chars().take(160).collect::<String>(), "needs": CLAUSE_NEEDS});
+    // Bytes the owner withdrew are not said here either. The line is refused by the same rule: a lead that holds withdrawn bytes
+    // is named as a section shows it, by its marks, and a whole clause that holds any is not offered
+    let closed = s.closed_spans(doc);
     if let Some(lead) = negation {
-        p["negation_before"] = json!(lead);
+        let from = super::s0::negation_lead_start(section, at.start - a, quote).map_or(at.start, |x| a + x);
+        p["negation_before"] = if units::touches_withdrawn(&closed, from, at.start) {
+            json!(units::shown_section(&text, from, at.start, &closed).0.split_whitespace().collect::<Vec<_>>().join(" "))
+        } else {
+            json!(lead)
+        };
     }
     if cut {
         p["ends_mid_clause"] = json!(true);
         p["trailing_word"] = json!(quote.split_whitespace().last().unwrap_or(""));
     }
     if let Some(whole) = super::s0::whole_clause(section, at.start - a, at.end - a, 0, section.len(), EXTENSION_MAX_BYTES) {
-        if super::state::quote_span(scope, doc, Some(text.as_bytes()), &whole).is_ok() {
-            let span = super::state::quote_span(scope, doc, Some(text.as_bytes()), &whole).expect("checked suggestion");
+        let bytes = Some(text.as_bytes());
+        let span = match place {
+            Place::Once => super::state::quote_span(scope, doc, bytes, &whole).ok(),
+            // the clause around the occurrence named: it holds the quote, so it starts that many bytes before it. It need not
+            // stand once in the document, and the line that takes it names where it starts
+            Place::At(_) => whole
+                .match_indices(quote)
+                .filter_map(|(k, _)| at.start.checked_sub(k))
+                .find_map(|from| super::state::quote_span_at(scope, doc, bytes, &whole, from).ok()),
+        };
+        if let Some(span) = span.filter(|span| !units::touches_withdrawn(&closed, span.start, span.end)) {
             p["exact_bytes_in_section"] = json!(whole);
             p["suggested_span"] = json!({"doc_id":doc,"start_byte":span.start,"end_byte":span.end});
+            if matches!(place, Place::At(_)) {
+                p["suggested_quote_at"] = json!(span.start);
+            }
         }
     }
     Some(p)
@@ -1315,10 +1446,11 @@ pub fn unstored_problems<S: AuditStore>(
         let kind = field("kind").unwrap_or("");
         let mut found = Vec::new();
         if kind == "observe" {
-            if let (Some(doc), Some(quote)) = (field("doc_id"), field("exact_quote")) {
-                match quote_problem(s, scope, doc, quote) {
+            // rules 5: a line that names the occurrence of its quote is checked at that occurrence, as the kernel checks it
+            if let (Some(doc), Some(quote), Some(place)) = (field("doc_id"), field("exact_quote"), quote_place(s, v)) {
+                match quote_problem(s, scope, doc, quote, place) {
                     Some(p) => found.push(p),
-                    None => found.extend(clause_problem(s, scope, doc, quote)),
+                    None => found.extend(clause_problem(s, scope, doc, quote, place)),
                 }
             }
         }
@@ -1446,8 +1578,9 @@ const EXTENSION_MAX_BYTES: usize = 300;
 /// The shortest extension of `quote` by whole words to the left, the right or both, only inside `ranges` and at most
 /// EXTENSION_MAX_BYTES, that occurs once in `text`, when the quote occurs exactly once inside the ranges. Every combination is tried
 /// shortest first (Codex's review of d1f2474: growing right and left in turn, a 400-byte word on the right hid a 17-byte unique
-/// extension on the left). Words are cut at ASCII spacing, so the bytes stay whole characters.
-fn unique_extension(text: &str, ranges: &[(usize, usize)], quote: &str) -> Option<String> {
+/// extension on the left). Words are cut at ASCII spacing, so the bytes stay whole characters. An extension that holds a byte of
+/// `closed`, the withdrawn bytes of the document, is never offered: the shortest one of standing bytes is.
+fn unique_extension(text: &str, ranges: &[(usize, usize)], closed: &[(usize, usize)], quote: &str) -> Option<String> {
     if quote.is_empty() {
         return None;
     }
@@ -1483,6 +1616,7 @@ fn unique_extension(text: &str, ranges: &[(usize, usize)], quote: &str) -> Optio
     }
     let mut spans: Vec<(usize, usize)> =
         starts.iter().flat_map(|&l| ends.iter().map(move |&r| (l, r))).filter(|&(l, r)| (l, r) != (s, e) && r - l <= EXTENSION_MAX_BYTES).collect();
+    spans.retain(|&(l, r)| !units::touches_withdrawn(closed, l, r));
     spans.sort_by_key(|&(l, r)| (r - l, l));
     spans.into_iter().filter_map(|(l, r)| text.get(l..r)).find(|longer| text.match_indices(*longer).nth(1).is_none()).map(str::to_string)
 }
@@ -1513,14 +1647,12 @@ const FORMATS: &str = "Record formats (one JSON object per line, no code fences,
   if need be); when they do not, narrow the claim or use unknown. \
   as_of is the YYYYMMDD date from which the claim holds as the source states it (a number), or null when the source does not date it. \
   \"Not checked\" is not \"refuted\": use unknown or a question.";
-/// What a link check weighs besides the relation's criteria (step 3a of 31.10, Gemini's partial replacement and Claude's basis
-/// rule): checkers refused true supersedes when the older claim also gave details of the ended mechanism, and when a claim stood
-/// on a weak quote although the section shown held the deciding text.
-const VERIFY_SCOPE_RULES: &str = "Each quote shows its report date: the newer conclusion is the one of the later report. supersedes \
-  holds when the newer conclusion ends, removes, replaces or deprecates the mechanism the older conclusion states, even when the older \
-  one also gives details of that mechanism; when the older conclusion joins two separate mechanisms and the newer ends only one of \
-  them, the relation is qualifies, not supersedes. When an end's own quote does not show what decides the link but a section shown \
-  here does, write that observe line first and rest the verdict on it.";
+/// What a link check weighs besides the relation's criteria (step 3a of 31.10, Claude's basis rule): checkers refused true
+/// supersedes when no quote showed which conclusion is newer, and when a claim stood on a weak quote although the section shown held
+/// the deciding text. What supersedes means is in the criteria themselves (`SUPERSEDES_RULE`, fix 1 of the architect's order of
+/// 04.12.2026): the check had a second meaning of its own here, Gemini's partial replacement of 31.10.
+const VERIFY_SCOPE_RULES: &str = "Each quote shows its report date: the newer conclusion is the one of the later report. When an end's \
+  own quote does not show what decides the link but a section shown here does, write that observe line first and rest the verdict on it.";
 /// The sentence of FORMATS about relation lines.
 const RELATION_RULE: &str = "A relation connects two claims, hypotheses or relations by from and to, never an observe (a quote goes in \
     based_on); its based_on are the quotes that show the connection. ";
@@ -1582,7 +1714,15 @@ impl Dispatcher {
             gap_order: 0,
             stats: DispatchStats::default(),
             section_cuts: std::sync::Mutex::default(),
+            summary_order: None,
+            order_notes: std::sync::Mutex::default(),
         }
+    }
+
+    /// Takes the order of a summary's claims from `order` for the questions of change (`summary_order`). Without this call the
+    /// order is the kernel's own, for every question.
+    pub fn set_summary_order(&mut self, order: std::sync::Arc<dyn SummaryOrder>) {
+        self.summary_order = Some(order);
     }
 
     /// The sections of a document's present text (`sections`), cut once for each text: the work of a run is listed for every task
@@ -2303,6 +2443,7 @@ impl Dispatcher {
             relate: false,
             repair_lines,
             source_version: self.source_version(s, &key),
+            summary_order: self.order_notes.lock().expect("order notes poisoned").remove(&task_id),
         };
         *self.stats.issued.entry(kind.name().to_string()).or_default() += 1;
         if kind == TaskKind::Investigate {
@@ -2508,20 +2649,86 @@ impl Dispatcher {
     }
 
     /// The sections (of any document) that mention the most of `terms`, up to two.
-    fn sections_about<S: AuditStore>(&self, s: &S, terms: &[String]) -> Vec<(String, usize, usize, String)> {
+    fn sections_about<S: AuditStore>(&self, s: &S, terms: &[String]) -> Vec<PromptSection> {
+        self.sections_after(s, terms, Vec::new())
+    }
+
+    /// `first`, then up to two sections in all, the sections (of any document) that mention the most of `terms`. A term named
+    /// twice counts once (fix 4 of the architect's order of 04.12.2026: a link check of benchmark 2, row B, counted the term both
+    /// ends share twice, and two sections of another document took both places).
+    fn sections_after<S: AuditStore>(&self, s: &S, terms: &[String], first: Vec<PromptSection>) -> Vec<PromptSection> {
+        let mut seen = BTreeSet::new();
+        let terms: Vec<String> = terms.iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty() && seen.insert(t.clone())).collect();
         let mut scored = Vec::new();
         for d in s.docs() {
             let text = s.doc_text(&d).unwrap_or_default();
+            let closed = s.closed_spans(&d);
             for (a, b) in sections(&d, &text, self.cfg.section_bytes) {
-                let low = text[a..b].to_lowercase();
-                let hits = terms.iter().filter(|t| !t.is_empty() && low.contains(&t.to_lowercase())).count();
+                if first.iter().any(|(fd, fa, fb, _, _)| *fd == d && *fa == a && *fb == b) || units::withdrawn_whole(&text, a, b, &closed) {
+                    continue;
+                }
+                // a section is weighed by its standing text: withdrawn bytes are none of it, and neither are the words of a mark
+                let low = if closed.is_empty() { text[a..b].to_lowercase() } else { units::standing_text(&text, a, b, &closed).to_lowercase() };
+                let hits = terms.iter().filter(|t| low.contains(t.as_str())).count();
                 if hits > 0 {
-                    scored.push((hits, d.clone(), a, b, text[a..b].to_string()));
+                    let (shown, marked) = units::shown_section(&text, a, b, &closed);
+                    scored.push((hits, d.clone(), a, b, shown, marked));
                 }
             }
         }
         scored.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
-        scored.into_iter().take(2).map(|(_, d, a, b, t)| (d, a, b, t)).collect()
+        let room = 2usize.saturating_sub(first.len());
+        first.into_iter().chain(scored.into_iter().take(room).map(|(_, d, a, b, t, marked)| (d, a, b, t, marked))).collect()
+    }
+
+    /// The sections where the quotes of the ends of a link lie, each section once, up to two: the section of each end's first quote,
+    /// then the sections of the ends' further quotes, an end at a time (fix 4 of the architect's order of 04.12.2026: before it a
+    /// check was shown the sections of the word search only, and in benchmark 2, row B, a check saw two sections of a third
+    /// document and neither end's own; Carbon's review of PR 100, 06.12.2026: where the first quotes of both ends lie in one
+    /// section, the second place went to the word search though a further quote of an end lies in a section of its own). An end
+    /// that is an observe is its own quote; a quote the kernel bound is placed at its bound bytes, any other at its first
+    /// occurrence.
+    fn end_sections<S: AuditStore>(&self, s: &S, f: &Flags, ends: &[RecordId]) -> Vec<PromptSection> {
+        // Read each document, its bindings and its closed ranges once.
+        let mut docs = BTreeMap::new();
+        let mut place = |q: &RecordView| -> Option<PromptSection> {
+            let doc = q.doc_id.clone().filter(|_| q.kind == RecordKind::Observe)?;
+            let quote = q.quote.as_deref().filter(|x| !x.is_empty())?;
+            let (text, bound, secs, closed) = docs
+                .entry(doc.clone())
+                .or_insert_with(|| {
+                    let text = s.doc_text(&doc)?;
+                    let secs = sections(&doc, &text, self.cfg.section_bytes);
+                    Some((text, s.bound_quotes(&doc), secs, s.closed_spans(&doc)))
+                })
+                .as_ref()?;
+            let at = bound.iter().find(|(id, _, _)| *id == q.id).map(|(_, a, _)| *a).or_else(|| text.find(quote))?;
+            let (a, b) = secs.iter().copied().find(|(a, b)| *a <= at && at < *b)?;
+            let (shown, marked) = units::shown_section(text, a, b, closed);
+            Some((doc, a, b, shown, marked))
+        };
+        let per_end: Vec<Vec<PromptSection>> = ends
+            .iter()
+            .filter(|end| f.grounded(s, end))
+            .filter_map(|end| s.record(end))
+            .map(|r| {
+                let quotes =
+                    if r.kind == RecordKind::Observe { vec![r] } else { r.based_on.iter().filter(|b| f.grounded(s, b)).filter_map(|b| s.record(b)).collect() };
+                quotes.iter().filter_map(&mut place).collect()
+            })
+            .collect();
+        let mut out: Vec<PromptSection> = Vec::new();
+        for i in 0..per_end.iter().map(Vec::len).max().unwrap_or(0) {
+            for sec in per_end.iter().filter_map(|placed| placed.get(i)) {
+                if out.len() == 2 {
+                    return out;
+                }
+                if !out.iter().any(|o| (&o.0, o.1, o.2) == (&sec.0, sec.1, sec.2)) {
+                    out.push(sec.clone());
+                }
+            }
+        }
+        out
     }
 
     fn cone<S: AuditStore>(&self, s: &S, f: &Flags, roots: &[RecordId]) -> Vec<RecordView> {
@@ -2547,16 +2754,20 @@ impl Dispatcher {
         out
     }
 
-    fn with_sections(&self, base: String, secs: &[(String, usize, usize, String)], issued: Vec<RecordId>) -> (String, Scope, Vec<RecordId>) {
+    fn with_sections(&self, base: String, secs: &[PromptSection], issued: Vec<RecordId>) -> (String, Scope, Vec<RecordId>) {
         let mut p = base;
-        for (d, a, b, t) in secs {
+        if secs.iter().any(|section| section.4) {
+            p.push('\n');
+            p.push_str(units::WITHDRAWN_NOTE);
+        }
+        for (d, a, b, t, _) in secs {
             // the doc_id an observe names, as in EXTEND (live run 10A-3: INVESTIGATE answers named reports by title or @id)
             p.push_str(&format!("\nSECTION doc_id=\"{d}\" (bytes {a}..{b}):\n<<<\n{t}\n>>>"));
         }
         let scope = Scope {
             docs: secs.iter().map(|x| x.0.clone()).collect::<BTreeSet<_>>().into_iter().collect(),
             topic: None,
-            ranges: secs.iter().map(|(d, a, b, _)| (d.clone(), *a, *b)).collect(),
+            ranges: secs.iter().map(|(d, a, b, _, _)| (d.clone(), *a, *b)).collect(),
         };
         (p, scope, issued)
     }
@@ -2666,7 +2877,9 @@ impl Dispatcher {
             ask
         };
         let issued: Vec<RecordId> = cone_recs.iter().map(|x| x.id).collect();
-        self.with_sections(format!("{ask}\nRECORDS:\n{}", cone.join("\n")), &self.sections_about(s, &terms), issued)
+        // the sections of both ends first, then the word search (fix 4 of the architect's order of 04.12.2026)
+        let secs = self.sections_after(s, &terms, self.end_sections(s, f, &[l.from, l.to]));
+        self.with_sections(format!("{ask}\nRECORDS:\n{}", cone.join("\n")), &secs, issued)
     }
 
     /// The claims a summary of `rq` would answer from now, with or without the concepts the builder mapped: the window and every
@@ -2692,7 +2905,7 @@ impl Dispatcher {
             .into_iter()
             .filter(|l| l.status == LinkStatus::Accepted && usable.as_ref().map_or_else(|| s.link_usable(&l.id), |u| u.contains(&l.id)))
             .collect();
-        let (support, chosen) = self.summary_support(s, f, q, &links_now, true);
+        let SummaryWindow { support, chosen, after, note } = self.summary_window(s, f, q, &links_now, true);
         let eligible = chosen.len();
         // each claim with everything it rests on, best first, until the window is full: a claim is shown whole or not at all, and
         // the prompt says how much did not fit (Codex review c78060e, F01/F14: the store takes at most MAX_REFS issued records, and
@@ -2746,16 +2959,35 @@ impl Dispatcher {
         // same budget: the live support of a fallen conclusion need not be near the question (run K02_1_r1)
         let live = if fallen.is_empty() { Vec::new() } else { live_support(s, &fallen, &named) };
         let live_units: Vec<BTreeSet<RecordId>> = live.iter().map(unit).collect();
-        let (mut shown, mut fit, partial, placed) = place(&retained_units, &live_units, &support_units, budget.min(hard), hard, temporal);
+        let (mut cut_shown, mut fit, cut_partial, placed) = place(&retained_units, &live_units, &support_units, budget.min(hard), hard, temporal);
         let live: Vec<RecordId> = placed.iter().map(|i| live[*i]).collect();
-        shown.extend(named.iter().copied());
+        cut_shown.extend(named.iter().copied());
         if temporal {
-            // a component brings in relevant claims of its own: count the relevant claims shown, not the units placed (D05)
-            fit = chosen.iter().filter(|c| shown.contains(c)).count();
+            // A component can bring other relevant claims. WINDOW counts those in the cut, including its repair support.
+            fit = chosen.iter().filter(|c| cut_shown.contains(c)).count();
         } else {
-            // a claim of the live support that is relevant to the question and past the cap of claims is shown too: the units
-            // placed do not count it, and WINDOW would name it among the claims not shown
             fit += live.iter().filter(|c| chosen.contains(*c) && !support.contains(*c)).count();
+        }
+        // A pair can extend the window only if its later claim was actually issued by the cut. Keep its unit after the cut.
+        let after: Vec<_> = after
+            .into_iter()
+            .filter(|(_, later)| support.iter().zip(&support_units).any(|(claim, rows)| claim == later && rows.is_subset(&cut_shown)))
+            .collect();
+        let (shown, partial, cut_quoted, after_shown) = if after.is_empty() {
+            (cut_shown, cut_partial.clone(), None, 0)
+        } else {
+            let all: Vec<_> = support_units.into_iter().chain(after.iter().map(|(early, _)| unit(early))).collect();
+            let (mut shown, _, partial, _) = place(&retained_units, &live_units, &all, budget.min(hard), hard, temporal);
+            shown.extend(named.iter().copied());
+            let after_shown = after.iter().filter(|(early, _)| !cut_shown.contains(early) && shown.contains(early)).count();
+            let cut_quoted: BTreeSet<String> = cut_shown.iter().filter_map(|id| s.record(id)?.doc_id).collect();
+            (shown, partial, Some(cut_quoted), after_shown)
+        };
+        if let Some(mut note) = note {
+            if note["by"] == "supplied" {
+                note["after"] = json!(after_shown);
+            }
+            self.order_notes.lock().expect("order notes poisoned").insert(task_id.to_string(), note);
         }
         // the date of a record's report: its own document, or the one document its quotes come from; empty when undated
         let dated = |id: &RecordId| -> String {
@@ -2830,11 +3062,19 @@ impl Dispatcher {
             ));
         }
         // the pairs by words the window shows whole, named as what they are, so the summary judges the change itself
-        let by_words: Vec<String> = companion
+        let mut by_words: Vec<String> = companion
             .iter()
             .filter(|(a, b)| shown.contains(*a) && shown.contains(*b))
             .map(|(a, b)| format!("  {} (report date {}) and the later {} (report date {})", a.short(), dated(a), b.short(), dated(b)))
             .collect();
+        // and the pairs of a supplied order the window shows whole: a claim it placed after the cut, of an earlier report than
+        // the claim it goes with
+        by_words.extend(
+            after
+                .iter()
+                .filter(|(a, b)| shown.contains(a) && shown.contains(b) && companion.get(a) != Some(b))
+                .map(|(a, b)| format!("  {} (report date {}) and the later {} (report date {})", a.short(), dated(a), b.short(), dated(b))),
+        );
         if !by_words.is_empty() {
             later.push_str(&format!(
                 "\nLATER ON THE SAME WORDS (kernel, a retrieval by words, not a link): where the later record replaces or changes what the \
@@ -2843,13 +3083,13 @@ impl Dispatcher {
                 by_words.join("\n")
             ));
         }
-        let quoted: BTreeSet<String> = recs.iter().filter_map(|r| r.doc_id.clone()).collect();
+        let quoted: BTreeSet<String> = cut_quoted.unwrap_or_else(|| recs.iter().filter_map(|r| r.doc_id.clone()).collect());
         let unquoted: Vec<String> = s.docs().into_iter().filter(|d| !quoted.contains(d)).collect();
         let mut window = format!(
             "WINDOW: {fit} of {eligible} relevant claims shown, each with all it rests on{}; {} not shown{}. Documents with no quote shown: {}.",
-            if partial.is_empty() { String::new() } else { format!(" except the retained {}", short_list(&partial).join(", ")) },
+            if cut_partial.is_empty() { String::new() } else { format!(" except the retained {}", short_list(&cut_partial).join(", ")) },
             eligible - fit,
-            if (eligible > fit || !partial.is_empty()) && fallen.is_empty() { " (say that the answer may be incomplete)" } else { "" },
+            if (eligible > fit || !cut_partial.is_empty()) && fallen.is_empty() { " (say that the answer may be incomplete)" } else { "" },
             if unquoted.is_empty() { "none".to_string() } else { unquoted.join(", ") }
         );
         if !live.is_empty() {
@@ -2921,6 +3161,13 @@ impl Dispatcher {
         links: &[LinkView],
         mappings: bool,
     ) -> (Vec<RecordId>, BTreeSet<RecordId>) {
+        let w = self.summary_window(s, f, q, links, mappings);
+        (w.support, w.chosen)
+    }
+
+    /// `summary_support`, and with an order supplied for a question of change (`summary_order`): the claims that made the cut in
+    /// that order, the claims it shows after the cut, and what the task's checkpoint says of it.
+    fn summary_window<S: AuditStore>(&self, s: &S, f: &Flags, q: &ResearchQuestion, links: &[LinkView], mappings: bool) -> SummaryWindow {
         let topics = Topics::new(&q.about);
         let all = s.records_shared(0);
         let by_id: BTreeMap<RecordId, &RecordView> = all.iter().map(|r| (r.id, r.as_ref())).collect();
@@ -2999,10 +3246,55 @@ impl Dispatcher {
                 first.insert(*id);
             }
         }
-        let (mut out, rest): (Vec<RecordId>, Vec<RecordId>) = out.into_iter().partition(|id| first.contains(id));
-        out.extend(rest);
-        out.truncate(self.cfg.summary_claims);
-        (out, chosen)
+        let cut = |order: Vec<RecordId>| {
+            let (mut out, rest): (Vec<RecordId>, Vec<RecordId>) = order.into_iter().partition(|id| first.contains(id));
+            out.extend(rest);
+            out.truncate(self.cfg.summary_claims);
+            out
+        };
+        // An order supplied from outside (`summary_order`) replaces the round over the documents above, for a question of
+        // change alone; the claims that go first and the cut stay the kernel's. What it gives is checked as a whole: an order
+        // that is refused leaves the kernel's own, and the task's checkpoint says why.
+        let of_change = q.relations.iter().any(|r| matches!(r.as_str(), "supersedes" | "contradicts"))
+            || q.stances.iter().any(|r| matches!(r.as_str(), "superseded" | "refuted"));
+        let Some(order) = self.summary_order.as_ref().filter(|_| of_change) else {
+            return SummaryWindow { support: cut(out), chosen, after: Vec::new(), note: None };
+        };
+        let disputed: BTreeSet<RecordId> = links.iter().filter(|l| l.rel == "contradicts").flat_map(|l| [l.from, l.to]).collect();
+        let seen = |r: &RecordView| SummaryClaim {
+            record: r.clone(),
+            document: r.based_on.iter().find_map(|b| by_id.get(b).and_then(|o| o.doc_id.clone())).unwrap_or_default(),
+            date: date_of(&r.id),
+            chosen: chosen.contains(&r.id),
+            leading: first.contains(&r.id),
+            disputed: disputed.contains(&r.id),
+            states_change: says_a_change(r),
+            states_ending: r.text.as_deref().is_some_and(|t| ENDING.iter().any(|m| t.to_ascii_lowercase().contains(m))),
+        };
+        let claims: Vec<SummaryClaim> = all.iter().filter(|r| claim(r)).map(|r| seen(r)).collect();
+        // the claims that stand no more and that the question would take by its own words if they stood: nothing of them is
+        // shown or may be named, an order sees them so that it can tell what stood where
+        let fallen: Vec<SummaryClaim> = all
+            .iter()
+            .filter(|r| r.kind == RecordKind::Claim && !claim(r) && (topical(r) || r.based_on.iter().any(|b| by_id.get(b).is_some_and(|o| topical(o)))))
+            .map(|r| seen(r))
+            .collect();
+        let view = SummaryView { question: &q.id, claims: &claims, fallen: &fallen, places: self.cfg.summary_claims };
+        let Some(given) = order.order(&view) else {
+            return SummaryWindow { support: cut(out), chosen, after: Vec::new(), note: None };
+        };
+        let refused = |why: String| Some(json!({"by": "kernel", "refused": why}));
+        if let Some(why) = summary_order::order_refusal(&view, &given) {
+            return SummaryWindow { support: cut(out), chosen, after: Vec::new(), note: refused(why) };
+        }
+        let ordered = given.len();
+        let support = cut(given);
+        let after = order.after(&view, &support);
+        if let Some(why) = summary_order::after_refusal(&view, &support, &after) {
+            return SummaryWindow { support: cut(out), chosen, after: Vec::new(), note: refused(why) };
+        }
+        let note = Some(json!({"by": "supplied", "ordered": ordered, "after": after.len()}));
+        SummaryWindow { support, chosen, after, note }
     }
 
     /// What the swarm left open, for a summary: follow-up questions and the questions not investigated, given up or investigated
@@ -3053,13 +3345,15 @@ impl Dispatcher {
     }
 
     /// Resolve only whitespace and soft wraps to the source's exact bytes. Clause repair is an explicit suggestion, never a
-    /// replacement of the agent's selected evidence. Record every whitespace normalization in the response metadata.
+    /// replacement of the agent's selected evidence. Record every whitespace normalization in the response metadata. A line that
+    /// names the occurrence of its quote (`quote_at`) is left as it was sent: the bytes are sought without an occurrence here,
+    /// and the kernel checks the line's own bytes at the place it names.
     fn normalize_soft_wrap_quotes<S: AuditStore>(&self, s: &S, lease: &Lease, kept: Vec<(usize, Value)>) -> (Vec<(usize, Value)>, Vec<Value>) {
         let mut extended = Vec::new();
         let kept = kept
             .into_iter()
             .map(|(i, mut v)| {
-                if v.get("kind").and_then(|x| x.as_str()) == Some("observe") {
+                if v.get("kind").and_then(|x| x.as_str()) == Some("observe") && v.get("quote_at").is_none() {
                     let doc = v.get("doc_id").and_then(|x| x.as_str()).map(str::to_string);
                     let quote = v.get("exact_quote").and_then(|x| x.as_str()).map(str::to_string);
                     if let (Some(d), Some(q)) = (doc, quote) {
@@ -3840,6 +4134,10 @@ impl Dispatcher {
         if unit_closure {
             self.unit_context(&lease.key, &own, &mut context);
         }
+        // a supplied order of the summary's claims is on the record: that it was used, or why it was refused
+        if let Some(note) = &lease.summary_order {
+            context["summary_order"] = note.clone();
+        }
         if !retained.is_empty() {
             context["composition"] = json!({"by": "kernel", "mode": "incremental_repair", "retained_answer_ids": short_list(&retained),
                 "source_done": lease.question.as_ref().and_then(|q| self.retained.get(q)).map(|a| a.done.short())});
@@ -4157,11 +4455,13 @@ impl Dispatcher {
                     .filter(|l| l.rel == "supersedes" && shown.contains(&l.to))
                     .map(|l| json!({"old":l.to.short(),"new":l.from.short(),"new_shown":shown.contains(&l.from)}))
                     .collect();
-                (
-                    q.id.clone(),
-                    json!({"eligible":short_list(&chosen.iter().copied().collect::<Vec<_>>()),"issued":short_list(&issued),"prompt":prompt,
-                    "reports_relevant":relevant,"reports_quoted":quoted,"one_sided_conflicts":one_sided,"superseded_old_shown":superseded}),
-                )
+                let mut window = json!({"eligible":short_list(&chosen.iter().copied().collect::<Vec<_>>()),"issued":short_list(&issued),"prompt":prompt,
+                    "reports_relevant":relevant,"reports_quoted":quoted,"one_sided_conflicts":one_sided,"superseded_old_shown":superseded});
+                // what the task's checkpoint would say of a supplied order (`summary_order`), when one was asked
+                if let Some(note) = self.order_notes.lock().expect("order notes poisoned").remove("offline-summary") {
+                    window["summary_order"] = note;
+                }
+                (q.id.clone(), window)
             })
             .collect();
         json!({"rereads":rereads,"summary_windows":windows})
@@ -4223,6 +4523,7 @@ impl Dispatcher {
             relate: false,
             repair_lines: None,
             source_version: None,
+            summary_order: None,
         };
         self.leases.insert(task_id.to_string(), lease);
     }

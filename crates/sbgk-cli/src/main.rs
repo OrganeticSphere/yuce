@@ -243,6 +243,7 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
             "lines",
             "manifest",
             "pretty",
+            "quote-at",
             "raw-context",
             "reason-source-id",
             "record",
@@ -250,6 +251,8 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
             "rules",
             "run-id",
             "sources",
+            "steps",
+            "sync",
             "task",
             "wal",
         ],
@@ -277,12 +280,14 @@ struct Args {
     pos: Vec<String>,
     kv: HashMap<String, String>,
     sw: HashSet<String>,
+    /// Value flags repeated on the command line (in encounter order), so strict commands can fail closed instead of silently overwriting.
+    duplicates: Vec<String>,
     /// The flags a settings file gave (`--settings`): those that start a run are not given again to a run resumed from the same file.
     from_settings: HashSet<String>,
 }
 
 fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
-    let mut a = Args { pos: Vec::new(), kv: HashMap::new(), sw: HashSet::new(), from_settings: HashSet::new() };
+    let mut a = Args { pos: Vec::new(), kv: HashMap::new(), sw: HashSet::new(), duplicates: Vec::new(), from_settings: HashSet::new() };
     let mut i = 0;
     while i < raw.len() {
         if let Some(rest) = raw[i].strip_prefix("--") {
@@ -293,7 +298,9 @@ fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
                 if SWITCHES.contains(&name) {
                     return Err(format!("--{name} is a switch and takes no value (got --{name}={val})"));
                 }
-                a.kv.insert(name.to_string(), val.to_string());
+                if a.kv.insert(name.to_string(), val.to_string()).is_some() {
+                    a.duplicates.push(name.to_string());
+                }
             } else if SWITCHES.contains(&rest) {
                 a.sw.insert(rest.to_string());
             } else {
@@ -303,7 +310,9 @@ fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
                 if v.starts_with("--") {
                     return Err(format!("--{rest} needs a value, not the flag {v}: is --{rest} a switch this build does not know?"));
                 }
-                a.kv.insert(rest.to_string(), v);
+                if a.kv.insert(rest.to_string(), v).is_some() {
+                    a.duplicates.push(rest.to_string());
+                }
             }
         } else {
             a.pos.push(raw[i].clone());
@@ -1065,9 +1074,11 @@ Audit server for a team of agents:
                 --empty-start starts a run without a document: the owner puts each source while it goes on
                 (audit_put_document). It needs --reading-only: a run that makes its summaries in the journal would be asked for
                 them before any source came. --rules r2r-audit-rules/3 starts a run under the rules of 0.2, for the tools of 0.2
-                (default: r2r-audit-rules/4, which adds a claim on a claim, context checkpoints and the reads by key).
+                and --rules r2r-audit-rules/4 under the rules of 0.3.0 to 0.3.2 (a claim on a claim, context checkpoints and the
+                reads by key); default: r2r-audit-rules/5, which adds the occurrence a quote names (quote_at) and a claim on
+                alternatives (basis_rule: any).
                 The owner's audit_revoke and audit_withdraw_text take the reason of a withdrawal, reason_source_id (a document
-                of the journal), in a journal of the rules 4: recommended, not required.
+                of the journal), in a journal of the rules 4 or 5: recommended, not required.
                 --unit-is-task (off by default) is for a plan, where each unit is a task to do: an answer that leaves a unit
                 with nothing accepted does not close it. In a reading run it turns an honest empty answer into retries.
                 --corpus-description <words> names the documents in the directives (default: the provided source documents).
@@ -1117,13 +1128,18 @@ Audit server for a team of agents:
                 and of a journal of 0.3: key --key <key> (the value a key has now: the key of a claim is its subject, its value
                 its object), keys [--required <file of keys>] (every key, the value conflicts and the required keys no claim
                 says), checkpoint [--epoch <n>] (a context checkpoint as it reads now: only its records that are still active)
-  audit-stream  a journal that takes its sources as they come, one step at a time and without a server: audit-stream <step>
-                --wal <run.wal> [--actor <id>]; steps: start --run-id <id> (a genesis without a document), put --doc-id <id>
-                --file <file> (a source, or a new version of one), submit --task <id> --lines <file> (records over the sources
-                the lines quote), checkpoint [--records <file>] [--sources <a,b>] [--raw-context <doc>] [--manifest <file>] (a
-                context checkpoint of records active now; without --records every claim active now), withdraw --reason-source-id <doc> with --record <id> or
-                --doc-id <id> --exact-quote <text> (or --file), seal, close; exit 1 if the step is refused.
-                withdraw requires --reason-source-id, a document of the journal put before it (rules 4).
+  audit-stream  a journal that takes its sources as they come, one step at a time or in a single batch without a server:
+                audit-stream <step> --wal <run.wal> [--actor <id>]; steps: start --run-id <id> (a genesis without a document),
+                put --doc-id <id> --file <file> (a source, or a new version of one), submit --task <id> --lines <file>
+                (records over the sources the lines quote), checkpoint [--records <file>] [--sources <a,b>] [--raw-context <doc>]
+                [--manifest <file>] (a context checkpoint of records active now; without --records every claim active now),
+                withdraw --reason-source-id <doc> with --record <id> or --doc-id <id> --exact-quote <text> (or --file)
+                [--quote-at <byte offset>], seal, close, batch --steps <jsonl|-> [--rules <ver>] [--sync step|batch] (executes a
+                JSONL sequence of steps under one WAL open/lock; --sync batch defers sync_data and flushes buffered ACKs in
+                batches every 4096 responses and at EOF, always after syncing the corresponding WAL frames to disk);
+                exit 1 if a step is refused. withdraw requires --reason-source-id, a document of the journal put before it
+                (rules 4); --quote-at (rules 5) withdraws only the occurrence of the text that starts there, and the other
+                occurrences stay.
   audit-cut     a cut of several journals, each at one of its seals, with the exports between them: audit-cut <step>;
                 export --wal <run.wal> --out <file> [--seal <n>] [--records <file>] writes an export of a journal at a seal
                 (its last by default): the claims that stand there, or those the file names, each with the quotes and the
@@ -1173,6 +1189,12 @@ fn program() -> &'static str {
     } else {
         "sbgk"
     }
+}
+
+/// The order of a summary's claims the audit server of this process uses (`src/lib.rs`); `sbgk` and `yuce` set none.
+#[allow(dead_code)]
+pub fn set_summary_order(order: std::sync::Arc<dyn sbgk_core::audit::directives::SummaryOrder>) {
+    let _ = audit_mcp::SUMMARY_ORDER.set(order);
 }
 
 pub fn main() {
@@ -1471,6 +1493,8 @@ mod flag_tests {
             ("audit-index", index, "cmd_audit_index"),
             ("audit-prov", prov, "cmd_audit_prov"),
             ("audit-stream", stream, "cmd_audit_stream"),
+            ("audit-stream", stream, "prepare_step"),
+            ("audit-stream", stream, "cmd_audit_stream_batch"),
             ("audit-stream", stream, "finish"),
             ("audit-cut", cut, "export_step"),
             ("audit-cut", cut, "manifest_step"),
@@ -1524,5 +1548,11 @@ mod flag_tests {
         }
         let empty_name = try_parse_args(vec!["--=val".into()]).err().expect("--=val must be refused");
         assert!(empty_name.contains("empty flag name"), "{empty_name}");
+    }
+
+    #[test]
+    fn repeated_value_flags_are_recorded_as_duplicates() {
+        let a = try_parse_args(vec!["--rules".into(), "r2r-audit-rules/5".into(), "--rules=r2r-audit-rules/4".into(), "--wal".into(), "a.wal".into()]).unwrap();
+        assert_eq!(a.duplicates, vec!["rules".to_string()]);
     }
 }

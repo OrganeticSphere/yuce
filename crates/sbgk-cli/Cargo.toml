@@ -8,6 +8,13 @@ edition.workspace = true
 name = "sbgk"
 path = "src/main.rs"
 
+# the same command line for a program that fills in an extension point of the kernel (`src/lib.rs`); its tests are the binary's
+[lib]
+name = "sbgk_cli"
+path = "src/lib.rs"
+test = false
+doctest = false
+
 [dependencies]
 sbgk-core = { path = "../sbgk-core" }
 serde_json = { version = "1", features = ["raw_value"] }

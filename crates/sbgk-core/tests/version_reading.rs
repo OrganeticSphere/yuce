@@ -616,3 +616,37 @@ fn change_relation_diagnostics_distinguish_snapshot_and_basis_errors_without_los
         f.state = Some(reopened);
     }
 }
+
+#[test]
+fn change_prompt_masks_whole_and_occurrence_withdrawals_with_byte_markers() {
+    const REPEATED_NEW: &str = "# Rule\nThe version mismatch is now blocking. Notice: check gate. Notice: check gate.\n";
+    let mut f = Fixture::with_new(REPEATED_NEW);
+    let mut d = Dispatcher::new(DispatchConfig { versions: true, relation_lines: false, ..Default::default() }, vec![]);
+
+    // Before withdrawals, raw texts are shown without WITHDRAWN TEXT note.
+    let initial = d.acquire_for(f.s(), "a", true, None, Some(&[TaskKind::Change]), 0);
+    assert_eq!(initial["kind"], "CHANGE", "{initial}");
+    let p0 = initial["prompt"].as_str().unwrap();
+    assert!(!p0.contains("WITHDRAWN TEXT:"), "{p0}");
+    assert!(p0.contains("The version mismatch is warning only."), "{p0}");
+    assert!(p0.contains("Notice: check gate. Notice: check gate."), "{p0}");
+    d.release(initial["task_id"].as_str().unwrap(), "a");
+
+    // Withdraw one whole text in `old` and only the first occurrence of "Notice: check gate." in `new`.
+    let whole_phrase = "warning only.";
+    let occ_phrase = "Notice: check gate.";
+    let first_occ = REPEATED_NEW.find(occ_phrase).unwrap();
+    f.s().withdraw_text("owner", "old", whole_phrase).unwrap();
+    f.s().withdraw_text_at("owner", "new", occ_phrase, first_occ).unwrap();
+
+    let reissued = d.acquire_for(f.s(), "a", true, None, Some(&[TaskKind::Change]), 1);
+    assert_eq!(reissued["kind"], "CHANGE", "{reissued}");
+    let prompt = reissued["prompt"].as_str().unwrap();
+    assert!(prompt.contains("WITHDRAWN TEXT:"), "{prompt}");
+    assert!(!prompt.contains(whole_phrase), "whole-text withdrawal leaked into CHANGE prompt: {prompt}");
+    assert!(prompt.contains(&format!("[withdrawn: {} bytes]", whole_phrase.len())), "{prompt}");
+    assert!(
+        prompt.contains(&format!("[withdrawn: {} bytes] Notice: check gate.", occ_phrase.len())),
+        "pinned occurrence must be masked while the second occurrence stays visible: {prompt}"
+    );
+}

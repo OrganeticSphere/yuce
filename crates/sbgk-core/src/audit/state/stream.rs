@@ -98,8 +98,13 @@ impl Core {
             let grounds = || record.based_on.iter().chain(record.ends.iter().flat_map(|(a, _, b)| [a, b]));
             let pending: Vec<RecordId> = grounds().filter(|g| !known.contains_key(g)).copied().collect();
             if pending.is_empty() {
-                // the rule of `record_flags` for a record that is no answer: its grounds and its ends stand
-                let stands = record.kind != RecordKind::Done && !record.based_on.is_empty() && grounds().all(|g| known.get(g) == Some(&true));
+                // the rule of `record_flags` for a record that is no answer: its grounds hold it by its rule (rules 5: one that
+                // stands is enough for a claim on alternatives, which a batch may rest on after it lost another) and its ends stand
+                let stood = |g: &RecordId| known.get(g) == Some(&true);
+                let stands = record.kind != RecordKind::Done
+                    && !record.based_on.is_empty()
+                    && record.grounds_hold(stood)
+                    && record.ends.as_ref().is_none_or(|(a, _, b)| stood(a) && stood(b));
                 known.insert(top, stands);
                 stack.pop();
             } else {
@@ -436,6 +441,13 @@ impl AuditState {
     /// Withdraw text of a document and name the document that is the reason (rules 4), as `withdraw_text` without one.
     pub fn withdraw_text_for(&mut self, actor: &str, doc_id: &str, text: &str, reason_source_id: &str) -> KResult<u64> {
         let command = json!({"kind": "revoke_text", "doc_id": doc_id, "exact_quote": text, "reason_source_id": reason_source_id});
+        Ok(self.value_command(actor, command)?["also_revoked"].as_u64().unwrap_or(0))
+    }
+
+    /// Rules 5: withdraw one occurrence of text of a document, the one that starts at the byte offset `at` of its present version,
+    /// and name the document that is the reason, as `withdraw_text_at` without one.
+    pub fn withdraw_text_at_for(&mut self, actor: &str, doc_id: &str, text: &str, at: usize, reason_source_id: &str) -> KResult<u64> {
+        let command = json!({"kind": "revoke_text", "doc_id": doc_id, "exact_quote": text, "quote_at": at, "reason_source_id": reason_source_id});
         Ok(self.value_command(actor, command)?["also_revoked"].as_u64().unwrap_or(0))
     }
 

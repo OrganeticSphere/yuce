@@ -49,7 +49,7 @@ fn fresh(dir: &Folder) -> AuditState {
     let docs = vec![("a".to_string(), A.as_bytes().to_vec()), ("b".to_string(), B.as_bytes().to_vec())];
     let mut s = AuditState::prepare_from_docs(&AuditOntology::base(), "concept-rules", docs).unwrap();
     s.start_journal(&dir.wal(), &GenesisSpec::default()).unwrap();
-    assert_eq!(s.rules_version(), "r2r-audit-rules/4");
+    assert_eq!(s.rules_version(), "r2r-audit-rules/5");
     s
 }
 

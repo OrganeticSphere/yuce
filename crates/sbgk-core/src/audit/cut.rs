@@ -56,6 +56,78 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// The source quotes of the export paragraph that begins at byte `at` of an export file, as the paragraph writes them (section
+/// 2.2: `[<doc>] "<quote>"` joined by ` ; `) with the documents left out: `"<quote>" ; "<quote>"`. For a pair card that shows an
+/// observe of the paragraph's head (fix 3 of the architect's order of 04.12.2026: the head `Record <id>: <text>` only repeats the
+/// claim, and the source the record rests on was not on the card). `head` is the length of the paragraph's head the observe
+/// quoted: the claim text ends there, and what follows must be the paragraph's own parts, `Rests on: <ids>` and `Quotes: ...`,
+/// so that a claim text naming ` Quotes: [` is never taken for them (Codex's review of PR 100). None when `text` is no export
+/// file, no paragraph begins at `at`, or the quoted head does not end where the claim text does (the paragraph is then shown as
+/// quoted); an empty string for a paragraph that rests on no quote. Shown, never checked: the paragraph itself is the evidence.
+pub(crate) fn source_quotes(text: &str, at: usize, head: usize) -> Option<String> {
+    if !text.starts_with(EXPORT_FORMAT) || at < 2 || !text.is_char_boundary(at) || !text[..at].ends_with("\n\n") {
+        return None;
+    }
+    let rest = &text[at..];
+    let paragraph = &rest[..rest.find("\n\n").unwrap_or(rest.len())];
+    let paragraph = paragraph.strip_suffix('\n').unwrap_or(paragraph);
+    let id = paragraph.strip_prefix("Record ")?.as_bytes();
+    if id.len() < 66 || !id[..64].iter().all(|c| c.is_ascii_hexdigit()) || id[64..66] != *b": " || head < "Record ".len() + 66 {
+        return None;
+    }
+    let mut tail = paragraph.get(head..)?;
+    if let Some(ids) = tail.strip_prefix(" Rests on: ") {
+        tail = ids;
+        loop {
+            if tail.len() < 64 || !tail.as_bytes()[..64].iter().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            tail = &tail[64..];
+            match tail.strip_prefix(", ") {
+                Some(more) => tail = more,
+                None => break,
+            }
+        }
+    }
+    if tail.is_empty() {
+        return Some(String::new());
+    }
+    let part = tail.strip_prefix(" Quotes: [")?;
+    if !part.ends_with('"') {
+        return None;
+    }
+    let pieces = quote_pieces(part);
+    let last = pieces.len() - 1;
+    let quotes = pieces.iter().enumerate().map(|(i, piece)| {
+        let quote = piece.split_once("] \"").map_or(*piece, |(_, q)| q);
+        let quote = if i == last { quote.strip_suffix('"').unwrap_or(quote) } else { quote };
+        format!("\"{quote}\"")
+    });
+    Some(quotes.collect::<Vec<_>>().join(" ; "))
+}
+
+/// The quotes part of an export paragraph (`<doc>] "<quote>" ; [<doc>] "<quote>"`, its first `[` taken off) cut into its pieces.
+/// An export escapes no quote mark (section 2.2), so a quote may hold ` ; [` after a `"` of its own: a piece ends at `" ; [` only
+/// where a document name follows, closed by `] "` with no `"`, `]` or line break in it (Carbon's review of PR 100, 06.12.2026: a
+/// quote of code or JSON was cut in half). A quote that holds a whole `" ; [<name>] "` itself cannot be told from two quotes.
+fn quote_pieces(part: &str) -> Vec<&str> {
+    const SEP: &str = "\" ; [";
+    let mut pieces = Vec::new();
+    let (mut start, mut from) = (0, 0);
+    while let Some(i) = part[from..].find(SEP) {
+        let at = from + i;
+        let next = &part[at + SEP.len()..];
+        let named = next.find("] \"").is_some_and(|j| !next[..j].chars().any(|c| matches!(c, '"' | ']' | '\n')));
+        if named {
+            pieces.push(&part[start..at]);
+            start = at + SEP.len();
+        }
+        from = at + 1;
+    }
+    pieces.push(&part[start..]);
+    pieces
+}
+
 fn is_seal(body: &Value) -> bool {
     body["actor"] == "kernel" && body["command"]["kind"] == "seal" && body["outcome"]["kind"] == "value"
 }
@@ -356,12 +428,19 @@ impl Part {
     }
 
     /// The paragraph of the claim at `position` (section 2.2): its id and text, then the claims and the quotes it rests on, in
-    /// the order it names them, each once.
-    fn paragraph(&self, position: usize) -> String {
+    /// the order it names them, each once. Only the grounds that stand at the seal (`standing`) are named: a claim on every
+    /// ground stands only while all of them do, and a claim on alternatives (rules 5) carries no withdrawn text out of the journal.
+    fn paragraph(&self, position: usize, standing: &[bool]) -> String {
         let record = self.state.record_at(position);
         let mut out = format!("Record {}: {}", to_hex(&record.id.0), escape(record.body["text"].as_str().unwrap_or_default()));
         let mut seen = BTreeSet::new();
-        let grounds: Vec<usize> = record.based_on.iter().filter(|g| seen.insert(**g)).filter_map(|g| self.position(g)).collect();
+        let grounds: Vec<usize> = record
+            .based_on
+            .iter()
+            .filter(|g| seen.insert(**g))
+            .filter_map(|g| self.position(g))
+            .filter(|g| standing.get(*g).copied().unwrap_or(false))
+            .collect();
         let of_kind = |kind: RecordKind| grounds.iter().map(|g| self.state.record_at(*g)).filter(move |g| g.kind == kind);
         let rests: Vec<String> = of_kind(RecordKind::Claim).map(|g| to_hex(&g.id.0)).collect();
         if !rests.is_empty() {
@@ -407,7 +486,7 @@ impl Part {
             }
         };
         let mut lines = vec![format!("{EXPORT_FORMAT} run={} seal={} records={}", escape(self.state.run_id()), to_hex(&seal_hash), positions.len())];
-        lines.extend(positions.iter().map(|p| self.paragraph(*p)));
+        lines.extend(positions.iter().map(|p| self.paragraph(*p, standing)));
         let records = positions.iter().map(|p| self.state.record_at(*p).id).collect();
         Ok(Export { bytes: (lines.join("\n\n") + "\n").into_bytes(), records, seal, seal_hash })
     }

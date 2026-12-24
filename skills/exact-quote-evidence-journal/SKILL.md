@@ -4,7 +4,7 @@ description: Keeps an evidence journal while you research documents. Every claim
 license: Apache-2.0
 compatibility: Needs an agent that can run terminal commands, and Python 3.10 or later with pip. The engine runs on Windows x86_64, Linux x86_64 (glibc 2.35 or later) and macOS.
 metadata:
-  version: "1.0.4"
+  version: "1.0.5"
   summary: Research your own documents with every claim tied to an exact quote, and see which conclusions fall when a source is withdrawn or changed.
   tags: research, citations, evidence, fact-checking, audit-trail, provenance
 ---
@@ -29,15 +29,15 @@ you cannot do reliably yourself:
 
 ## 1. Set up
 
-Run `yuce --version`. If it prints 0.3.2 or later, go on. If the command is not found or the version is older, install it as shown here.
+Run `yuce --version`. If it prints 0.3.3 or later, go on. If the command is not found or the version is older, install it as shown here.
 
-Then ask the user first, in words like these: "This needs the open-source program YuCe (package organetic-yuce 0.3.2 from PyPI). May
+Then ask the user first, in words like these: "This needs the open-source program YuCe (package organetic-yuce 0.3.3 from PyPI). May
 I install it into a separate Python environment in this folder?" After a yes:
 
 ```bash
 python -m venv .yuce-env
-.yuce-env/bin/python -m pip install "organetic-yuce==0.3.2"      # macOS, Linux
-.yuce-env/Scripts/python -m pip install "organetic-yuce==0.3.2"  # Windows
+.yuce-env/bin/python -m pip install "organetic-yuce==0.3.3"      # macOS, Linux
+.yuce-env/Scripts/python -m pip install "organetic-yuce==0.3.3"  # Windows
 ```
 
 The program is then `.yuce-env/bin/yuce`, on Windows `.yuce-env/Scripts/yuce`. The commands below say `yuce`: put this
@@ -80,8 +80,15 @@ yuce audit-stream submit --wal evidence/run.wal --actor agent --task main --line
 ```
 
 - Put a quote before the claim that uses it. One claim says one thing.
+- If a quote occurs more than once in the same file (`AMBIGUOUS_QUOTE_SPAN`), either take a longer passage around the right place, or keep
+  the quote and add `"quote_at": <start_byte>` using the start offset from `expected_by_kernel.candidate_spans` (`[start_byte, end_byte]`,
+  counted in UTF-8 bytes from `0`).
 - `based_on` names every quote and claim the claim needs, and nothing it does not need. A conclusion drawn from other claims names those
   claims. A missing link here is a conclusion that will not fall when it should.
+- When two or more independent quotes or claims each establish the same statement on their own (for example two separate sources reporting
+  the same rule), list those alternatives in `based_on` and add `"basis_rule": "any"` (requires at least two distinct grounds). Without
+  `basis_rule`, `"all"` applies and every ground must stand; with `"any"`, the claim keeps standing while at least one ground stands, and
+  the report shows any alternative ground that was later lost (`weakened`).
 - Work in small files, 5 to 40 lines each. Use the same `--task main` for all of them and never use a `local_id` twice: then every file can
   name quotes and claims from the files before it.
 - If the sources do not answer something, record a question instead of a claim.
@@ -94,7 +101,7 @@ together with the lines after it, not the whole file again. Go on only when the 
 | Code | What it means | What to do |
 |---|---|---|
 | `QUOTE_NOT_FOUND_IN_BYTES` | These exact characters are not in the source | Reopen the file and copy again. Check line breaks, dashes and quotation marks. Not there at all? Drop the claim. |
-| `AMBIGUOUS_QUOTE_SPAN` | The quote occurs more than once | Take a longer piece around the right place |
+| `AMBIGUOUS_QUOTE_SPAN` | The quote occurs more than once | Take a longer piece around the right place, or add `"quote_at"` from `candidate_spans` |
 | `UNKNOWN_LOCAL_ID` | `based_on` names something this task has not stored | Check the name, and that the line it names was accepted |
 | `NOT_AN_EVIDENCE` | `based_on` names a question | Name only quotes and claims |
 | `DUPLICATE_LOCAL_ID` | This task already has a record with that name | The same line sent again? Leave it out. A different line? Give it a new `local_id` and send it. |
@@ -117,11 +124,13 @@ The report repeats the text of fallen claims and of the quotes they rested on, w
 on, tell the user before the report goes to anyone.
 
 Make the report when every file has been `COMMITTED`: the report cannot know about lines you have not sent again. The script first has YuCe
-check the journal, then writes every standing claim with its stance, its exact quotes and their ids, every claim that lost its support with
+check the journal, then writes every standing claim with its stance, its exact quotes and their ids (marking any `basis_rule: "any"` claim
+that lost an alternative ground as weakened), every claim that lost its support with
 the reason, and the recorded questions. It only reads the journal and uses no network.
 
 Build your answer from the standing claims of this report and name the source of each one. A claim stands when its support stands, whatever
-its stance is: say so when a stance is not `reported`, above all when it is `refuted`. Then say plainly: how many claims stand, how
+its stance is: say so when a stance is not `reported`, above all when it is `refuted`, and note any standing claim that lost one of its
+alternative grounds. Then say plainly: how many claims stand (and how many of them are weakened), how
 many fell, which quotes were refused and dropped, and which questions the documents do not answer.
 
 ## 5. When a source is withdrawn or changed
@@ -136,12 +145,16 @@ many fell, which quotes were refused and dropped, and which questions the docume
    recorded quote that shares any of that text. Copy `evidence/run.wal` to `evidence/try.wal`, run the command below with
    `--wal evidence/try.wal`, and make a report from the copy, `evidence/try-report.md`. Compare it with a report of the journal itself:
    is the withdrawn quote the one the user means, and which claims fall now that stood before? Show the user these claims.
-4. If more falls than the user means, delete the copy and its report, take a longer passage that stands only in the wrong statement and
-   does not reach into other quotes, and try again.
+4. If more falls than the user means, delete the copy and its report: when the exact words repeat elsewhere in the same file and only one
+   occurrence is wrong, add `--quote-at <start_byte>` (the UTF-8 byte offset where that occurrence starts in the file) so the other
+   occurrences stay standing; otherwise take a longer passage that stands only in the wrong statement and does not reach into other quotes,
+   and try again.
 5. After the user agrees, run the command on the journal itself. Then delete the copy and its report: they are not a result.
 
 ```bash
 yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.txt --file evidence/withdraw-1.txt --reason-source-id notice.txt
+# Or, when withdrawing only one occurrence of repeated text at UTF-8 byte offset 128:
+yuce audit-stream withdraw --wal evidence/run.wal --actor agent --doc-id policy.txt --file evidence/withdraw-1.txt --quote-at 128 --reason-source-id notice.txt
 ```
 
 **The whole source is withdrawn and no new version replaces it:** add the reason with `put` in the same way, and tell the user that every

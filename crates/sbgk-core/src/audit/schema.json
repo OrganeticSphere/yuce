@@ -31,7 +31,8 @@
         "local_id": {"$ref": "#/$defs/string"},
         "doc_id": {"$ref": "#/$defs/string"},
         "exact_quote": {"$ref": "#/$defs/quote"},
-        "terms": {"$ref": "#/$defs/strings"}
+        "terms": {"$ref": "#/$defs/strings"},
+        "quote_at": {"$comment": "rules 5: the byte offset of the start of the quote in the current version of the document", "type": "integer", "minimum": 0, "x-integerRepresentation": true}
       }
     },
     {
@@ -48,6 +49,7 @@
         "stance": {"$ref": "#/$defs/stance"},
         "as_of": {"$ref": "#/$defs/date"},
         "based_on": {"$ref": "#/$defs/basis"},
+        "basis_rule": {"$comment": "rules 5: all (default) needs every ground; any stands while one of at least two grounds stands", "enum": ["all", "any"]},
         "concept_refs": {
           "$comment": "rules 4, 0.3.2",
           "type": "array",

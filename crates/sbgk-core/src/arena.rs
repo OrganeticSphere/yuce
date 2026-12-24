@@ -43,12 +43,29 @@ pub struct PutResult {
     pub chunks_reused_from_prev: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+const ARENA_SHARDS: usize = 256;
+
+fn doc_shard(doc_id: &str) -> usize {
+    let mut h: u32 = 2166136261;
+    for &b in doc_id.as_bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(16777619);
+    }
+    (h as usize) & (ARENA_SHARDS - 1)
+}
+
+#[derive(Debug, Clone)]
 pub struct Arena {
     pub params: CdcParams,
-    chunks: Arc<HashMap<Hash, Arc<Vec<u8>>>>,
-    docs: Arc<BTreeMap<String, Arc<DocEntry>>>,
+    chunks: Vec<Arc<HashMap<Hash, Arc<Vec<u8>>>>>,
+    docs: Vec<Arc<BTreeMap<String, Arc<DocEntry>>>>,
     pub blobs: BTreeMap<Hash, Vec<u8>>,
+}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Self::new(CdcParams::default())
+    }
 }
 
 pub fn version_id_of(chunks: &[Hash]) -> Hash {
@@ -62,11 +79,33 @@ pub fn version_id_of(chunks: &[Hash]) -> Hash {
 
 impl Arena {
     pub fn new(params: CdcParams) -> Self {
-        Arena { params, chunks: Arc::default(), docs: Arc::default(), blobs: BTreeMap::new() }
+        Arena {
+            params,
+            chunks: (0..ARENA_SHARDS).map(|_| Arc::new(HashMap::new())).collect(),
+            docs: (0..ARENA_SHARDS).map(|_| Arc::new(BTreeMap::new())).collect(),
+            blobs: BTreeMap::new(),
+        }
+    }
+
+    fn doc_get(&self, doc_id: &str) -> Option<&Arc<DocEntry>> {
+        self.docs[doc_shard(doc_id)].get(doc_id)
+    }
+
+    fn doc_insert(&mut self, doc_id: String, entry: Arc<DocEntry>) {
+        let s = doc_shard(&doc_id);
+        Arc::make_mut(&mut self.docs[s]).insert(doc_id, entry);
+    }
+
+    fn chunk_get(&self, h: &Hash) -> Option<&Arc<Vec<u8>>> {
+        self.chunks[usize::from(h[0])].get(h)
+    }
+
+    fn chunk_shard_mut(&mut self, h: &Hash) -> &mut HashMap<Hash, Arc<Vec<u8>>> {
+        Arc::make_mut(&mut self.chunks[usize::from(h[0])])
     }
 
     pub fn put_document(&mut self, doc_id: &str, bytes: &[u8]) -> PutResult {
-        let prev: HashSet<Hash> = self.docs.get(doc_id).map(|d| d.chunk_hashes.iter().copied().collect()).unwrap_or_default();
+        let prev: HashSet<Hash> = self.doc_get(doc_id).map(|d| d.chunk_hashes.iter().copied().collect()).unwrap_or_default();
         let ranges = chunk_ranges(bytes, &self.params);
         let mut hashes = Vec::with_capacity(ranges.len());
         let mut starts = Vec::with_capacity(ranges.len());
@@ -75,7 +114,7 @@ impl Arena {
         for &(s, e) in &ranges {
             let slice = &bytes[s..e];
             let h = sha256(slice);
-            if let std::collections::hash_map::Entry::Vacant(v) = Arc::make_mut(&mut self.chunks).entry(h) {
+            if let std::collections::hash_map::Entry::Vacant(v) = self.chunk_shard_mut(&h).entry(h) {
                 v.insert(Arc::new(slice.to_vec()));
                 new += 1;
             }
@@ -87,8 +126,7 @@ impl Arena {
         }
         let version_id = version_id_of(&hashes);
         let res = PutResult { version_id, chunk_hashes: hashes.clone(), chunks_total: hashes.len(), chunks_new: new, chunks_reused_from_prev: reused };
-        Arc::make_mut(&mut self.docs)
-            .insert(doc_id.to_string(), Arc::new(DocEntry { version_id, chunk_hashes: hashes, chunk_starts: starts, bytes: bytes.to_vec() }));
+        self.doc_insert(doc_id.to_string(), Arc::new(DocEntry { version_id, chunk_hashes: hashes, chunk_starts: starts, bytes: bytes.to_vec() }));
         res
     }
 
@@ -97,7 +135,7 @@ impl Arena {
         let mut bytes = Vec::new();
         let mut starts = Vec::with_capacity(chunk_hashes.len());
         for h in chunk_hashes {
-            match self.chunks.get(h) {
+            match self.chunk_get(h) {
                 Some(c) => {
                     starts.push(bytes.len());
                     bytes.extend_from_slice(c);
@@ -105,7 +143,7 @@ impl Arena {
                 None => return false,
             }
         }
-        Arc::make_mut(&mut self.docs).insert(
+        self.doc_insert(
             doc_id.to_string(),
             Arc::new(DocEntry { version_id: version_id_of(chunk_hashes), chunk_hashes: chunk_hashes.to_vec(), chunk_starts: starts, bytes }),
         );
@@ -117,39 +155,41 @@ impl Arena {
         if sha256(bytes) != hash {
             return false;
         }
-        Arc::make_mut(&mut self.chunks).entry(hash).or_insert_with(|| Arc::new(bytes.to_vec()));
+        self.chunk_shard_mut(&hash).entry(hash).or_insert_with(|| Arc::new(bytes.to_vec()));
         true
     }
 
     pub fn doc(&self, doc_id: &str) -> Option<&DocEntry> {
-        self.docs.get(doc_id).map(Arc::as_ref)
+        self.doc_get(doc_id).map(Arc::as_ref)
     }
 
     pub fn doc_ids(&self) -> impl Iterator<Item = &String> {
-        self.docs.keys()
+        let mut ids: Vec<&String> = self.docs.iter().flat_map(|s| s.keys()).collect();
+        ids.sort();
+        ids.into_iter()
     }
 
     pub fn chunk(&self, h: &Hash) -> Option<&[u8]> {
-        self.chunks.get(h).map(|v| v.as_slice())
+        self.chunk_get(h).map(|v| v.as_slice())
     }
 
     pub fn chunk_count(&self) -> usize {
-        self.chunks.len()
+        self.chunks.iter().map(|s| s.len()).sum()
     }
 
     pub fn all_chunks(&self) -> impl Iterator<Item = (&Hash, &Vec<u8>)> {
-        self.chunks.iter().map(|(hash, bytes)| (hash, bytes.as_ref()))
+        self.chunks.iter().flat_map(|s| s.iter()).map(|(hash, bytes)| (hash, bytes.as_ref()))
     }
 
     /// Every byte-exact occurrence of `quote` in the current version of `doc_id`.
     pub fn find_occurrences(&self, doc_id: &str, quote: &[u8]) -> Option<Vec<Occurrence>> {
-        let d = self.docs.get(doc_id)?;
+        let d = self.doc_get(doc_id)?;
         Some(find_all(&d.bytes, quote))
     }
 
     /// Build the byte anchor of a global span in the current version of a document.
     pub fn anchor_for_span(&self, doc_id: &str, start: usize, end: usize) -> Option<ByteAnchor> {
-        let d = self.docs.get(doc_id)?;
+        let d = self.doc_get(doc_id)?;
         if start >= end || end > d.bytes.len() {
             return None;
         }
@@ -177,7 +217,7 @@ impl Arena {
     pub fn quote_bytes(&self, ev: &EvidenceNode) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(ev.quote_len as usize);
         for s in &ev.segs {
-            let c = self.chunks.get(&s.chunk)?;
+            let c = self.chunk_get(&s.chunk)?;
             if s.start > s.end || s.end as usize > c.len() {
                 return None;
             }
@@ -193,7 +233,7 @@ impl Arena {
             return false;
         }
         for s in &ev.segs {
-            match self.chunks.get(&s.chunk) {
+            match self.chunk_get(&s.chunk) {
                 Some(c) if sha256(c) == s.chunk => {}
                 _ => return false,
             }
@@ -206,7 +246,7 @@ impl Arena {
 
     /// Re-hash every stored chunk. Returns the keys whose bytes no longer match.
     pub fn corrupted_chunks(&self) -> Vec<Hash> {
-        let mut bad: Vec<Hash> = self.chunks.iter().filter(|(h, b)| sha256(b) != **h).map(|(h, _)| *h).collect();
+        let mut bad: Vec<Hash> = self.chunks.iter().flat_map(|s| s.iter()).filter(|(h, b)| sha256(b) != **h).map(|(h, _)| *h).collect();
         bad.sort();
         bad
     }
@@ -419,8 +459,8 @@ mod tests {
         let mut a = Arena::new(CdcParams::default());
         a.put_document("d", &sample_doc());
         assert!(a.corrupted_chunks().is_empty());
-        let h = *a.chunks.keys().next().unwrap();
-        let chunk = Arc::make_mut(&mut a.chunks).get_mut(&h).unwrap();
+        let h = *a.chunks.iter().flat_map(|s| s.keys()).next().unwrap();
+        let chunk = a.chunk_shard_mut(&h).get_mut(&h).unwrap();
         Arc::make_mut(chunk)[3] ^= 0x01;
         assert_eq!(a.corrupted_chunks(), vec![h]);
     }

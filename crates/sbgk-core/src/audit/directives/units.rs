@@ -55,14 +55,14 @@ pub(super) fn withdrawn_whole(text: &str, a: usize, b: usize, closed: &[(usize, 
 
 /// Said before a section, and its context, that show withdrawn bytes as marks. Only such a card has it: a prompt over
 /// text with nothing withdrawn is what it was.
-pub(super) const WITHDRAWN_NOTE: &str = "WITHDRAWN TEXT: the owner withdrew the bytes marked [withdrawn: N bytes] below. \
+pub(crate) const WITHDRAWN_NOTE: &str = "WITHDRAWN TEXT: the owner withdrew the bytes marked [withdrawn: N bytes] below. \
                                          They are not shown and no longer stand: do not act on them, and a quote of them is refused.\n";
 
 /// `text[a..b]` as an agent is shown it: each run of withdrawn bytes replaced by a mark of its length (a section
 /// issued again showed its withdrawn clause as live text, so the executor carried it out and quoted it, and only the refusal told
 /// it). A quote of withdrawn bytes is refused anyway, so the mark hides nothing an answer could use. Returns the text and whether it
 /// marks anything; with nothing withdrawn in the range it is the range's text, byte for byte.
-pub(super) fn shown_section(text: &str, a: usize, b: usize, closed: &[(usize, usize)]) -> (String, bool) {
+pub(crate) fn shown_section(text: &str, a: usize, b: usize, closed: &[(usize, usize)]) -> (String, bool) {
     let spans = withdrawn_in(closed, a, b);
     if spans.is_empty() {
         return (text[a..b].to_string(), false);
@@ -93,6 +93,47 @@ pub(super) fn shown_section(text: &str, a: usize, b: usize, closed: &[(usize, us
     }
     out.push_str(&text[from..b]);
     (out, true)
+}
+
+/// Whether `term` occurs in `text[a..b]` wholly outside its withdrawn bytes: in text an agent is shown, not under a mark
+/// and not across one.
+pub(super) fn occurs_standing(text: &str, a: usize, b: usize, closed: &[(usize, usize)], term: &str) -> bool {
+    let (bytes, term) = (text.as_bytes(), term.as_bytes());
+    let within = |x: usize, y: usize| !term.is_empty() && bytes.get(x..y).is_some_and(|part| part.windows(term.len()).any(|w| w == term));
+    let mut from = a;
+    for (x, y) in withdrawn_in(closed, a, b) {
+        if within(from, x) {
+            return true;
+        }
+        from = y;
+    }
+    within(from, b)
+}
+
+/// Whether `x..y` holds a withdrawn byte.
+pub(super) fn touches_withdrawn(closed: &[(usize, usize)], x: usize, y: usize) -> bool {
+    closed.iter().any(|&(c, d)| c < d && c < y && x < d)
+}
+
+/// The standing text of `text[a..b]`, to weigh a section by: what lies outside its withdrawn bytes, each stretch apart (a NUL
+/// between them, so no term is found across withdrawn bytes). The words of a mark are no text of the section: a section
+/// showing `[withdrawn: N bytes]` is not about "withdrawn" or "bytes". With nothing withdrawn in the range it is the range's
+/// text.
+pub(super) fn standing_text(text: &str, a: usize, b: usize, closed: &[(usize, usize)]) -> String {
+    let spans = withdrawn_in(closed, a, b);
+    if spans.is_empty() {
+        return text[a..b].to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(b - a);
+    let mut from = a;
+    for (x, y) in spans {
+        out.extend_from_slice(&bytes[from..x]);
+        out.push(0);
+        from = y;
+    }
+    out.extend_from_slice(&bytes[from..b]);
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The text and the closed spans of the documents one dispatcher call looks at, each read once (a document without withdrawn text
@@ -332,5 +373,43 @@ mod tests {
         // a run that crosses the range's end is cut to it
         let (shown, _) = shown_section(text, 0, at("Rule one.").0 + 4, &[at("Rule one.")]);
         assert_eq!(shown, "## A\n\n[withdrawn: 4 bytes]");
+    }
+
+    #[test]
+    fn a_term_occurs_standing_only_where_it_lies_whole_outside_the_withdrawn_bytes() {
+        let text = "## A\n\nRule one stands.\n\nRule twö fell.\n\n## B\nRule three.\n";
+        let at = |q: &str| {
+            let i = text.find(q).unwrap();
+            (i, i + q.len())
+        };
+        let end = text.find("## B").unwrap();
+        let closed = [at("Rule twö fell.")];
+        assert!(occurs_standing(text, 0, end, &[], "twö") && occurs_standing(text, 0, end, &closed, "Rule one"));
+        assert!(!occurs_standing(text, 0, end, &closed, "twö"), "under the mark only");
+        assert!(occurs_standing(text, 0, end, &closed, "Rule"), "it stands in another sentence of the range");
+        assert!(!occurs_standing(text, 0, end, &closed, "stands.\n\nRule twö"), "across the edge of the withdrawn bytes");
+        assert!(!occurs_standing(text, 0, end, &closed, "fell.\n\n"), "across the other edge");
+        assert!(!occurs_standing(text, 0, end, &closed, "three"), "outside the range");
+        assert!(!occurs_standing(text, 0, end, &closed, ""), "an empty term occurs nowhere");
+        // the bytes of the mark are no text of the section
+        assert!(!occurs_standing(text, 0, end, &closed, "withdrawn"));
+    }
+
+    #[test]
+    fn the_standing_text_of_a_range_is_what_lies_outside_its_withdrawn_bytes_each_stretch_apart() {
+        let text = "## A\n\nRule one stands.\n\nRule twö fell.\n\n## B\nRule three.\n";
+        let at = |q: &str| {
+            let i = text.find(q).unwrap();
+            (i, i + q.len())
+        };
+        let end = text.find("## B").unwrap();
+        assert_eq!(standing_text(text, 0, end, &[]), text[..end]);
+        assert_eq!(standing_text(text, 0, end, &[at("## B")]), text[..end], "withdrawn text of another section");
+        let standing = standing_text(text, 0, end, &[at("Rule twö fell.")]);
+        assert_eq!(standing, "## A\n\nRule one stands.\n\n\0\n\n");
+        assert!(!standing.contains("withdrawn") && !standing.contains("bytes"), "no word of a mark");
+        // nothing is found across withdrawn bytes
+        assert!(!standing_text(text, 0, end, &[at("one")]).contains("Rule stands"));
+        assert!(touches_withdrawn(&[at("one")], 0, end) && !touches_withdrawn(&[at("three")], 0, end) && !touches_withdrawn(&[(4, 4)], 0, end));
     }
 }

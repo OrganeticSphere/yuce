@@ -272,6 +272,45 @@ class EvidenceReport(unittest.TestCase):
         _, rest = self.report(0, 3)
         self.assertEqual(rest.count("belongs to a replaced version of the file"), 4)
 
+    def test_rules5_pinned_quote_at_and_any_of_weakened_claims_are_reported_accurately(self):
+        repeated = "Dose is 5 mg."
+        trials = f"Trial one. {repeated} Trial two. {repeated} End.\n"
+        first = trials.index(repeated)
+        second = trials.rindex(repeated)
+        paper_b = "Paper B confirms the 5 mg maintenance dose.\n"
+        self.put("trials.txt", trials)
+        self.put("paper_b.txt", paper_b)
+        self.put("notice.txt", "Trial one was retracted; Trial two and Paper B remain valid.\n")
+        self.assertIn("COMMITTED", self.submit([
+            {"kind": "observe", "local_id": "qt1", "doc_id": "trials.txt", "exact_quote": repeated, "quote_at": first},
+            {"kind": "observe", "local_id": "qt2", "doc_id": "trials.txt", "exact_quote": repeated, "quote_at": second},
+            {"kind": "observe", "local_id": "qb", "doc_id": "paper_b.txt", "exact_quote": paper_b.strip()},
+            {"kind": "claim", "local_id": "c_t1", "text": "Trial one used a 5 mg dose.", "subject": "trial 1 dose",
+             "object": "5 mg", "stance": "reported", "based_on": ["qt1"]},
+            {"kind": "claim", "local_id": "c_any", "text": "A 5 mg dose is supported by at least one study.",
+             "subject": "5 mg support", "object": "supported", "stance": "reported", "based_on": ["qt1", "qb"], "basis_rule": "any"},
+            {"kind": "claim", "local_id": "c_t2", "text": "Trial two independently used a 5 mg dose.",
+             "subject": "trial 2 dose", "object": "5 mg", "stance": "reported", "based_on": ["qt2"]},
+        ]))
+        stands_before, _ = self.report(6, 0)
+        self.assertIn(f"(bytes {first}..{first + len(repeated)})", stands_before)
+        self.assertIn(f"(bytes {second}..{second + len(repeated)})", stands_before)
+
+        # Withdraw ONLY the first occurrence via --quote-at: c_t1 falls, c_t2 stands untouched, and c_any stands as weakened.
+        withdrawn = self.stream("withdraw", "--doc-id", "trials.txt", "--exact-quote", repeated,
+                                "--quote-at", str(first), "--reason-source-id", "notice.txt")
+        self.assertIn("WITHDRAWN", withdrawn)
+        stands, rest = self.report(5, 1)
+        self.assertIn("Standing claims with lost alternatives (weakened): 1.", stands)
+        self.assertIn("A 5 mg dose is supported by at least one study.", stands)
+        self.assertIn("Weakened: 1 alternative ground(s) lost, 1 still standing. Rests on:", stands)
+        self.assertIn("`paper_b.txt`, quote `@", stands)
+        self.assertIn("Lost alternatives:", stands)
+        self.assertIn(f"(bytes {first}..{first + len(repeated)}): \"{repeated}\"", stands)
+        self.assertIn("Trial two independently used a 5 mg dose.", stands)
+        self.assertIn("### Trial one used a 5 mg dose.", rest)
+        self.assertIn("## Weakened claims (standing on remaining alternatives)", rest)
+
 
 if __name__ == "__main__":
     unittest.main()

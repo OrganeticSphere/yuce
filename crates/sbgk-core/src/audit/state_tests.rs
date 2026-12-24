@@ -1856,6 +1856,110 @@ fn records_whose_ids_share_the_first_eight_bytes_are_told_apart_by_a_longer_pref
     assert!(missing.message.contains("not found"), "{}", missing.message);
 }
 
+#[test]
+fn is_proof_admissible_matches_full_proof_admissibility_across_dag_and_withdrawals() {
+    let path = TempPath::new();
+    let docs = [
+        ("d1".to_string(), b"Alpha is one.\nBeta is two.\n".to_vec()),
+        ("d2".to_string(), b"Gamma is three.\n".to_vec()),
+        ("notice".to_string(), b"Alpha is withdrawn.\n".to_vec()),
+    ];
+    let mut s = AuditState::create_from_docs(&path.0, &AuditOntology::base(), "proof-dag", docs.to_vec()).unwrap();
+    let scope_all = Scope { docs: vec!["d1".into(), "d2".into()], topic: None, ranges: vec![] };
+    let lines = vec![
+        json!({"kind": "observe", "local_id": "o1", "doc_id": "d1", "exact_quote": "Alpha is one.", "terms": []}),
+        json!({"kind": "observe", "local_id": "o2", "doc_id": "d1", "exact_quote": "Beta is two.", "terms": []}),
+        json!({"kind": "observe", "local_id": "o3", "doc_id": "d2", "exact_quote": "Gamma is three.", "terms": []}),
+        json!({"kind": "claim", "local_id": "c1", "text": "Alpha is 1.", "subject": "Alpha", "object": "1", "stance": "reported", "based_on": ["o1"]}),
+        json!({"kind": "claim", "local_id": "c2", "text": "Beta is 2.", "subject": "Beta", "object": "2", "stance": "reported", "based_on": ["o2"]}),
+        json!({"kind": "claim", "local_id": "c_any", "text": "Alpha or Gamma.", "subject": "AG", "stance": "reported", "based_on": ["o1", "o3"], "basis_rule": "any"}),
+        json!({"kind": "claim", "local_id": "c_chain", "text": "Chain on c1 and c2.", "subject": "AB", "stance": "reported", "based_on": ["c1", "c2"]}),
+        json!({"kind": "claim", "local_id": "d_left", "text": "Diamond left from Alpha.", "subject": "DL", "stance": "reported", "based_on": ["o1"]}),
+        json!({"kind": "claim", "local_id": "d_right", "text": "Diamond right from Alpha.", "subject": "DR", "stance": "reported", "based_on": ["o1"]}),
+        json!({"kind": "claim", "local_id": "d_diamond_top", "text": "Diamond top from left and right.", "subject": "DT", "stance": "reported", "based_on": ["d_left", "d_right"]}),
+        json!({"kind": "relation", "local_id": "d_diamond_rel", "from": "d_left", "rel": "supports", "to": "d_diamond_top", "based_on": ["o1"]}),
+        json!({"kind": "relation", "local_id": "rel1", "from": "c1", "rel": "supports", "to": "c2", "based_on": ["o1"]}),
+        json!({"kind": "hypothesis", "local_id": "h1", "text": "Alpha might imply Gamma.", "falsifier": "An observation showing Gamma without Alpha.", "based_on": ["o1"]}),
+        json!({"kind": "question", "local_id": "q1", "text": "Is Alpha final?", "about": ["Alpha"], "needed": "next report", "about_record": "c1"}),
+        json!({"kind": "concept", "local_id": "cpt", "label": "alpha"}),
+        json!({"kind": "definition", "local_id": "def", "concept": "cpt", "text": "Alpha is one.", "scope": {"domain": "test"}, "based_on": ["o1"]}),
+    ];
+    let rep = s.submit_records_id("s1", "worker", "t1", &scope_all, &lines);
+    assert!(rep.error.is_none(), "{:?}", rep.error);
+
+    let assert_oracle = |st: &AuditState, phase: &str| {
+        let structural = st.core.structural_grounding();
+        let full = st.core.proof_admissibility(&structural);
+        // 1. Fresh empty memo per record in reverse order (no ancestor pre-populated).
+        for r in st.core.data.records.iter().rev() {
+            let expected = full.get(&r.id) == Some(&true);
+            let mut fresh = HashMap::new();
+            let actual = st.core.is_proof_admissible(&r.id, &mut fresh);
+            assert_eq!(actual, expected, "{phase} (fresh/rev): mismatch for {:?} ({:?})", r.kind, r.id);
+        }
+        // 2. Shared memo in reverse order (exercises memo reuse across diamond ancestors).
+        let mut shared_rev = HashMap::new();
+        for r in st.core.data.records.iter().rev() {
+            let expected = full.get(&r.id) == Some(&true);
+            let actual = st.core.is_proof_admissible(&r.id, &mut shared_rev);
+            assert_eq!(actual, expected, "{phase} (shared/rev): mismatch for {:?} ({:?})", r.kind, r.id);
+        }
+        // 3. Shared memo in forward order plus unknown record id.
+        let mut memo = HashMap::new();
+        for r in st.core.data.records.iter() {
+            let expected = full.get(&r.id) == Some(&true);
+            let actual = st.core.is_proof_admissible(&r.id, &mut memo);
+            assert_eq!(actual, expected, "{phase} (shared/fwd): mismatch for {:?} ({:?})", r.kind, r.id);
+        }
+        let missing = RecordId(sha256(b"not-a-record"));
+        assert!(!st.core.is_proof_admissible(&missing, &mut memo));
+    };
+
+    assert_oracle(&s, "initial");
+    // Withdraw o1: c1, c_chain, rel1 fall; c_any still holds via o3.
+    s.withdraw_text_for("owner", "d1", "Alpha is one.", "notice").unwrap();
+    assert_oracle(&s, "after-withdraw-o1");
+    // Replace d2 with non-matching bytes: o3 and c_any now fall too.
+    s.put_document("owner", "d2", b"Gamma changed.\n").unwrap();
+    assert_oracle(&s, "after-doc-change-d2");
+    // Restore d2: o3 and c_any recover.
+    s.put_document("owner", "d2", b"Gamma is three.\n").unwrap();
+    assert_oracle(&s, "after-doc-restore-d2");
+}
+
+#[test]
+fn core_rejects_reserved_serde_private_keys_before_wal_write() {
+    // Defense-in-depth: direct Rust callers passing parsed Value trees with secondary-position
+    // `$serde_json::private::*` keys (which JCS would sort first and break WAL reopen) are refused.
+    let bad_raw: Value = serde_json::from_str(r#"{"x":1,"$serde_json::private::RawValue":"{}"}"#).unwrap();
+    let bad_num: Value = serde_json::from_str(r#"{"x":1,"$serde_json::private::Number":"42"}"#).unwrap();
+
+    // 1. Reject in base_ontology before journal creation.
+    let mut bad_onto = AuditOntology::base();
+    bad_onto["extra"] = bad_raw.clone();
+    assert_eq!(AuditState::prepare_from_docs(&bad_onto, "bad-onto", Vec::new()).err().expect("refused bad ontology").code, Code::BadJson);
+
+    // 2. Reject in GenesisSpec.operator_meta before journal creation.
+    let path = TempPath::new();
+    let mut st = AuditState::prepare_from_docs(&AuditOntology::base(), "bad-spec", Vec::new()).unwrap();
+    let bad_spec = GenesisSpec { questions: json!([]), settings: json!({}), operator_meta: Some(bad_num.clone()) };
+    assert_eq!(st.start_journal(&path.0, &bad_spec).unwrap_err().code, Code::BadJson);
+
+    // 3. Reject in checkpoint manifest without corrupting the live WAL.
+    st.start_journal(&path.0, &GenesisSpec::default()).unwrap();
+    st.put_document("owner", "d1", b"Alpha.\n").unwrap();
+    let docs = st.docs();
+    assert_eq!(st.context_checkpoint("owner", &[], &docs, None, Some(bad_raw)).unwrap_err().code, Code::BadJson);
+    assert_eq!(st.context_checkpoint("owner", &[], &docs, None, Some(bad_num)).unwrap_err().code, Code::BadJson);
+    st.seal().unwrap();
+    drop(st);
+
+    // WAL reopens and verifies cleanly.
+    let reopened = AuditState::open(&path.0).unwrap();
+    drop(reopened);
+    AuditState::verify(&path.0, &mut |_, _, _, _| {}).unwrap();
+}
+
 // ---- rules 4 (0.3.0): a journal that takes its sources as they come ----
 #[path = "state/stream_tests.rs"]
 mod stream;

@@ -50,7 +50,11 @@ pub struct Snapshot {
     pub at: usize,
     pub rows: Vec<Row>,
     index: HashMap<RecordId, usize>,
+    /// The texts withdrawn whole: document, SHA-256 and length.
     pub withdrawn: BTreeSet<(String, Hash, usize)>,
+    /// Rules 5: the occurrences withdrawn on their own: document, version, the byte where the occurrence starts, SHA-256 and
+    /// length of its text. Two occurrences of one text are two of them, and so are two ranges that start at one byte.
+    pub withdrawn_at: BTreeSet<(String, Hash, usize, Hash, usize)>,
     pub projections: (Hash, Hash),
     pub seals: Vec<(usize, Hash)>,
 }
@@ -74,7 +78,15 @@ impl Snapshot {
             })
             .collect();
         let index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
-        Self { at, rows, index, withdrawn: s.withdrawn_texts().into_iter().collect(), projections: hashes, seals: s.seals().to_vec() }
+        Self {
+            at,
+            rows,
+            index,
+            withdrawn: s.withdrawn_texts().into_iter().collect(),
+            withdrawn_at: s.withdrawn_occurrences().into_iter().collect(),
+            projections: hashes,
+            seals: s.seals().to_vec(),
+        }
     }
 
     pub fn row(&self, id: &RecordId) -> Option<&Row> {
@@ -100,6 +112,25 @@ fn seals_json<'a>(seals: impl Iterator<Item = &'a (usize, Hash)>) -> Vec<Value> 
 
 fn limit_of(limit: Option<usize>, default: usize) -> usize {
     limit.unwrap_or(default).clamp(1, MAX_LIMIT)
+}
+
+/// The withdrawals of a state as its summary counts them: all of them and by document. A text withdrawn whole is one, and under
+/// the rules 5 each occurrence withdrawn on its own is one: the count says how many withdrawals closed bytes, and `diff` names
+/// each. A journal of the rules 3 and 4 has no occurrence withdrawn on its own, and its count is what it was.
+fn withdrawn_json<'a>(whole: impl Iterator<Item = &'a str>, occurrences: impl Iterator<Item = &'a str>) -> Value {
+    let mut by_document: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut whole_texts = 0usize;
+    for doc in whole {
+        *by_document.entry(doc).or_default() += 1;
+        whole_texts += 1;
+    }
+    let mut occurrence_count = 0usize;
+    for doc in occurrences {
+        *by_document.entry(doc).or_default() += 1;
+        occurrence_count += 1;
+    }
+    let texts = whole_texts + occurrence_count;
+    json!({"texts": texts, "whole_texts": whole_texts, "occurrences": occurrence_count, "by_document": by_document})
 }
 
 /// The records by kind, as the tools count them: total and standing.
@@ -140,13 +171,10 @@ pub fn summary(s: &AuditState) -> Value {
     let ungrounded = s.ungrounded_rows();
     let fallen = ungrounded.iter().filter(|r| lost_a_ground(r)).count();
     let gone = ungrounded.iter().filter(|r| r.kind == "observe").count();
-    let withdrawn = s.withdrawn_texts();
-    let mut by_document: BTreeMap<&str, usize> = BTreeMap::new();
-    for (doc, _, _) in &withdrawn {
-        *by_document.entry(doc.as_str()).or_default() += 1;
-    }
+    let (whole, occurrences) = (s.withdrawn_texts(), s.withdrawn_occurrences());
+    let withdrawn = withdrawn_json(whole.iter().map(|w| w.0.as_str()), occurrences.iter().map(|o| o.0.as_str()));
     json!({"records": records, "standing": standing, "fallen": fallen, "quotes_gone": gone, "other_not_standing": total - standing - fallen - gone,
-           "withdrawn": {"texts": withdrawn.len(), "by_document": by_document},
+           "withdrawn": withdrawn,
            "seals": seals_json(s.seals().iter()), "hashes": projections_json(&s.projection_hashes()), "completeness": COMPLETENESS})
 }
 
@@ -158,12 +186,9 @@ pub(crate) fn summary_of_snapshot(s: &AuditState) -> Value {
     let standing = rows.iter().filter(|r| r.grounded).count();
     let fallen = rows.iter().filter(|r| lost_a_ground(r)).count();
     let gone = rows.iter().filter(|r| !r.grounded && r.kind == "observe").count();
-    let mut by_document: BTreeMap<&str, usize> = BTreeMap::new();
-    for (doc, _, _) in &snap.withdrawn {
-        *by_document.entry(doc.as_str()).or_default() += 1;
-    }
+    let withdrawn = withdrawn_json(snap.withdrawn.iter().map(|w| w.0.as_str()), snap.withdrawn_at.iter().map(|o| o.0.as_str()));
     json!({"records": by_kind(&rows), "standing": standing, "fallen": fallen, "quotes_gone": gone, "other_not_standing": rows.len() - standing - fallen - gone,
-           "withdrawn": {"texts": snap.withdrawn.len(), "by_document": by_document},
+           "withdrawn": withdrawn,
            "seals": seals_json(snap.seals.iter()), "hashes": projections_json(&snap.projections), "completeness": COMPLETENESS})
 }
 
@@ -308,6 +333,12 @@ pub fn active_claims(s: &AuditState, doc: Option<&str>, limit: Option<usize>) ->
 
 /// `diff`: what changed between two points of one journal, `from` before `to`. Records are never erased, so those added are the
 /// rows of `to` past the rows of `from`.
+///
+/// `withdrawn_added` names the withdrawals made between the points, never their text: a text withdrawn whole by its document,
+/// hash and length, as in every journal; after those, under the rules 5, an occurrence withdrawn on its own by the same and
+/// by `version` and `span`, the version it was withdrawn in and its bytes there, as the fate of a quote that went with it
+/// names it (`quote_fate`). Without them two occurrences of one text would be one row, and the withdrawal of an occurrence
+/// nobody had quoted would change nothing a reader could see.
 pub fn diff(from: &Snapshot, to: &Snapshot, limit: Option<usize>) -> Value {
     let limit = limit_of(limit, DEFAULT_LIMIT);
     let common = from.rows.len().min(to.rows.len());
@@ -315,8 +346,11 @@ pub fn diff(from: &Snapshot, to: &Snapshot, limit: Option<usize>) -> Value {
     let row = |r: &Row| json!({"id": to_hex(&r.id.0), "short": r.id.short(), "kind": r.kind, "fallen_by": hexes(&r.fallen_by)});
     let fell: Vec<&Row> = (0..common).filter(|i| from.rows[*i].grounded && !to.rows[*i].grounded).map(|i| &to.rows[i]).collect();
     let rose: Vec<&Row> = (0..common).filter(|i| !from.rows[*i].grounded && to.rows[*i].grounded).map(|i| &to.rows[i]).collect();
-    let withdrawn: Vec<Value> =
-        to.withdrawn.difference(&from.withdrawn).map(|(doc, h, len)| json!({"doc_id": doc, "sha256": to_hex(h), "bytes": len})).collect();
+    let whole = to.withdrawn.difference(&from.withdrawn).map(|(doc, h, len)| json!({"doc_id": doc, "sha256": to_hex(h), "bytes": len}));
+    let occurrences = to.withdrawn_at.difference(&from.withdrawn_at).map(
+        |(doc, version, start, h, len)| json!({"doc_id": doc, "sha256": to_hex(h), "bytes": len, "version": to_hex(version), "span": [start, start + len]}),
+    );
+    let withdrawn: Vec<Value> = whole.chain(occurrences).collect();
     json!({"status": "DIFF", "from": from.at, "to": to.at,
            "records_added": {"total": added.len(), "by_kind": by_kind(&added)},
            "fell": {"count": fell.len(), "rows": fell.iter().take(limit).map(|r| row(r)).collect::<Vec<_>>()},
@@ -370,8 +404,21 @@ pub fn record_projection(s: &AuditState, id: &RecordId) -> Value {
         out["quote_binding"] = s.quote_fate(id).unwrap_or(Value::Null);
     } else if !r.grounded {
         out["first_causes"] = json!(first_causes(&snap.rows, &snap.index, *id).into_iter().map(|g| gone_json(s, g)).collect::<Vec<_>>());
+    } else if !r.fallen_by.is_empty() {
+        // rules 5: a claim on alternatives stands with a ground fallen; under the rule of every ground none does
+        out["lost_grounds"] = json!(hexes(&r.fallen_by));
     }
     out
+}
+
+/// Rules 5: the claims on alternatives that stand though a ground of theirs fell, in record order: the grounds they lost, and how
+/// many of their grounds still stand. Nothing of theirs fell; the list says what holds them less.
+fn weakened(s: &AuditState) -> Value {
+    let rows = s.weakened_rows().into_iter().map(|(id, lost)| {
+        let standing = s.record(&id).map_or(0, |v| v.based_on.iter().filter(|g| s.is_grounded(g)).count());
+        json!({"id": to_hex(&id.0), "short": id.short(), "kind": "claim", "lost_grounds": hexes(&lost), "grounds_standing": standing})
+    });
+    json!(rows.collect::<Vec<_>>())
 }
 
 /// The words a twin is compared by: three letters or more, case aside.
@@ -588,7 +635,8 @@ pub fn fallen(s: &AuditState, at: usize, since: Option<&Snapshot>, limit: Option
            "other_not_standing": {"by_kind": by_kind(&other),
                                   "meaning": "not standing, though no ground of theirs fell: a question or hypothesis without grounds, or an answer whose grounds stand but cannot all support it"},
            "provable": PROVABLE, "heuristic": HEURISTIC, "not_erased": NOT_ERASED,
-           "withdrawn_anchor": super::quality::withdrawn_anchor::rows(s, &super::quality::withdrawn_anchor::flagged(s))})
+           "withdrawn_anchor": super::quality::withdrawn_anchor::rows(s, &super::quality::withdrawn_anchor::flagged(s)),
+           "weakened": weakened(s)})
 }
 
 /// The standing claims that name a structural anchor only withdrawn text held, whether the run turned the notice on or not: the
