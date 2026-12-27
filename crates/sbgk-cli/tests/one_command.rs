@@ -116,6 +116,7 @@ fn one_command_starts_a_run_on_a_folder_and_answers_as_the_agent_and_the_owner()
             "audit_key",
             "audit_keys",
             "audit_context",
+            "audit_snapshot",
             "audit_more"
         ]
     );
@@ -329,4 +330,154 @@ fn the_lines_of_a_submission_reach_the_audit_server_as_the_client_wrote_them() {
     );
     assert_eq!(answers[3]["id"], 11);
     assert_ne!(answers[3]["error"]["data"]["code"], "SCOPE_INVALID", "{}", answers[3]);
+}
+
+#[test]
+fn snapshot_follows_owner_read_visibility_and_keeps_the_mask() {
+    for mode in ["none", "read", "all"] {
+        let f = Folder::new(&format!("snap_{mode}"));
+        let (answers, _, out) = f.session(
+            &["--docs", &f.docs(), "--ask", "What is the refund window?", "--owner-tools", mode],
+            &[call("audit_snapshot", json!({})), call("audit_snapshot", json!({"redact_withdrawn":false}))],
+        );
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(tool_names(&answers).iter().filter(|n| *n == "audit_snapshot").count(), usize::from(mode != "none"));
+        if mode == "none" {
+            assert_eq!(answers[2]["error"]["code"], -32003);
+        } else {
+            let record = answers[1]["result"]["tools"].as_array().unwrap().iter().find(|v| v["name"] == "audit_record").unwrap();
+            assert_eq!(record["inputSchema"]["properties"]["redact_withdrawn"]["enum"], json!([true]));
+            assert_eq!(structured(&answers[2])["schema"], "audit-snapshot/1");
+            assert_eq!(structured(&answers[3])["error"]["code"], "BAD_ARGUMENT");
+        }
+    }
+}
+
+/// `yuce mcp` / `sbgk mcp` auto-proxies the owner token, so it MUST block
+/// `audit_record` with `redact_withdrawn: false` BEFORE forwarding (-32003 FORBIDDEN), even under `--owner-tools all`,
+/// while still serving redacted default reads with `run_id`, `wal_head`, and `entry_count`.
+#[test]
+fn yuce_mcp_blocks_redact_withdrawn_false_even_under_owner_tools_all() {
+    const YUCE: &str = env!("CARGO_BIN_EXE_yuce");
+    const SECRET_QUOTE: &str = "Refunds are accepted within 30 days of purchase.";
+
+    let f = Folder::new("mcp_redact_gate");
+    let run_bin = |bin: &str, flags: &[&str], calls: &[Value]| -> (Vec<Value>, Output) {
+        let mut child =
+            Command::new(bin).arg("mcp").args(flags).current_dir(&f.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut messages = vec![
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "auto-client", "version": "0"}}})
+            .to_string(),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        ];
+        for (i, c) in calls.iter().enumerate() {
+            let mut msg = c.clone();
+            msg["jsonrpc"] = json!("2.0");
+            msg["id"] = json!(10 + i);
+            messages.push(msg.to_string());
+        }
+        let text: String = messages.iter().map(|m| format!("{m}\n")).collect();
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let lines = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<Value>>();
+        (lines, out)
+    };
+
+    // 1. Live interactive `yuce mcp --owner-tools all` session: acquire -> submit -> revoke -> audit_record checks.
+    let mut child = Command::new(YUCE)
+        .args(["mcp", "--docs", &f.docs(), "--ask", "What is the refund window?", "--owner-tools", "all"])
+        .current_dir(&f.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut req_id = 0u64;
+    let mut send_recv = |stdin: &mut std::process::ChildStdin, msg: Value| -> Value {
+        req_id += 1;
+        let mut req = msg;
+        req["jsonrpc"] = json!("2.0");
+        req["id"] = json!(req_id);
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        assert!(std::io::BufRead::read_line(&mut stdout, &mut line).unwrap() > 0, "yuce mcp closed stdout unexpectedly");
+        serde_json::from_str(&line).unwrap()
+    };
+
+    let init = send_recv(
+        &mut stdin,
+        json!({
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "auto-client", "version": "0"}}
+        }),
+    );
+    assert!(init.get("result").is_some(), "{init}");
+    writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).unwrap();
+    stdin.flush().unwrap();
+
+    let acq = send_recv(&mut stdin, call("audit_acquire", json!({"max_wait_ms": 0})));
+    let directive = structured(&acq);
+    assert_eq!(directive["status"], "DIRECTIVE", "{directive}");
+    let prefix = directive["local_id_prefix"].as_str().unwrap();
+    let doc = directive["key"].as_str().unwrap().strip_prefix("doc:").unwrap().split('#').next().unwrap();
+    let lines = json!([
+        {"kind": "observe", "local_id": format!("{prefix}o1"), "doc_id": doc, "exact_quote": SECRET_QUOTE, "terms": [SECRET_QUOTE]},
+        {"kind": "claim", "local_id": format!("{prefix}c1"), "text": "Refund window is 30 days.", "subject": "refund", "stance": "reported", "based_on": [format!("{prefix}o1")]},
+    ]);
+
+    let sub = send_recv(&mut stdin, call("audit_submit", json!({"task_id": directive["task_id"], "lines": lines})));
+    let committed = structured(&sub);
+    assert_eq!(committed["status"], "COMMITTED", "{committed}");
+    let obs_id = committed["accepted"][0].as_str().unwrap().to_string();
+
+    let rev = send_recv(&mut stdin, call("audit_revoke", json!({"record": obs_id})));
+    assert_eq!(structured(&rev)["status"], "REVOKED", "{rev}");
+
+    let rec_default = send_recv(&mut stdin, call("audit_record", json!({"record": obs_id})));
+    let rec_true = send_recv(&mut stdin, call("audit_record", json!({"record": obs_id, "redact_withdrawn": true})));
+    let blocked_all = send_recv(&mut stdin, call("audit_record", json!({"record": obs_id, "redact_withdrawn": false})));
+    let bad_type_reply = send_recv(&mut stdin, call("audit_record", json!({"record": obs_id, "redact_withdrawn": "false"})));
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // Default and explicit redact_withdrawn=true succeed with full redaction and slice metadata.
+    for reply in [&rec_default, &rec_true] {
+        let rec = structured(reply);
+        assert_eq!((rec["status"].as_str(), rec["grounded"].as_bool(), rec["quote_redacted"].as_bool()), (Some("RECORD"), Some(false), Some(true)), "{rec}");
+        assert!(rec.get("quote").is_none(), "withdrawn observe must omit quote: {rec}");
+        assert!(rec["run_id"].is_string() && rec["wal_head"].as_str().is_some_and(|h| h.len() == 64) && rec["entry_count"].as_u64().unwrap_or(0) > 0, "{rec}");
+        let serialized = rec.to_string();
+        for start in 0..=(SECRET_QUOTE.len() - 10) {
+            assert!(!serialized.contains(&SECRET_QUOTE[start..start + 10]), "leaked 10-byte substring via yuce mcp: {rec}");
+        }
+    }
+
+    // redact_withdrawn=false MUST be blocked before forward with JSON-RPC -32003 even under `--owner-tools all`!
+    assert_eq!(blocked_all["error"]["code"], json!(-32003), "yuce mcp --owner-tools all must block redact_withdrawn=false: {blocked_all}");
+    assert!(blocked_all.get("result").is_none(), "blocked call must return pure JSON-RPC error: {blocked_all}");
+
+    // Non-boolean redact_withdrawn is rejected as BAD_ARGUMENT (never coerced to false).
+    let bad_type = structured(&bad_type_reply);
+    assert_eq!((bad_type["status"].as_str(), bad_type["error"]["code"].as_str()), (Some("error"), Some("BAD_ARGUMENT")), "{bad_type}");
+
+    // 2. Also verify under default `--owner-tools read` via both `yuce mcp` and `sbgk mcp`.
+    for bin in [YUCE, BIN] {
+        let (read_answers, out) = run_bin(
+            bin,
+            &["--docs", &f.docs()],
+            &[call("audit_record", json!({"record": obs_id})), call("audit_record", json!({"record": obs_id, "redact_withdrawn": false}))],
+        );
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let rec = structured(&read_answers[1]);
+        assert_eq!(rec["quote_redacted"], json!(true), "{rec}");
+        assert!(rec.get("quote").is_none(), "{rec}");
+        let blocked_read = &read_answers[2];
+        assert_eq!(blocked_read["error"]["code"], json!(-32003), "{bin} mcp default mode must block redact_withdrawn=false: {blocked_read}");
+        assert!(blocked_read.get("result").is_none(), "{blocked_read}");
+    }
 }

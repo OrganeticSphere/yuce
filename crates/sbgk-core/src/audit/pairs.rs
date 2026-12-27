@@ -128,11 +128,25 @@ fn lexical(s: &str) -> BTreeSet<String> {
 
 /// Transitive source cone, with duplicates removed. This is record provenance, not proof that the claim follows from it.
 pub fn cone<S: AuditStore>(s: &S, ids: &[RecordId]) -> Vec<RecordView> {
+    walk_cone(s, ids, usize::MAX, |_| true)
+}
+
+/// A live source needs a standing path all the way from a standing root. A live leaf beyond a
+/// fallen intermediate may still be reached independently, so never mark its descendants seen
+/// when pruning that branch. Dispatchers can reuse their per-call grounding map here.
+pub(super) fn active_grounded_cone<S: AuditStore>(s: &S, ids: &[RecordId], limit: usize, grounded: impl Fn(&RecordId) -> bool) -> Vec<RecordView> {
+    walk_cone(s, ids, limit, grounded)
+}
+
+fn walk_cone<S: AuditStore>(s: &S, ids: &[RecordId], limit: usize, include: impl Fn(&RecordId) -> bool) -> Vec<RecordView> {
     let mut todo = ids.to_vec();
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     while let Some(id) = todo.pop() {
-        if !seen.insert(id) {
+        if out.len() == limit {
+            break;
+        }
+        if !seen.insert(id) || !include(&id) {
             continue;
         }
         if let Some(r) = s.record(&id) {

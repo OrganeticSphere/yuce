@@ -1,4 +1,4 @@
-# yuce-verify 0.3.3 (levels J0-J3 and J4a with concepts and rules 5, the cut check, the observation report, seal consistency and witnesses)
+# yuce-verify 0.3.4 (levels J0-J3 and J4a with concepts and rules 5, the cut check, the observation report, seal consistency and witnesses)
 
 An independent verifier of YuCe journals in the format `sbgk-session-log/3`: a standalone implementation of the specification, sharing no code and no dependencies with the kernel. [`../spec/`](../spec/) holds that specification, and [`../inputs/`](../inputs/) the test journals with their source documents and the results expected of them:
 - `SPEC_INDEPENDENT_VERIFIER/10`: version 3 with its amendments 1-7 and `SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1`, draft 2 (concepts, definitions and scoped `same_as` under the rules 4; delivery 7). Amendment 7, draft 1 (9 December 2026), adds the rules 5: the occurrence of a repeated quote an observation or a withdrawal names (`quote_at`), and a claim on alternatives (`basis_rule: "any"`);

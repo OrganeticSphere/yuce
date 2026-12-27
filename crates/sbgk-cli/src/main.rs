@@ -26,6 +26,10 @@ mod audit_index;
 mod audit_mcp;
 #[path = "audit_prov.rs"]
 mod audit_prov;
+#[path = "audit_record_read.rs"]
+mod audit_record_read;
+#[path = "audit_snapshot.rs"]
+mod audit_snapshot;
 #[path = "audit_stream.rs"]
 mod audit_stream;
 #[path = "audit_watch.rs"]
@@ -112,6 +116,7 @@ const SWITCHES: &[&str] = &[
     "check",
     "empty-start",
     "exclude-on-failure",
+    "include-withdrawn-text",
 ];
 
 /// The flags each command reads. `parse_args` takes any `--name value`, so a typo such as `--expct` or `--allow-tool` would
@@ -216,6 +221,7 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         "mcp-serve" => &["allow-remote", "listen", "max-connections", "max-message-bytes", "targets", "token", "wal-path"],
         "mcp-bridge" => &["agent-id", "allow-shutdown", "allow-tools", "connect", "connect-timeout-ms", "tier", "token"],
         "mcp" => &["about", "ask", "docs", "max-result-chars", "owner-tools", "questions", "run-id", "select", "wal"],
+        "audit-snapshot" => audit_snapshot::FLAGS,
         "audit-serve" => AUDIT_SERVE_FLAGS,
         "audit-verify" => &["anchored-at", "at-end", "checkpoint", "expect", "key", "trusted-keys", "wal"],
         "keygen" => &["name", "out"],
@@ -233,7 +239,25 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         "audit-cut" => &["at", "bundle", "out", "previous-cut", "records", "seal", "wal"],
         "audit-observation" => &["bundle", "cut", "docs", "out", "seal", "wal"],
         "audit-watch" | "watch" => &["docs", "every-ms", "listen", "note", "wal"],
-        "audit-read" => &["doc-id", "end", "epoch", "from", "key", "limit", "pretty", "record", "required", "since", "start", "to", "unit-status", "wal"],
+        "audit-read" => &[
+            "doc-id",
+            "end",
+            "epoch",
+            "expect-run-id",
+            "expect-wal-head",
+            "from",
+            "include-withdrawn-text",
+            "key",
+            "limit",
+            "pretty",
+            "record",
+            "required",
+            "since",
+            "start",
+            "to",
+            "unit-status",
+            "wal",
+        ],
         "audit-stream" => &[
             "actor",
             "base-ontology",
@@ -282,12 +306,14 @@ struct Args {
     sw: HashSet<String>,
     /// Value flags repeated on the command line (in encounter order), so strict commands can fail closed instead of silently overwriting.
     duplicates: Vec<String>,
+    /// Every --target value, in order, for audit-snapshot.
+    targets: Vec<String>,
     /// The flags a settings file gave (`--settings`): those that start a run are not given again to a run resumed from the same file.
     from_settings: HashSet<String>,
 }
 
 fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
-    let mut a = Args { pos: Vec::new(), kv: HashMap::new(), sw: HashSet::new(), duplicates: Vec::new(), from_settings: HashSet::new() };
+    let mut a = Args { pos: Vec::new(), kv: HashMap::new(), sw: HashSet::new(), duplicates: Vec::new(), targets: Vec::new(), from_settings: HashSet::new() };
     let mut i = 0;
     while i < raw.len() {
         if let Some(rest) = raw[i].strip_prefix("--") {
@@ -298,9 +324,7 @@ fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
                 if SWITCHES.contains(&name) {
                     return Err(format!("--{name} is a switch and takes no value (got --{name}={val})"));
                 }
-                if a.kv.insert(name.to_string(), val.to_string()).is_some() {
-                    a.duplicates.push(name.to_string());
-                }
+                a.insert_value(name, val.to_owned());
             } else if SWITCHES.contains(&rest) {
                 a.sw.insert(rest.to_string());
             } else {
@@ -310,9 +334,7 @@ fn try_parse_args(raw: Vec<String>) -> Result<Args, String> {
                 if v.starts_with("--") {
                     return Err(format!("--{rest} needs a value, not the flag {v}: is --{rest} a switch this build does not know?"));
                 }
-                if a.kv.insert(rest.to_string(), v).is_some() {
-                    a.duplicates.push(rest.to_string());
-                }
+                a.insert_value(rest, v);
             }
         } else {
             a.pos.push(raw[i].clone());
@@ -327,6 +349,15 @@ fn parse_args(raw: Vec<String>) -> Args {
 }
 
 impl Args {
+    fn insert_value(&mut self, key: &str, value: String) {
+        if key == "target" {
+            self.targets.push(value.clone());
+        }
+        if self.kv.insert(key.to_owned(), value).is_some() {
+            self.duplicates.push(key.to_owned());
+        }
+    }
+
     fn get(&self, k: &str) -> Option<&str> {
         self.kv.get(k).map(|s| s.as_str())
     }
@@ -1120,9 +1151,12 @@ Audit server for a team of agents:
   audit-watch   (also: watch) YuCe Live, the page of a journal while a server writes it, on this computer: --wal <run.wal>
                 [--listen 127.0.0.1:7117] [--docs <folder>] [--note <text>]; reads the journal alone, from its start once and then
                 only the frames written since, each checked as audit-verify checks it; prints the address and runs until stopped
+  audit-snapshot --wal <run.wal> [--target <id>]... [--expect-run-id <id>] [--expect-wal-head <64 lower hex>]
+                 [--max-records <n>] [--max-bytes <n>]  one verified journal snapshot, full or targeted. Withdrawn observations stay masked.
+                 Before acting, recheck the run and head with --expect-run-id and --expect-wal-head.
   audit-read    the reading tools over a recorded journal, checked first as audit-verify checks it: audit-read <tool> --wal <run.wal>;
                 tools: status, dependents (--record <id> or --doc-id <id> [--start --end]), active-claims [--doc-id], diff --from <n>
-                [--to <n>], record --record <id>, fallen [--since <n>] (what fell, and on what it stood), withdrawn-anchor (standing claims naming a hash, version, number, code or path only withdrawn text held), coverage [--doc-id]
+                [--to <n>], record --record <id> [--expect-run-id <id>] [--expect-wal-head <hex>] [--include-withdrawn-text] (withdrawn observe text is redacted by default; the journal is not erased), fallen [--since <n>] (what fell, and on what it stood), withdrawn-anchor (standing claims naming a hash, version, number, code or path only withdrawn text held), coverage [--doc-id]
                 [--unit-status <status>] (what each list item, paragraph and table row came to, and the packs of the gap pass);
                 --limit; a point <n> is a number of frames, as a seal's log_size; exit 1 if the journal is refused;
                 and of a journal of 0.3: key --key <key> (the value a key has now: the key of a claim is its subject, its value
@@ -1174,7 +1208,7 @@ Measurement commands used by the benchmark runners:
   emit-batch-directives, frontier
 
 Each command prints one JSON document on stdout. A usage or I/O error is one JSON line on stderr with exit code 2, an unknown
-flag included; verify and audit-verify exit 1 when the check itself fails, and apply when a step is refused, with their report
+flag included; verify, audit-verify and audit-snapshot exit 1 when the check itself fails, and apply when a step is refused, with their report
 on stdout (apply still writes the container of the steps it accepted).
   sbgk --help      this text
   sbgk --version   the version
@@ -1213,6 +1247,9 @@ pub fn main() {
         return;
     }
     let cmd = raw[0].clone();
+    if cmd == "audit-snapshot" {
+        return audit_snapshot::cmd_audit_snapshot(raw[1..].to_vec());
+    }
     let a = parse_args(raw[1..].to_vec());
     if let Some(known) = known_flags(&cmd) {
         let mut given: Vec<&str> = a.kv.keys().chain(a.sw.iter()).map(String::as_str).collect();
@@ -1386,6 +1423,7 @@ mod flag_tests {
             "mcp",
             "audit-serve",
             "audit-verify",
+            "audit-snapshot",
             "audit-read",
             "keygen",
             "audit-sign",
@@ -1425,6 +1463,8 @@ mod flag_tests {
             include_str!("audit_consistency.rs"),
             include_str!("audit_index.rs"),
             include_str!("audit_prov.rs"),
+            include_str!("audit_record_read.rs"),
+            include_str!("audit_snapshot.rs"),
             include_str!("audit_stream.rs"),
             include_str!("audit_cut.rs"),
             include_str!("audit_watch.rs"),
@@ -1480,6 +1520,7 @@ mod flag_tests {
             ("emit-directive", main, "cmd_emit_directive"),
             ("emit-batch-directives", main, "cmd_emit_batch"),
             ("frontier", main, "cmd_frontier"),
+            ("audit-snapshot", include_str!("audit_snapshot.rs"), "cli_args"),
             ("audit-verify", audit, "cmd_audit_verify"),
             ("audit-read", audit, "cmd_audit_read"),
             ("keygen", audit, "cmd_keygen"),

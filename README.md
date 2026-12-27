@@ -2,7 +2,7 @@
 
 **A source your AI agents quoted was withdrawn. Which of their conclusions need re-checking?**
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 YuCe answers that from the record, not by asking a model. Your agents work through it over MCP: it hands each agent one bounded
 task at a time, accepts a quote only when its bytes occur in the source, records which conclusions rest on which quotes, and keeps
@@ -15,6 +15,37 @@ and anyone can check a published journal without a model.
 clients. Deterministic here means that the kernel's answers follow from its inputs and a journal replays to the same roots; two
 runs of a team differ, in their timestamps and in what their models write. An agent sends the text of a quote, not offsets: the
 kernel itself finds its bytes in the section the agent was leased.
+
+## Check a conclusion after a withdrawal (0.3.4)
+
+Run this from a source checkout with YuCe 0.3.4 on your path. The example reads a synthetic journal.
+
+```sh
+yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536
+```
+
+Find the claim whose ID starts with `af21e030ff8d0d42` in `cone_prov.records`. It has `grounded: false`.
+Change `s_post.wal` to `s_pre.wal` and run the same command. The same claim has `grounded: true`.
+A source was withdrawn. The claim needs review, and the earlier record remains in the journal.
+
+* `audit-snapshot/1` returns `active_claims`, `weakened`, `fallen` and `cone_prov` from one verified state.
+  A claim with alternatives can lose one ground and still stand. Only active paths supply quotes to a summary.
+* Repeat `--target` to select records by full ID or unambiguous `@` plus 16 lowercase hex digits. Omitting it requests
+  the full snapshot. Targets restrict `cone_prov`. The lists `active_claims`, `weakened` and `fallen` cover the whole
+  journal and can name other records. For large journals, use `--target`, `--max-records` for the records in the cone
+  and `--max-bytes` for the whole snapshot. An exceeded limit returns `SNAPSHOT_LIMIT_EXCEEDED` without partial data.
+* Before acting, repeat the read with `--expect-run-id` and `--expect-wal-head` from the first reply. Stop on failure,
+  including `HEAD_MISMATCH` or `RUN_ID_MISMATCH`. A successful check cannot lock the journal through an external action.
+* On MCP, call `audit_snapshot` with `targets`, `expect_run_id`, `expect_wal_head`, `max_records` and `max_bytes` as needed.
+  `audit_more` pages belong to the original read. Get a fresh snapshot to check for changes.
+  The [Python client](clients/python/README.md) exposes `snapshot()` and guarded `record()` reads.
+
+For `SUMMARIZE`, cite the active observation IDs shown to the agent. A claim can still have active support through
+other claims. When a summary repeats a version such as `v2.3.1`, citing only an intermediate claim can return
+`NO_EVIDENCE`. Use the displayed observation that contains the identifier.
+
+The snapshot and default record view omit the quote of a withdrawn observation. Withdrawal preserves the original
+journal and cannot remove copies or paraphrases. [Limits and trust boundaries](LIMITATIONS.md).
 
 ## What 0.3 adds
 
@@ -40,9 +71,9 @@ kernel itself finds its bytes in the section the agent was leased.
   `yuce audit-observation` gives every claim three separate axes (support, dispute, time), never merged into one score.
 * **A journal that takes its sources as they come (0.3.0).** `yuce audit-stream` writes a journal one step at a time without a
   server; a source may arrive later, or again in a new version under its name, and is then read again. Under the rules
-  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.3), a claim may also rest on
+  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.4), a claim may also rest on
   other claims.
-* **`yuce-verify` 0.3.3.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
+* **`yuce-verify` 0.3.4.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
   amendment 7), the concept records, consistency proofs, witness cosignatures, a bundle and an observation report, and it
   recomputes the cascade of withdrawals at every seal.
 * **The server through pip.** `pip install organetic-yuce` installs the `yuce` command on Windows, Linux and macOS
@@ -106,7 +137,7 @@ as the server's reading agent. What happens:
 * **The run.** The first start reads the folder and keeps the journal in `my-docs/.yuce/run.wal`, a hidden folder the scan leaves
   out. Every later start resumes the same run, with the documents and the question it started with.
 * **The tools.** Your agent gets the reading agent's tools (`audit_acquire`, `audit_submit`, ...) and your reading tools as the
-  owner: `audit_status`, `audit_active_claims`, `audit_record`, `audit_fallen`, `audit_coverage`, and `audit_withdraw_preview`,
+  owner: `audit_snapshot`, `audit_status`, `audit_active_claims`, `audit_record`, `audit_fallen`, `audit_coverage`, and `audit_withdraw_preview`,
   which shows what a withdrawal would make fall without writing it. Withdrawing text, sealing and closing stay closed to the
   model unless you start the server with `--owner-tools all`.
 * **Long answers.** A long answer comes in parts, because MCP clients cap the size of one tool result.
@@ -274,7 +305,7 @@ The owner joins the same way with the owner's token and its tools:
 
 The bridge adds the token to every message, so the token stays in the bridge's environment and out of the model's prompt.
 It refuses `shutdown` unless started with `--allow-shutdown`, so a worker cannot stop the shared server. The agent calls `audit_acquire`, does what the directive asks, and sends its JSON lines with
-`audit_submit`. The owner's token gives `audit_status`, `audit_leases`, `audit_record`, `audit_dependents`, `audit_active_claims`,
+`audit_submit`. The owner's token gives `audit_snapshot`, `audit_status`, `audit_leases`, `audit_record`, `audit_dependents`, `audit_active_claims`,
 `audit_diff`, `audit_fallen`, `audit_coverage`, `audit_withdraw_preview`, `audit_revoke`, `audit_withdraw_text`, `audit_seal` and
 `audit_close`. The reading tools write nothing; `audit_leases` lists the tasks out now (task id, kind and key of the work, agent,
 milliseconds left) without their text. `audit_status` also moves the run on, so it can write the server's own entries; with
@@ -435,7 +466,7 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
 * `skills/exact-quote-evidence-journal/`: a skill for coding agents (1.0.5) that keeps an evidence journal with
   `yuce audit-stream`, without a server, and writes a report from it.
 * `benchmarks/`: the benchmark runner and its tests, and the open corpus in `benchmarks/corpora/`.
-* `verifier/`: `yuce-verify` 0.3.3, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
+* `verifier/`: `yuce-verify` 0.3.4, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
   consistency proofs and witness cosignatures, a bundle of several journals and the observation report): a standalone
   implementation in TypeScript, written from the open specifications and sharing no code and no dependencies with the kernel,
   with those specifications and their test journals. It runs under Node.js; what has been checked in a browser is in its README.

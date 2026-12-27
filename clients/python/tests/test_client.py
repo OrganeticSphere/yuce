@@ -170,6 +170,25 @@ class Wire(unittest.TestCase):
                                 ("audit_withdraw_text", {"doc_id": "d", "exact_quote": "text"}),
                                 ("audit_withdraw_text", {"doc_id": "d", "exact_quote": "text", "reason_source_id": "notice"})])
 
+    def test_snapshot_wire_distinguishes_omitted_empty_and_zero(self):
+        sent = []
+
+        def script(request):
+            sent.append((request["params"]["name"], request["params"]["arguments"]))
+            return self.reply(request, result={"structuredContent": {"status": "error"}})
+
+        agent = self.agent(script)
+        agent.snapshot()
+        agent.snapshot([], max_bytes=0, max_records=0)
+        agent.record("id")
+        agent.record("id", redact_withdrawn=False)
+        with self.assertRaises(TypeError):
+            agent.snapshot("id")
+        with self.assertRaises(TypeError):
+            agent.record("id", redact_withdrawn=0)
+        self.assertEqual(sent, [("audit_snapshot", {}), ("audit_snapshot", {"targets": [], "max_bytes": 0, "max_records": 0}),
+                                ("audit_record", {"record": "id"}), ("audit_record", {"record": "id", "redact_withdrawn": False})])
+
     def test_bad_arguments_are_refused_before_any_call(self):
         agent = self.agent(lambda r: self.reply(r, result={}))
         with self.assertRaises(ValueError):
@@ -232,11 +251,33 @@ class RealServer(unittest.TestCase):
         preview = owner.preview_withdrawal(quote)
         self.assertEqual((preview["status"], preview["written"], preview["fell"], preview["quotes_gone"]), ("PREVIEW", False, 1, 1))
         self.assertTrue(owner.record(claim)["grounded"], "a preview writes nothing")
+        before = owner.snapshot(iter([claim]))
+        self.assertEqual((before["schema"], before["run_id"]), ("audit-snapshot/1", "client-test"))
+        self.assertTrue(before["verified"] and before["complete"])
+        self.assertIn(owner.record(quote)["id"], before["cone_prov"]["records"])
+        single = owner.snapshot([quote], max_records=1)
+        self.assertEqual(list(single["cone_prov"]["records"]), [owner.record(quote)["id"]])
+        self.assertIn(owner.record(claim)["id"], single["active_claims"])
+        guard = {"expect_run_id": before["run_id"], "expect_wal_head": before["wal_head"]}
+        self.assertEqual(owner.snapshot([claim], **guard), before)
+        self.assertTrue(owner.record(claim, **guard)["grounded"])
         revoked = owner.revoke(quote)
         self.assertEqual((revoked["since"], revoked["fell"]), (preview["since"], preview["fell"]))
         self.assertEqual((revoked["also_revoked"], revoked["fell"], revoked["quotes_gone"]), (0, 1, 1))
         self.assertFalse(owner.record(claim)["grounded"])
         claim_id, quote_id = owner.record(claim)["id"], owner.record(quote)["id"]
+        for result, reason in [(owner.snapshot([claim], **guard), "HEAD_MISMATCH"), (owner.record(claim, **guard), "HEAD_MISMATCH"),
+                               (owner.record(claim, expect_run_id="another"), "RUN_ID_MISMATCH"),
+                               (owner.snapshot(expect_run_id="another"), "RUN_ID_MISMATCH"),
+                               (owner.snapshot(max_records=0), "SNAPSHOT_LIMIT_EXCEEDED"),
+                               (owner.snapshot(max_bytes=0), "SNAPSHOT_LIMIT_EXCEEDED")]:
+            self.assertEqual(set(result), {"status", "error"})
+            self.assertEqual((result["status"], result["error"]["code"]), ("error", reason))
+        after = owner.snapshot([claim_id])
+        self.assertNotEqual(after["wal_head"], before["wal_head"])
+        self.assertNotIn("quote", after["cone_prov"]["records"][quote_id])
+        self.assertNotIn("quote", owner.record(quote))
+        self.assertIn(QUOTE, json.dumps(owner.record(quote, redact_withdrawn=False)))
         report = owner.fallen(revoked["since"])
         self.assertEqual([(r["id"], r["gone"][0]["id"]) for r in report["rows"]], [(claim_id, quote_id)])
         self.assertNotIn(QUOTE, json.dumps(report))
@@ -263,6 +304,10 @@ class RealServer(unittest.TestCase):
         reader, owner = self.connect("reader-2"), self.connect("owner")
         self.assertEqual({t["name"] for t in reader.tools()}, {"audit_acquire", "audit_submit", "audit_renew", "audit_release"})
         self.assertIn("audit_revoke", {t["name"] for t in owner.tools()})
+        self.assertIn("audit_snapshot", {t["name"] for t in owner.tools()})
+        with self.assertRaises(yuce.RpcError) as denied:
+            reader.snapshot()
+        self.assertEqual(denied.exception.code, yuce.FORBIDDEN)
         with self.assertRaises(yuce.RpcError) as caught:
             reader.status()
         self.assertEqual(caught.exception.code, yuce.FORBIDDEN)
@@ -279,7 +324,7 @@ class RealServer(unittest.TestCase):
         self.assertEqual(named - served, set())
         self.assertEqual({t for t in served if t in {"audit_" + n for n in ("acquire", "submit", "renew", "release", "next_card", "submit_ops",
                                                                             "builder_failure", "status", "links", "link_status", "concept_status",
-                                                                            "record", "revoke", "withdraw_text", "seal", "terminal_receipt", "close",
+                                                                            "record", "snapshot", "revoke", "withdraw_text", "seal", "terminal_receipt", "close",
                                                                             "dependents", "active_claims", "diff", "fallen", "withdraw_preview")}} - named, set())
 
 

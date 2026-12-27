@@ -202,9 +202,21 @@ class Client:
         left. It only reads."""
         return self.call("audit_leases")
 
-    def record(self, record: str) -> dict:
-        """One record with its basis and whether it is still grounded."""
-        return self.call("audit_record", record=record)
+    def record(self, record: str, *, expect_run_id: str | None = None, expect_wal_head: str | None = None,
+               redact_withdrawn: bool = True) -> dict:
+        """Read one record at the requested run and head. Only an authenticated owner may opt into withdrawn text."""
+        if not isinstance(redact_withdrawn, bool):
+            raise TypeError("redact_withdrawn must be a boolean")
+        return self.call("audit_record", record=record, **_given(expect_run_id=expect_run_id, expect_wal_head=expect_wal_head,
+                                                                 redact_withdrawn=None if redact_withdrawn else False))
+
+    def snapshot(self, targets: Iterable[str] | None = None, *, expect_run_id: str | None = None,
+                 expect_wal_head: str | None = None, max_records: int | None = None, max_bytes: int | None = None) -> dict:
+        """Read a single verified journal state. None selects the whole journal. A refusal has status 'error' and no data."""
+        if isinstance(targets, (str, bytes)):
+            raise TypeError("pass an iterable of record IDs, for example [record_id]")
+        return self.call("audit_snapshot", **_given(targets=None if targets is None else list(targets), expect_run_id=expect_run_id,
+                                                    expect_wal_head=expect_wal_head, max_records=max_records, max_bytes=max_bytes))
 
     def dependents(self, record: str | None = None, *, doc_id: str | None = None, start: int | None = None, end: int | None = None,
                    limit: int | None = None) -> dict:
