@@ -2,12 +2,18 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+## バイナリ配布版を使う
+
+展開したディレクトリで、Linux と macOS では `./yuce --version`、Windows PowerShell では `.\yuce.exe --version` を実行します。
+日本語・英語・中国語のガイドと[制約](LIMITATIONS.md)はオフラインで読めます。サンプルログ、実行例、他のディレクトリへのリンク先は
+[同じバージョンのソースツリー](https://github.com/OrganeticSphere/yuce)にあります。
+
 ## 根拠の撤回後に結論を再確認する
 
 YuCe は、どの結論がどの引用に依存するかを記録します。根拠が撤回されたら、再確認が必要な結論を追跡できます。
 結論の真偽や、申告されていない依存関係は判定しません。
 
-`organetic-yuce==0.3.4` の `yuce` コマンドを使い、ソースのルートで次の例を実行してください。合成データを使った読み取り専用の例です。
+YuCe 0.3.4 の `yuce` コマンドを PATH に追加し、ソースのルートで次の例を実行してください。合成データを使った読み取り専用の例です。
 
 ```sh
 yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536

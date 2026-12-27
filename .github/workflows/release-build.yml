@@ -58,6 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          docs=(LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md README.ja.md LIMITATIONS.md)
           for t in ${{ matrix.targets }}; do
             if [[ "$t" == "aarch64-apple-darwin" ]]; then
               MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p sbgk-cli --target "$t"
@@ -73,7 +74,7 @@ jobs:
             fi
             name="yuce-${BUILD_NAME}-${t}"
             mkdir -p "dist/$name"
-            cp "target/$t/release/sbgk$ext" "target/$t/release/yuce$ext" LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md "dist/$name/"
+            cp "target/$t/release/sbgk$ext" "target/$t/release/yuce$ext" "${docs[@]}" "dist/$name/"
             # smoke test where the binary runs on this host: the command line answers with its usage
             if [[ "$t" == "x86_64-unknown-linux-gnu" || "$t" == "aarch64-apple-darwin" || "$t" == *windows* ]]; then
               out="$("dist/$name/sbgk$ext" 2>&1 || true)"

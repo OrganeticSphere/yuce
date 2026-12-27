@@ -16,6 +16,12 @@ clients. Deterministic here means that the kernel's answers follow from its inpu
 runs of a team differ, in their timestamps and in what their models write. An agent sends the text of a quote, not offsets: the
 kernel itself finds its bytes in the section the agent was leased.
 
+## Using a binary archive
+
+In the unpacked directory, run `./yuce --version` on Linux or macOS, or `.\yuce.exe --version` in Windows PowerShell.
+The English, Chinese and Japanese guides and [Limitations](LIMITATIONS.md) are available offline. For the sample journals,
+examples and links to other directories, use the [source tree](https://github.com/OrganeticSphere/yuce) for the same version.
+
 ## Check a conclusion after a withdrawal (0.3.4)
 
 Run this from a source checkout with YuCe 0.3.4 on your path. The example reads a synthetic journal.

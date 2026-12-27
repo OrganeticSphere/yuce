@@ -1,6 +1,6 @@
 # Limitations
 
-What YuCe 0.1 does not do, does not show, or does at a cost.
+Scope and limits of YuCe 0.3.4. Historical measurements and compatibility notes identify the versions they describe.
 
 ## Reading a single journal state (0.3.4)
 
@@ -408,18 +408,19 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
 * **The dynamic ontology** (`--ontology-revisions`, `--ontology-review`): concepts that grow and are revised during a run.
 * **The withdrawn-name notice** (`--withdrawn-anchor`): measured on the recorded runs, where it finds none.
 
-## Not in 0.1
+## Client, settings and transport
 
 * The Python client ([clients/python](clients/python)) is a thin client of the server's tools, with no model or loop of its own. It
   installs as `organetic-yuce`: the name `yuce` on PyPI belongs to an unrelated project.
-* Settings as a file and a page to edit them are planned for 0.2. Agents of any model joining and leaving with their own profile
-  come later, with rights per agent.
-* TLS: the servers listen on loopback by default and have no TLS. See [SECURITY.md](SECURITY.md).
+* `yuce audit-serve --settings settings.json` resolves relative paths from the settings file's directory.
+  The source tree includes an [example](examples/settings/).
+* The servers listen on loopback by default and have no built-in TLS. See [SECURITY.md](SECURITY.md) in the source tree.
 
 ## Platforms
 
-* CI builds and tests on Linux at every push and on Windows on a manual run, done before each release. Release binaries are built for Linux x86_64, Windows x86_64 and macOS (arm64,
-  x86_64); the Linux, Windows and macOS arm64 binaries are started once in the build, the macOS x86_64 one is not.
+* Manual CI runs the test suite on Linux and Windows. The release workflow also builds for macOS on Apple Silicon
+  and Intel. It checks that `sbgk` starts on Linux x86_64, Windows x86_64 and macOS arm64. It cross-compiles the
+  macOS x86_64 binaries without running them.
 * The published runs were made on Windows x86_64.
-* The Linux binary needs glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9). Binaries and tags are not signed; the SHA-256 sums
-  sit in the same release as the files.
+* The native Linux x86_64 binaries require glibc 2.34 or later. The bundled Python wheel for Linux targets glibc 2.35 or later.
+* Binaries and tags are unsigned. The SHA-256 sums are published alongside the files.

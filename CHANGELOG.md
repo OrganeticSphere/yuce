@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.4 (release candidate)
+## 0.3.4 (2026-12-27)
 
 * **Read the evidence for a decision in one call.** `yuce audit-snapshot` and the MCP tool `audit_snapshot` report
   active, weakened and fallen claims with their recorded grounds at one verified journal head. Select targets, limit the number of
@@ -13,6 +13,8 @@
 * **Python and independent verification.** `Client.snapshot()` and guarded `Client.record()` reads are available in
   `organetic-yuce` 0.3.4. `yuce-verify` 0.3.4 still verifies journals against `SPEC_INDEPENDENT_VERIFIER/10`.
   The snapshot is a read view. The journal format and the default rules `r2r-audit-rules/5` are unchanged.
+* **Offline documentation.** The native archives for Linux, macOS and Windows now include the Chinese and Japanese
+  guides and [Limitations](LIMITATIONS.md) alongside the English README.
 
 ## 0.3.3 (2026-12-21)
 

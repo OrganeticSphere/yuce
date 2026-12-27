@@ -16,6 +16,11 @@ YuCe 处理的是后半段：**某条证据被撤回后，哪些已被接受的�
 
 内核用 Rust 编写，本身不调用任何模型。任何模型驱动的智能体都可以作为 MCP 客户端接入。
 
+## 使用二进制发行包
+
+解压后进入该目录，在 Linux 或 macOS 上运行 `./yuce --version`，在 Windows PowerShell 中运行 `.\yuce.exe --version`。
+包内的中、英、日文指南和[适用范围](LIMITATIONS.md)均可离线阅读。示例日志、示例程序和指向其他目录的链接请参阅[同一版本的源码](https://github.com/OrganeticSphere/yuce)。
+
 ## 撤回证据后复核结论（0.3.4）
 
 在源码根目录运行以下命令。请先确保命令行能找到 YuCe 0.3.4。示例使用合成日志。
