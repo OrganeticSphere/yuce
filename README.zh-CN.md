@@ -2,7 +2,7 @@
 
 **面向 AI 智能体团队的确定性证据控制内核。**
 
-[English README](README.md)
+[English README](README.md) · [日本語](README.ja.md)
 
 ## 它解决什么问题
 
@@ -16,14 +16,38 @@ YuCe 处理的是后半段：**某条证据被撤回后，哪些已被接受的�
 
 内核用 Rust 编写，本身不调用任何模型。任何模型驱动的智能体都可以作为 MCP 客户端接入。
 
+## 使用二进制发行包
+
+解压后进入该目录，在 Linux 或 macOS 上运行 `./yuce --version`，在 Windows PowerShell 中运行 `.\yuce.exe --version`。
+包内的中、英、日文指南和[适用范围](LIMITATIONS.md)均可离线阅读。示例日志、示例程序和指向其他目录的链接请参阅[同一版本的源码](https://github.com/OrganeticSphere/yuce)。
+
+## 撤回证据后复核结论（0.3.4）
+
+在源码根目录运行以下命令。请先确保命令行能找到 YuCe 0.3.4。示例使用合成日志。
+
+```sh
+yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536
+```
+
+在 `cone_prov.records` 中找到 ID 以 `af21e030ff8d0d42` 开头的结论。此时 `grounded: false`。把文件名换成 `s_pre.wal` 后再次执行，原来的结论显示 `grounded: true`。依据被撤回，结论需要复核，历史记录仍然保留。
+
+- `audit-snapshot/1` 从同一个经过核验的日志状态返回 `active_claims`、`weakened`、`fallen` 和 `cone_prov`。有备选依据的结论失去一项依据后仍可能成立。摘要只沿有效路径引用原文。
+- `--target` 可重复使用，接受完整 ID，或 `@` 加 16 位无歧义的小写十六进制前缀。省略时读取完整快照。大型日志建议指定目标并设置 `--max-records` 和 `--max-bytes`。超限时返回 `SNAPSHOT_LIMIT_EXCEEDED`，不返回部分数据。目标只限定 `cone_prov`。`--max-records` 限制其中的记录数，`--max-bytes` 限制整个快照。`active_claims`、`weakened` 和 `fallen` 覆盖整份日志，可能包含其他记录的 ID。
+- 执行动作前，把上次返回的值传给 `--expect-run-id` 和 `--expect-wal-head` 重新读取。出现 `HEAD_MISMATCH`、`RUN_ID_MISMATCH` 或其他错误时应停止操作。复核成功后到外部动作执行前，日志仍可能变化。
+- MCP 工具 `audit_snapshot` 可传入 `targets`、`expect_run_id`、`expect_wal_head`、`max_records` 和 `max_bytes`。`audit_more` 读取原快照的后续页面。要确认最新状态，请重新请求快照。[Python 客户端](clients/python/README.md) 提供 `snapshot()` 和支持上述一致性检查的 `record()`。
+
+执行 `SUMMARIZE` 时，请直接引用任务中显示的有效观察记录 ID。结论可以通过其他结论获得支持，但摘要包含 `v2.3.1` 等版本号时，只引用中间结论可能返回 `NO_EVIDENCE`。应引用包含该标识符的原文观察记录。
+
+快照和默认单条读取均隐藏已撤回观察记录的引文。原始日志、副本和转述仍可能包含原文。详见[适用范围](LIMITATIONS.md)。
+
 ## 0.3 新增
 
 - **重复引用的定点、备选依据与批量流式写入（0.3.3）。** 在 0.3.3 默认启用的规则 `r2r-audit-rules/5` 下，观察记录和文本撤回可以用字节偏移（`quote_at`）指定重复文本中的某一次出现而不影响其余位置；结论可以声明 `basis_rule: "any"`（至少两条依据），只要仍有一条依据有效就继续成立，并把失效的备选依据标为 `weakened`。`yuce audit-stream batch` 可在单进程内批量写入多步流式指令而无需逐步重放日志，内核采用 256 分片写时复制（CoW）状态结构消除长日志写入的二次方复制开销；编程智能体技能 `skills/exact-quote-evidence-journal` 升级至 `1.0.5`。
 - **带作用范围的概念（0.3.2）。** 在规则 `r2r-audit-rules/4` 下，日志可以接收 `concept`、`definition` 和 `same_as` 记录；结论可以标明它所谈的概念，每个概念带有作用范围（具名的轴，例如器官或细胞系）和极性：`asserted`、`negated` 或 `excluded`。内核只比较写入者写下的内容，不阅读文本：除非两条结论都在同一作用范围内把该概念标为 `asserted`，否则它们之间的 `same_as` 会被拒绝。概念记录目前不决定任何事：`same_as` 只是一条会成立或失效的记录，不会在撤回的级联中把结论合并。
 - **后来的封印延续先前的封印（0.3.2）。** `yuce audit-consistency` 按 RFC 6962 / RFC 9162 证明后一个封印的树延续了前一个封印的树，`yuce audit-consistency-verify` 无需日志即可核验该证明。`yuce audit-checkpoint` 把封印写成 C2SP `tlog-checkpoint`，`yuce audit-witness-verify` 用你信任的密钥核验见证者在其上的联署（`tlog-cosignature`，Ed25519）。它保护的是把先前封印保存在写入者无法触及之处的接收方；内核本身不运行见证服务。
 - **多份日志的切面与观察报告（0.3.1）。** 多方各自保存日志；`yuce audit-cut` 在指定的封印处把它们连同彼此之间的导出绑定在一起，接收方可以离线核验整个包。`yuce audit-observation` 为每条结论给出三条相互独立的轴（依据、争议、时间），从不合并为一个分数。
-- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起引入；0.3.3 中仍可用 `--rules r2r-audit-rules/4` 选择）下，结论也可以依据其他结论。
-- **`yuce-verify` 0.3.3。** 独立核验器检查以上全部内容：`r2r-audit-rules/5`（`quote_at` 与 `basis_rule: "any"`，修正案 7）、概念记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
+- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起引入；0.3.4 中仍可用 `--rules r2r-audit-rules/4` 选择）下，结论也可以依据其他结论。
+- **`yuce-verify` 0.3.4。** 独立核验器检查以上全部内容：`r2r-audit-rules/5`（`quote_at` 与 `basis_rule: "any"`，修正案 7）、概念记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
 - **通过 pip 安装服务器。** `pip install organetic-yuce` 在 Windows、Linux 和 macOS 上安装 `yuce` 命令（见[快速开始](#快速开始)）。
 
 0.2 带来的功能仍然保留：什么失去了依据及原因（`yuce audit-read fallen`）、单条结论的凭证（`yuce audit-proof`、`yuce audit-proof-verify`）、文档的覆盖情况（`yuce audit-read coverage`）、日志旁的 SQLite 索引（`yuce audit-index`），以及 W3C PROV-O 来源记录（`yuce audit-prov`）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，限制见 [LIMITATIONS.md](LIMITATIONS.md)。

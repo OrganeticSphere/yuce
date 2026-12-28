@@ -683,7 +683,7 @@ impl Dispatcher {
             (Target::Records { records, kind: RecordRequest::FindLinkBasis { link } }, _) => {
                 let rel = s.link(link).map(|l| l.rel).unwrap_or_default();
                 let cone_recs = self.cone(s, f, records);
-                let cone: Vec<String> = cone_recs.iter().map(rec_line).collect();
+                let cone: Vec<String> = cone_recs.iter().map(|r| f.active_line(s, r, "")).collect();
                 let terms: Vec<String> =
                     records.iter().filter_map(|r| s.record(r)).flat_map(|r| r.terms).chain(cone_recs.iter().filter_map(|r| r.quote.clone())).collect();
                 let ask = format!(

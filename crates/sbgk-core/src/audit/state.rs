@@ -3090,6 +3090,23 @@ impl AuditState {
     pub fn support_map(&self) -> BTreeMap<RecordId, (bool, bool)> {
         self.core.support_flags().sorted()
     }
+    /// Read-only: acceptance basis recorded when a link was accepted (`set_link_status`), if any.
+    pub(crate) fn link_acceptance_basis(&self, id: &LinkId) -> Option<&[RecordId]> {
+        self.core.data.acceptance_basis.get(id).map(Vec::as_slice)
+    }
+    /// Borrow link keys for this epoch only. A decision remains explicit even with an empty acceptance basis.
+    pub(super) fn link_status_decisions(&self) -> impl Iterator<Item = &str> {
+        self.core.data.decisions.iter().filter(|d| d.get("op").and_then(Value::as_str) == Some("link_status")).filter_map(|d| d.get("link")?.as_str())
+    }
+    /// Read-only: proof-admissibility map computed in one deterministic ordered pass (`effective_links` / `set_link_status`).
+    pub(crate) fn proof_admissible_map(&self) -> BTreeMap<RecordId, bool> {
+        self.core.proof_admissibility(&self.core.structural_grounding()).sorted()
+    }
+    /// Read-only: whether this journal uses historical `r2r-audit-genesis/1` exact-span withdrawal semantics
+    /// (`withdrawal_closes_bytes == false`), where revoking a narrower quote leaves overlapping wider quotes standing.
+    pub(crate) fn is_exact_span_genesis(&self) -> bool {
+        !self.core.data.withdrawal_closes_bytes
+    }
     /// Read-only: `quality::stale::suspects`, kept like the support flags until the next command (01.11.2026 measurement: 69-103 ms
     /// of each 80-120 ms task acquire at the end of a live run, computed again by every poll of a waiting agent on an unchanged state).
     pub fn stale_suspects(&self) -> Vec<RecordId> {

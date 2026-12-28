@@ -282,11 +282,9 @@ pub fn dependents(s: &AuditState, target: &Target, limit: Option<usize>) -> Valu
     out
 }
 
-/// The standing quotes under a record, in record order: its cone's observations that stand.
-fn standing_quotes(s: &AuditState, id: RecordId) -> Vec<RecordView> {
-    let mut quotes: Vec<RecordView> = pairs::cone(s, &[id]).into_iter().filter(|r| r.kind == RecordKind::Observe && s.is_grounded(&r.id)).collect();
-    quotes.sort_by_key(|r| r.seq);
-    quotes
+/// Only observations on a continuously grounded path count as a standing claim's sources.
+pub(super) fn standing_quotes(s: &AuditState, id: RecordId) -> Vec<RecordView> {
+    pairs::active_grounded_cone(s, &[id], usize::MAX, |i| s.is_grounded(i)).into_iter().filter(|r| r.kind == RecordKind::Observe).collect()
 }
 
 fn documents(quotes: &[RecordView]) -> BTreeSet<String> {
@@ -595,7 +593,12 @@ pub fn fallen(s: &AuditState, at: usize, since: Option<&Snapshot>, limit: Option
         let causes = first_causes(&ungrounded, &index, r.id);
         let gone_quotes: Vec<Value> = causes.iter().map(|g| gone_json(s, *g)).collect();
         let away: BTreeSet<String> = gone_quotes.iter().filter_map(|g| g["doc_id"].as_str().map(str::to_string)).collect();
-        let kept = if r.kind == "done" { Vec::new() } else { standing_quotes(s, r.id) };
+        // A fallen root has no live path. Its historical sources remain useful to explain and repair the loss.
+        let kept = if r.kind == "done" {
+            Vec::new()
+        } else {
+            pairs::cone(s, &[r.id]).into_iter().filter(|r| r.kind == RecordKind::Observe && s.is_grounded(&r.id)).collect()
+        };
         let standing_json: Vec<Value> = kept
             .iter()
             .map(|q| {

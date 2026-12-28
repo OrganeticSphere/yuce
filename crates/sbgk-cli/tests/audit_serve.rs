@@ -235,8 +235,8 @@ fn rights_come_from_the_subject_token_on_every_method() {
     let mut own = Client::connect(server.port, OWN);
     assert_eq!(
         own.tools().len(),
-        22,
-        "nine tools of 0.1, the four reading tools of 0.2, audit_seal and the coverage of 0.2.1, the preview of 0.2.2, audit_leases, and the five of 0.3.0: audit_key, audit_keys, audit_context, audit_put_document, audit_checkpoint"
+        23,
+        "audit_snapshot plus nine tools of 0.1, the four reading tools of 0.2, audit_seal and the coverage of 0.2.1, the preview of 0.2.2, audit_leases, and the five of 0.3.0: audit_key, audit_keys, audit_context, audit_put_document, audit_checkpoint"
     );
     assert_eq!(own.call("audit_acquire", json!({}))["code"], -32003, "roles do not stack");
 
@@ -343,7 +343,17 @@ fn a_run_completes_on_the_wire_and_resumes_from_the_journal_after_a_kill() {
     assert_eq!((observe["kind"].as_str(), observe["grounded"].as_bool()), (Some("observe"), Some(true)), "{observe}");
     assert_eq!(w1.call("audit_revoke", json!({"record": observe["id"]}))["code"], -32003, "only the owner withdraws a source");
     assert_eq!(own.call("audit_revoke", json!({"record": observe["short"]}))["status"], "REVOKED");
-    assert_eq!(own.call("audit_record", json!({"record": observe["id"]}))["grounded"], false);
+    // 0.3.4 default: ungrounded observe text is redacted; WAL is not erased and personal owner opt-in restores raw text
+    let after_default = own.call("audit_record", json!({"record": observe["id"]}));
+    assert_eq!((after_default["grounded"].as_bool(), after_default["quote_redacted"].as_bool()), (Some(false), Some(true)), "{after_default}");
+    assert!(after_default.get("quote").is_none(), "default audit_record omits quote on withdrawn observe: {after_default}");
+    assert!(!after_default["body"].to_string().contains(observe["quote"].as_str().unwrap()), "closed body omits withdrawn text: {after_default}");
+    let after_raw = own.call("audit_record", json!({"record": observe["id"], "redact_withdrawn": false}));
+    assert_eq!(
+        (after_raw["grounded"].as_bool(), after_raw["quote_redacted"].as_bool(), after_raw["quote"].as_str()),
+        (Some(false), Some(false), observe["quote"].as_str()),
+        "{after_raw}"
+    );
     assert_eq!(own.call("audit_terminal_receipt", json!({}))["status"], "NOT_COMPLETE");
     let again = w1.call("audit_acquire", json!({}));
     assert_eq!((again["kind"].as_str(), again["key"].as_str()), (Some("SUMMARIZE"), Some("rq:RQ1")), "{again}");
@@ -2488,10 +2498,13 @@ fn the_reading_tools_leave_the_dispatchers_pending_entries_to_the_calls_that_coo
         assert!(answer.get("code").is_none(), "{tool}: {answer}");
         assert_eq!(std::fs::read(&wal).unwrap(), before, "{tool} writes nothing, not even what the dispatcher keeps pending");
     }
-    // a refused read writes nothing either
+    // a refused read writes nothing either (both target-resolution and argument-type refusals)
     let unknown = owner.call("audit_record", json!({"record": "nothing"}));
-    assert_eq!(unknown["code"], "BAD_ARGUMENT", "{unknown}");
+    assert_eq!((unknown["status"].as_str(), unknown["error"]["code"].as_str()), (Some("error"), Some("BAD_TARGET_IDENTIFIER")), "{unknown}");
     assert_eq!(std::fs::read(&wal).unwrap(), before, "audit_record writes nothing, not even what the dispatcher keeps pending");
+    let bad = owner.call("audit_record", json!({"record": 7}));
+    assert_eq!((bad["status"].as_str(), bad["error"]["code"].as_str()), (Some("error"), Some("BAD_ARGUMENT")), "{bad}");
+    assert_eq!(std::fs::read(&wal).unwrap(), before, "audit_record bad argument writes nothing either");
     // the status coordinates: it writes what is pending
     let status = owner.call("audit_status", json!({}));
     let (elapsed, still_waiting) = (started.elapsed(), !waiting.is_finished());
@@ -3542,4 +3555,116 @@ fn mcp_submit_and_withdraw_filter_candidate_spans_while_wal_remains_canonical() 
     assert!(ver.status.success(), "audit-verify failed: {}", String::from_utf8_lossy(&ver.stdout));
     let rd = Command::new(BIN).args(["audit-read", "status", "--wal", &wal]).output().unwrap();
     assert!(rd.status.success(), "audit-read failed: {}", String::from_utf8_lossy(&rd.stdout));
+}
+
+fn snapshot_cli(fx: &Fixture, flags: &[&str], exit: i32) -> Value {
+    let r = Command::new(env!("CARGO_BIN_EXE_yuce")).args(["audit-snapshot", "--wal", &fx.p("run.wal")]).args(flags).output().unwrap();
+    assert_eq!(r.status.code(), Some(exit), "{r:?}");
+    let (out, empty) = if exit == 2 { (&r.stderr, &r.stdout) } else { (&r.stdout, &r.stderr) };
+    assert!(empty.is_empty(), "{r:?}");
+    serde_json::from_slice(out).unwrap()
+}
+
+fn assert_snapshot_error(v: &Value, code: &str) {
+    assert_eq!(v["status"], "error", "{v}");
+    assert_eq!(v["error"]["code"], code, "{v}");
+    assert!(v["error"]["message"].is_string());
+    assert_eq!(v.as_object().unwrap().len(), 2);
+    assert_eq!(v["error"].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn snapshot_reads_one_epoch_on_the_wire_and_on_disk() {
+    let fx = Fixture::new("snapshot");
+    let server = Server::start(&fx.args(true));
+    let mut owner = Client::connect(server.port, OWN);
+    let mut agent = Client::connect(server.port, W1);
+    assert!(owner.tools().iter().any(|s| s == "audit_snapshot"));
+    assert_eq!(agent.call("audit_snapshot", json!({}))["code"], -32003);
+    let t = agent.call("audit_acquire", json!({}));
+    let accepted = agent.call("audit_submit", json!({"task_id":t["task_id"],"lines":answer(&t)}));
+    assert_eq!(accepted["status"], "COMMITTED");
+    let before = std::fs::read(fx.p("run.wal")).unwrap();
+    let pre = owner.call("audit_snapshot", json!({}));
+    assert_eq!(pre["schema"], "audit-snapshot/1");
+    assert_eq!(pre["run_id"], "wire-run");
+    assert_eq!(pre["verified"], true);
+    assert_eq!(pre["complete"], true);
+    assert_eq!(pre, snapshot_cli(&fx, &[], 0));
+    assert_eq!(pre, owner.call("audit_snapshot", json!({"targets":null})));
+    let records = pre["cone_prov"]["records"].as_object().unwrap();
+    let obs = records.iter().find(|(_, r)| r["kind"] == "observe").unwrap().0;
+    let claim = records.iter().find(|(_, r)| r["kind"] == "claim").unwrap().0;
+    let head = pre["wal_head"].as_str().unwrap();
+    let short = format!("@{}", &claim[..16]);
+    // If the CLI silently dropped the first target, only the observation would remain.
+    let selected = snapshot_cli(&fx, &["--target", &short, &format!("--target={obs}"), "--expect-run-id=wire-run", "--expect-wal-head", head], 0);
+    assert_eq!(selected, owner.call("audit_snapshot", json!({"targets":[short, obs], "expect_run_id":"wire-run", "expect_wal_head":head})));
+    assert!(selected["cone_prov"]["records"][claim].is_object());
+    let bytes = serde_json::to_vec(&pre).unwrap().len();
+    assert_eq!(pre, owner.call("audit_snapshot", json!({"max_records":records.len(),"max_bytes":bytes})));
+    assert_snapshot_error(&snapshot_cli(&fx, &["--max-bytes", &(bytes - 1).to_string()], 1), "SNAPSHOT_LIMIT_EXCEEDED");
+    assert_snapshot_error(&owner.call("audit_snapshot", json!({"max_records":0})), "SNAPSHOT_LIMIT_EXCEEDED");
+    assert_eq!(before, std::fs::read(fx.p("run.wal")).unwrap());
+    assert_eq!(owner.call("audit_revoke", json!({"record":obs}))["status"], "REVOKED");
+    let report = owner.call("audit_fallen", json!({}));
+    assert!(report["not_erased"].as_str().unwrap().contains("hide it by default"));
+    let post = owner.call("audit_snapshot", json!({}));
+    assert_eq!(post, snapshot_cli(&fx, &[], 0));
+    assert_ne!(post["wal_head"], head);
+    let removed = &post["cone_prov"]["records"][obs];
+    assert_eq!(removed["grounded"], false);
+    assert!(removed.get("exact_quote").is_none());
+    let stale = owner.call("audit_snapshot", json!({"expect_wal_head":head,"targets":["bad"]}));
+    assert_snapshot_error(&stale, "HEAD_MISMATCH");
+    assert_eq!(stale, snapshot_cli(&fx, &["--expect-wal-head", head, "--target", "bad"], 1));
+    assert!(!stale.to_string().contains(post["wal_head"].as_str().unwrap()));
+    drop(server);
+    assert_eq!(post, snapshot_cli(&fx, &[], 0));
+    std::fs::OpenOptions::new().append(true).open(fx.p("run.wal")).unwrap().write_all(b"{").unwrap();
+    assert_snapshot_error(&snapshot_cli(&fx, &[], 1), "TORN_WAL_TAIL");
+    std::fs::write(fx.p("run.wal"), b"{}\n").unwrap();
+    assert_snapshot_error(&snapshot_cli(&fx, &[], 1), "WAL_VERIFICATION_FAILED");
+}
+
+#[test]
+fn snapshot_rejects_bad_options_without_record_fields() {
+    let fx = Fixture::new("snapshot_args");
+    let server = Server::start(&fx.args(true));
+    let mut owner = Client::connect(server.port, OWN);
+    let reader = Client::raw(server.port).call("audit_snapshot", json!({"auth_token":OWN}));
+    assert_eq!(reader["schema"], "audit-snapshot/1");
+    let invalid = owner.rpc("tools/call", json!({"name":"audit_record","arguments":{"record":"test", "compact":true}}));
+    let detail = &invalid["result"]["structuredContent"];
+    assert_snapshot_error(detail, "BAD_ARGUMENT");
+    assert_eq!(invalid["result"]["content"][0]["text"], detail.to_string());
+
+    for args in [
+        json!({"redact_withdrawn":false}),
+        json!({"redact_withdrawn":true}),
+        json!({"compact":true}),
+        json!({"targets":[null]}),
+        json!({"max_bytes": -1}),
+        json!({"max_records": 2.5}),
+        json!({"expect_wal_head":"A".repeat(64)}),
+        json!({"expect_run_id":null}),
+        json!([]),
+    ] {
+        let rpc = owner.rpc("tools/call", json!({"name":"audit_snapshot","arguments":args}));
+        let r = &rpc["result"];
+        assert_eq!(r["isError"], true, "{rpc}");
+        assert_snapshot_error(&r["structuredContent"], "BAD_ARGUMENT");
+        assert_eq!(r["content"][0]["text"], r["structuredContent"].to_string());
+    }
+    for flags in [&["--wal", "second"][..], &["--include-withdrawn-text"], &["--expect-wal-head", "00"], &["--max-records", "-1"], &["--target"], &["extra"]] {
+        assert_snapshot_error(&snapshot_cli(&fx, flags, 2), "BAD_ARGUMENT");
+    }
+    for (args, code) in [
+        (json!({"expect_run_id":"wrong","expect_wal_head":"0".repeat(64)}), "RUN_ID_MISMATCH"),
+        (json!({"targets":[]}), "BAD_TARGET_IDENTIFIER"),
+        (json!({"targets":["@@0123456789abcdef"]}), "BAD_TARGET_IDENTIFIER"),
+        (json!({"targets":["0".repeat(64)]}), "UNKNOWN_TARGET_RECORD"),
+    ] {
+        assert_snapshot_error(&owner.call("audit_snapshot", args), code);
+    }
 }

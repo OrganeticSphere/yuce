@@ -1,6 +1,29 @@
 # Limitations
 
-What YuCe 0.1 does not do, does not show, or does at a cost.
+Scope and limits of YuCe 0.3.4. Historical measurements and compatibility notes identify the versions they describe.
+
+## Reading a single journal state (0.3.4)
+
+* A verified snapshot describes the recorded state of one journal. An external source can change without an event reaching
+  the journal. The application decides when to check a source again, who may withdraw it and how to act on the result.
+  A lost ground calls for review. The historical decision remains recorded.
+* Targets restrict `cone_prov` and may pull in many linked records. `active_claims`, `weakened` and `fallen` retain
+  journal-wide information. Enforce access control before sharing any part of the response. For large journals use
+  `--target`, `--max-records` for the cone and `--max-bytes` for the whole snapshot. File verification can still
+  require a full replay.
+* Check `run_id` and `wal_head` again before acting. A successful read holds no lock across an external action.
+  Pages served by `audit_more` still describe the original response.
+* A withdrawn observation loses its quote in a snapshot and in a default record read. A journal, an earlier response,
+  other exports and paraphrases can still reveal the text. Keep them under the same access controls as the source.
+* A summary can rely on a chain of claims when its active paths lead to the observations in the assigned window.
+  A reference to a withdrawn observation or a path through a fallen intermediate claim cannot supply that support.
+  A literal quotation alone does not prove that a conclusion follows from it.
+* When writing a `SUMMARIZE` answer, use the shown observation IDs in `based_on`. The identifier check examines
+  directly cited quotes. Under rules 5 a claim grounded through another claim can count towards report coverage,
+  yet fail with `NO_EVIDENCE` if a version number occurs only in an indirect quote. For example, if the source
+  says "Protocol v2.3.1 uses JSON-RPC 2.0.", cite the displayed observation containing those values directly.
+  If a value is missing from the available evidence, leave it unresolved. Do not generalize the support rules
+  for claims to relation lines or to older rule versions.
 
 ## What the kernel checks, and what it does not
 
@@ -236,7 +259,7 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
   of rules 4: a withdrawal without a reason is accepted there. The Python client sends it when it is given (`revoke` and
   `withdraw_text`, `reason_source_id`, from 0.3.1). What tells a planned change from a withdrawal is the relation `supersedes`,
   not the reason.
-* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.3 checks the bytes of a journal of rules
+* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.4 checks the bytes of a journal of rules
   3, 4 or 5 (levels J0 to J3, `SPEC_INDEPENDENT_VERIFIER/10`) and recomputes the status rows and the dependency pairs at every seal
   (J4a); it does not judge the reason of a withdrawal, the meaning of a claim or a context checkpoint. `yuce-verify` 0.2.1 refuses a
   journal of rules 4 at J2, and `yuce-verify` 0.3.2 refuses a journal of rules 5 at J2 (`GENESIS_FORMAT`): neither knows a newer
@@ -385,18 +408,19 @@ What YuCe 0.1 does not do, does not show, or does at a cost.
 * **The dynamic ontology** (`--ontology-revisions`, `--ontology-review`): concepts that grow and are revised during a run.
 * **The withdrawn-name notice** (`--withdrawn-anchor`): measured on the recorded runs, where it finds none.
 
-## Not in 0.1
+## Client, settings and transport
 
 * The Python client ([clients/python](clients/python)) is a thin client of the server's tools, with no model or loop of its own. It
   installs as `organetic-yuce`: the name `yuce` on PyPI belongs to an unrelated project.
-* Settings as a file and a page to edit them are planned for 0.2. Agents of any model joining and leaving with their own profile
-  come later, with rights per agent.
-* TLS: the servers listen on loopback by default and have no TLS. See [SECURITY.md](SECURITY.md).
+* `yuce audit-serve --settings settings.json` resolves relative paths from the settings file's directory.
+  The source tree includes an [example](examples/settings/).
+* The servers listen on loopback by default and have no built-in TLS. See [SECURITY.md](SECURITY.md) in the source tree.
 
 ## Platforms
 
-* CI builds and tests on Linux at every push and on Windows on a manual run, done before each release. Release binaries are built for Linux x86_64, Windows x86_64 and macOS (arm64,
-  x86_64); the Linux, Windows and macOS arm64 binaries are started once in the build, the macOS x86_64 one is not.
+* Manual CI runs the test suite on Linux and Windows. The release workflow also builds for macOS on Apple Silicon
+  and Intel. It checks that `sbgk` starts on Linux x86_64, Windows x86_64 and macOS arm64. It cross-compiles the
+  macOS x86_64 binaries without running them.
 * The published runs were made on Windows x86_64.
-* The Linux binary needs glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9). Binaries and tags are not signed; the SHA-256 sums
-  sit in the same release as the files.
+* The native Linux x86_64 binaries require glibc 2.34 or later. The bundled Python wheel for Linux targets glibc 2.35 or later.
+* Binaries and tags are unsigned. The SHA-256 sums are published alongside the files.

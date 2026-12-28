@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.4 (2026-12-28)
+
+* **Read the evidence for a decision in one call.** `yuce audit-snapshot` and the MCP tool `audit_snapshot` report
+  active, weakened and fallen claims with their recorded grounds at one verified journal head. Select targets, limit the number of
+  provenance records and bound the whole response in bytes. A failed read returns no partial snapshot.
+* **Check again before acting.** Snapshots and `audit_record` accept the expected run and journal head. A changed head
+  refuses the read. Withdrawn observations have no quote in a snapshot or a default record read.
+* **Follow active support in summaries.** A surviving alternative can still support a claim. A path through a fallen
+  intermediate claim no longer supplies its quotes. When an earlier answer loses support, the dispatcher can request
+  the missing evidence while keeping supported answers.
+* **Python and independent verification.** `Client.snapshot()` and guarded `Client.record()` reads are available in
+  `organetic-yuce` 0.3.4. `yuce-verify` 0.3.4 still verifies journals against `SPEC_INDEPENDENT_VERIFIER/10`.
+  The snapshot is a read view. The journal format and the default rules `r2r-audit-rules/5` are unchanged.
+* **Offline documentation.** The native archives for Linux, macOS and Windows now include the Chinese and Japanese
+  guides and [Limitations](LIMITATIONS.md) alongside the English README.
+
 ## 0.3.3 (2026-12-21)
 
 * **The rules `r2r-audit-rules/5`, the rules of a new journal.** Two limits found on outside data (ChronoMedKG 2.5) are

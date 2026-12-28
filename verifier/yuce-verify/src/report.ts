@@ -4,7 +4,7 @@
 import { fromPlain, jcs } from "./json.ts";
 
 export const VERIFIER_NAME = "yuce-verify";
-export const VERIFIER_VERSION = "0.3.3";
+export const VERIFIER_VERSION = "0.3.4";
 /** SPEC v3 with amendments 1 ... 7 and SPEC_CONCEPTS_AND_SCOPED_SAME_AS_v1 (the "Identifier" of amendment 7). */
 export const SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/10";
 

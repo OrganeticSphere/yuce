@@ -33,3 +33,5 @@ benchmarks/test_exp11a_native.py export-ignore
 benchmarks/test_exp12_tiered.py export-ignore
 benchmarks/sbgk_bench/exp11a_native.py export-ignore
 benchmarks/sbgk_bench/exp12_tiered.py export-ignore
+# The portable snapshot oracle is pinned byte for byte.
+crates/sbgk-core/tests/data/audit_snapshot_reg05/two_slices_portable_oracle_v1.json -text

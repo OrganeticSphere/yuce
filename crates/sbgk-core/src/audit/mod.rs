@@ -32,6 +32,7 @@ pub mod read;
 pub mod records;
 pub mod s0;
 pub mod sign;
+pub mod snapshot;
 pub mod sources;
 pub mod state;
 pub mod trees;

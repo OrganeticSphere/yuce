@@ -6,6 +6,13 @@
 //! caught up. A directive carries everything the agent may use (the section text, the records and quotes it rests on) and what is
 //! already established, so the agent neither re-reads nor re-checks what the swarm knows. A link is verified by one agent that
 //! wrote neither of its ends: that single targeted check replaces everybody re-checking everything.
+//!
+//! Summary coverage is document-level. It checks for a live path to each required report, not
+//! semantic entailment or a matching quotation for every sentence. A different surviving row
+//! can cover the same document. A live quote used only by a dropped row cannot cover another
+//! row's lost path, so a repair may still ask for that document. Reports used exclusively by
+//! removed rows are released. Focused repair preserves the original observation list. Ordinary
+//! follow-up summaries extend that list only with observations actually issued to the reader.
 
 use super::*;
 use crate::error::Code;
@@ -349,11 +356,45 @@ struct Answer {
     done: RecordId,
     outcome: String,
     ids: Vec<RecordId>,
+    /// Exact observations issued for an ordinary summary. An older checkpoint does not tell
+    /// us that window: never substitute today's prompt or the answer's historical provenance.
+    observations: Option<Vec<RecordId>>,
     /// Rows of this answer that stopped standing: its repair names them.
     fallen: Vec<RecordId>,
 }
 
 impl Answer {
+    // Never downgrade a malformed window to a legacy answer without obligations.
+    fn read_window<S: AuditStore>(s: &S, context: &Value) -> Result<Option<Vec<RecordId>>, ()> {
+        let Some(value) = context.get("summary_observations") else { return Ok(None) };
+        let list = value.as_array().filter(|l| l.len() <= crate::session::MAX_REFS).ok_or(())?;
+        let mut window = Vec::with_capacity(list.len());
+        for item in list {
+            let id = RecordId(item.as_str().and_then(crate::hash::from_hex).ok_or(())?);
+            if s.record(&id).is_none_or(|r| r.kind != RecordKind::Observe) {
+                return Err(());
+            }
+            window.push(id);
+        }
+        Ok(Some(window))
+    }
+
+    fn write_window(context: &mut Value, window: Option<&[RecordId]>) {
+        if let Some(ids) = window {
+            context["summary_observations"] = json!(ids.iter().map(|id| crate::hash::to_hex(&id.0)).collect::<Vec<_>>());
+        }
+    }
+
+    fn extend_window(prior: &[RecordId], shown: impl Iterator<Item = RecordId>) -> Result<Vec<RecordId>, KernelError> {
+        let merged = distinct_ids(prior.iter().copied().chain(shown).collect());
+        if merged.len() > crate::session::MAX_REFS {
+            return Err(KernelError::new(Code::BadField, "the complete summary observation window exceeds the reference limit")
+                .field("summary_observations")
+                .expected(json!({"rule":"summary_window_limit","limit":crate::session::MAX_REFS,"needed":merged.len()})));
+        }
+        Ok(merged)
+    }
+
     /// Keep the rows that stand and remember the others.
     fn settle<S: AuditStore>(&mut self, s: &S, f: &Flags) {
         // an answer recovered from a journal of 0.2.0 may list a record twice: what is kept and written anew lists each once
@@ -920,6 +961,25 @@ impl Flags {
     }
     fn support<S: AuditStore>(&self, s: &S, id: &RecordId) -> bool {
         self.0.as_ref().map_or_else(|| s.is_answer_support(id), |m| m.get(id).is_some_and(|v| v.1))
+    }
+    fn active_cone<S: AuditStore>(&self, s: &S, roots: &[RecordId]) -> Vec<RecordView> {
+        super::pairs::active_grounded_cone(s, roots, usize::MAX, |id| self.grounded(s, id))
+    }
+    fn active_documents<S: AuditStore>(&self, s: &S, roots: &[RecordId]) -> BTreeSet<String> {
+        self.active_cone(s, roots).into_iter().filter(|r| r.kind == RecordKind::Observe).filter_map(|r| r.doc_id).collect()
+    }
+    fn active_document<S: AuditStore>(&self, s: &S, id: RecordId) -> Option<String> {
+        let mut docs = self.active_documents(s, &[id]);
+        (docs.len() == 1).then(|| docs.pop_first()).flatten()
+    }
+    /// Only the displayed copy loses inactive references. The stored provenance stays intact.
+    fn active_line<S: AuditStore>(&self, s: &S, r: &RecordView, date: &str) -> String {
+        if r.based_on.iter().all(|id| self.grounded(s, id)) {
+            return rec_line_dated(r, date);
+        }
+        let mut line = r.clone();
+        line.based_on.retain(|id| self.grounded(s, id));
+        rec_line_dated(&line, date)
     }
 }
 
@@ -1911,7 +1971,8 @@ impl Dispatcher {
                                 .flatten()
                                 .filter_map(|x| x.as_str().and_then(crate::hash::from_hex).map(RecordId))
                                 .collect();
-                            self.retained.insert(q.to_string(), Answer { done, outcome: outcome.to_string(), ids, fallen });
+                            let Ok(observations) = Answer::read_window(s, a) else { continue };
+                            self.retained.insert(q.to_string(), Answer { done, outcome: outcome.to_string(), ids, observations, fallen });
                         }
                     }
                 }
@@ -1928,7 +1989,8 @@ impl Dispatcher {
                 let outcome = ctx["outcome"].as_str().filter(|o| OUTCOMES.contains(o));
                 match (ids, outcome, id(&ctx["done"])) {
                     (Some(ids), Some(outcome), Some(done)) if ctx["rq_id"] == q && ctx["question_set_revision"] == revision.as_str() => {
-                        self.answered.insert(q.to_string(), Answer { done, outcome: outcome.to_string(), ids, fallen: Vec::new() });
+                        let Ok(observations) = Answer::read_window(s, ctx) else { continue };
+                        self.answered.insert(q.to_string(), Answer { done, outcome: outcome.to_string(), ids, observations, fallen: Vec::new() });
                     }
                     _ => continue,
                 }
@@ -2020,7 +2082,9 @@ impl Dispatcher {
     /// An answer holds on the current state while its `done` record names this question and each answer record is still answer
     /// support (a revoked quote, a changed source or a rejected link takes it away). `unknown` without records is an honest outcome.
     fn answer_holds<S: AuditStore>(s: &S, f: &Flags, q: &str, a: &Answer) -> bool {
-        s.record(&a.done).is_some_and(|d| d.kind == RecordKind::Done && d.body["rq_id"] == q) && a.ids.iter().all(|i| f.support(s, i))
+        s.record(&a.done).is_some_and(|d| d.kind == RecordKind::Done && d.body["rq_id"] == q)
+            && a.ids.iter().all(|i| f.support(s, i))
+            && a.observations.as_ref().is_none_or(|issued| Self::missing_summary_reports(s, f, issued, &a.ids, issued).is_empty())
     }
 
     /// Reopen research questions whose answer no longer holds (contract v0.1 R7).
@@ -2088,17 +2152,32 @@ impl Dispatcher {
         ids
     }
 
-    fn missing_summary_reports<S: AuditStore>(s: &S, issued: &[RecordId], answers: &[RecordId]) -> Vec<String> {
-        let f = Flags::of(s);
-        let required: BTreeSet<String> = issued
-            .iter()
-            .filter(|id| f.support(s, id))
-            .filter_map(|id| s.record(id))
-            .filter(|r| r.kind == RecordKind::Observe)
-            .filter_map(|r| r.doc_id)
-            .collect();
-        let covered: BTreeSet<String> = super::pairs::cone(s, answers).into_iter().filter_map(|r| r.doc_id).collect();
-        required.difference(&covered).cloned().collect()
+    // New observations require document coverage. For inherited ones, a document belonging only to
+    // a removed row may leave the answer. A surviving row keeps its obligations even across a broken
+    // intermediate. Historical provenance assigns that debt but can never discharge it.
+    fn missing_summary_reports<S: AuditStore>(s: &S, f: &Flags, issued: &[RecordId], answers: &[RecordId], prior: &[RecordId]) -> Vec<String> {
+        let covered = f.active_documents(s, answers);
+        let mut historical = None;
+        let mut missing = BTreeSet::new();
+        for id in issued {
+            if !f.support(s, id) {
+                continue;
+            }
+            let Some(doc) = s.record(id).filter(|r| r.kind == RecordKind::Observe).and_then(|r| r.doc_id) else { continue };
+            if covered.contains(&doc) || missing.contains(&doc) {
+                continue;
+            }
+            if prior.contains(id) {
+                let documents = historical.get_or_insert_with(|| {
+                    super::pairs::cone(s, answers).into_iter().filter(|r| r.kind == RecordKind::Observe).filter_map(|r| r.doc_id).collect::<BTreeSet<_>>()
+                });
+                if !documents.contains(&doc) {
+                    continue;
+                }
+            }
+            missing.insert(doc);
+        }
+        missing.into_iter().collect()
     }
 
     /// The server offers the one open builder card only when the dynamic-role queue policy permits it.
@@ -2736,22 +2815,7 @@ impl Dispatcher {
     }
 
     fn cone_within<S: AuditStore>(&self, s: &S, f: &Flags, roots: &[RecordId], limit: usize) -> Vec<RecordView> {
-        let mut seen: BTreeSet<RecordId> = BTreeSet::new();
-        let mut out = Vec::new();
-        let mut stack: Vec<RecordId> = roots.to_vec();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) || out.len() >= limit {
-                continue;
-            }
-            if let Some(r) = s.record(&id) {
-                stack.extend(r.based_on.iter().copied());
-                if f.grounded(s, &id) {
-                    out.push(r);
-                }
-            }
-        }
-        out.sort_by_key(|r| r.seq);
-        out
+        super::pairs::active_grounded_cone(s, roots, limit, |id| f.grounded(s, id))
     }
 
     fn with_sections(&self, base: String, secs: &[PromptSection], issued: Vec<RecordId>) -> (String, Scope, Vec<RecordId>) {
@@ -2803,7 +2867,7 @@ impl Dispatcher {
         let cone_recs = self.cone(s, f, &[q]);
         let known_recs = self.known(s, f, &terms, None);
         let issued: Vec<RecordId> = cone_recs.iter().chain(&known_recs).map(|x| x.id).collect();
-        let cone: Vec<String> = cone_recs.iter().map(rec_line).collect();
+        let cone: Vec<String> = cone_recs.iter().map(|r| f.active_line(s, r, "")).collect();
         let base = format!(
             "TASK INVESTIGATE: answer this open question of another agent from the sections below, quoting only from them. If they do \
              not settle it, write a sharper question line (it needs no quote) or answer []: a claim, even with stance unknown, rests on \
@@ -2827,8 +2891,7 @@ impl Dispatcher {
             }
         }
         if super::quality::enabled(s, "link_both_sides") {
-            let mut all = super::pairs::cone(s, &[l.from, l.to]);
-            for r in all.drain(..) {
+            for r in f.active_cone(s, &[l.from, l.to]) {
                 if !cone_recs.iter().any(|x| x.id == r.id) {
                     cone_recs.push(r);
                 }
@@ -2839,8 +2902,8 @@ impl Dispatcher {
         let cone: Vec<String> = cone_recs
             .iter()
             .map(|r| match (r.kind, r.doc_id.as_deref()) {
-                (RecordKind::Observe, Some(doc)) => rec_line_dated(r, &super::quality::evolution::date(s, doc)),
-                _ => rec_line(r),
+                (RecordKind::Observe, Some(doc)) => f.active_line(s, r, &super::quality::evolution::date(s, doc)),
+                _ => f.active_line(s, r, ""),
             })
             .collect();
         let terms: Vec<String> =
@@ -2991,7 +3054,7 @@ impl Dispatcher {
         }
         // the date of a record's report: its own document, or the one document its quotes come from; empty when undated
         let dated = |id: &RecordId| -> String {
-            let doc = s.record(id).and_then(|r| r.doc_id).or_else(|| super::quality::evolution::document(s, *id));
+            let doc = s.record(id).and_then(|r| r.doc_id).or_else(|| f.active_document(s, *id));
             doc.map(|d| super::quality::evolution::date(s, &d)).unwrap_or_default()
         };
         let mut recs: Vec<RecordView> = shown.iter().filter_map(|i| s.record(i)).collect();
@@ -3006,7 +3069,7 @@ impl Dispatcher {
         }
         let issued: Vec<RecordId> = recs.iter().map(|x| x.id).collect();
         let cone: Vec<String> =
-            recs.iter().map(|r| if temporal && r.kind == RecordKind::Observe { rec_line_dated(r, &dated(&r.id)) } else { rec_line(r) }).collect();
+            recs.iter().map(|r| if temporal && r.kind == RecordKind::Observe { f.active_line(s, r, &dated(&r.id)) } else { f.active_line(s, r, "") }).collect();
         let links: Vec<String> = links_now
             .iter()
             .filter(|l| shown.contains(&l.from) && shown.contains(&l.to))
@@ -3201,7 +3264,7 @@ impl Dispatcher {
         chosen.extend(linked.into_iter().filter(|id| by_id.get(id).is_some_and(|r| claim(r))));
         let mut by_doc: BTreeMap<String, Vec<RecordId>> = BTreeMap::new();
         for r in all.iter().filter(|r| chosen.contains(&r.id)) {
-            let doc = r.based_on.iter().find_map(|b| by_id.get(b).and_then(|o| o.doc_id.clone())).unwrap_or_default();
+            let doc = r.based_on.iter().filter(|b| f.grounded(s, b)).find_map(|b| by_id.get(b).and_then(|o| o.doc_id.clone())).unwrap_or_default();
             by_doc.entry(doc).or_default().push(r.id);
         }
         let mut out = Vec::new();
@@ -3221,7 +3284,7 @@ impl Dispatcher {
         // a standing supersedes or contradicts, of a qualifies between reports of two dates, and a claim whose quotes come from
         // reports of two or more dates. Without the time option (registry R30), or without such links or claims, the order is the one above.
         let temporal = super::quality::enabled(s, "temporal_summary");
-        let date_of = |id: &RecordId| super::quality::evolution::document(s, *id).map(|d| super::quality::evolution::date(s, &d)).unwrap_or_default();
+        let date_of = |id: &RecordId| f.active_document(s, *id).map(|d| super::quality::evolution::date(s, &d)).unwrap_or_default();
         let mut first: BTreeSet<RecordId> = links
             .iter()
             .filter(|l| match l.rel.as_str() {
@@ -3236,7 +3299,8 @@ impl Dispatcher {
             .filter(|id| temporal && chosen.contains(id))
             .collect();
         for id in out.iter().filter(|_| temporal) {
-            let dates = super::pairs::cone(s, &[*id])
+            let dates = f
+                .active_cone(s, &[*id])
                 .into_iter()
                 .filter(|r| r.kind == RecordKind::Observe)
                 .filter_map(|r| r.doc_id.map(|d| super::quality::evolution::date(s, &d)))
@@ -3263,7 +3327,7 @@ impl Dispatcher {
         let disputed: BTreeSet<RecordId> = links.iter().filter(|l| l.rel == "contradicts").flat_map(|l| [l.from, l.to]).collect();
         let seen = |r: &RecordView| SummaryClaim {
             record: r.clone(),
-            document: r.based_on.iter().find_map(|b| by_id.get(b).and_then(|o| o.doc_id.clone())).unwrap_or_default(),
+            document: r.based_on.iter().filter(|b| f.grounded(s, b)).find_map(|b| by_id.get(b).and_then(|o| o.doc_id.clone())).unwrap_or_default(),
             date: date_of(&r.id),
             chosen: chosen.contains(&r.id),
             leading: first.contains(&r.id),
@@ -3881,6 +3945,7 @@ impl Dispatcher {
         let body: Vec<(usize, Value)> = kept.iter().filter(|(i, _)| Some(*i) != done_at).cloned().collect();
         let mut items = self.store_items(s, task_id, agent, &lease, attempt, &body, &ruled, 0);
         let mut coverage_prefix = None;
+        let mut summary_window = None;
         if let Some((d, done)) = done_at.and_then(|d| kept.iter().find(|(i, _)| *i == d)) {
             if let Some(p) = ruled.get(d) {
                 items.refused.push((*d, rule_error(p)));
@@ -3919,11 +3984,25 @@ impl Dispatcher {
                 // every row the kernel keeps for the answer is in it, or the done is not stored: the composition found no free name
                 // for it (Codex's DID-04 of 11c38def)
                 let lost = retained.iter().find(|r| !ids.contains(r));
-                let missing = if bad.is_none() && lost.is_none() && (!ids.is_empty() || outcome.as_deref() != Some("unknown")) && lease.repair_lines.is_none() {
-                    Self::missing_summary_reports(s, &lease.issued, &ids)
-                } else {
-                    Default::default()
-                };
+                let mut window_error = None;
+                let q = lease.question.as_deref().expect("summary question");
+                let prior = self.retained.get(q).filter(|a| !a.ids.is_empty()).and_then(|a| a.observations.as_deref());
+                if bad.is_none() && lost.is_none() && (!ids.is_empty() || outcome.as_deref() != Some("unknown")) {
+                    // A focused row repair inherits the original obligation. Its prompt can contain
+                    // unrelated diagnostic material. Only an ordinary summary extends the window.
+                    if lease.repair_lines.is_some() {
+                        summary_window = prior.map(<[_]>::to_vec);
+                    } else {
+                        let shown = lease.issued.iter().copied().filter(|id| s.record(id).is_some_and(|r| r.kind == RecordKind::Observe));
+                        match Answer::extend_window(prior.unwrap_or_default(), shown) {
+                            Ok(window) => summary_window = Some(window),
+                            Err(err) => window_error = Some(err),
+                        }
+                    }
+                }
+                let missing = summary_window
+                    .as_deref()
+                    .map_or_else(Vec::new, |window| Self::missing_summary_reports(s, &Flags::of(s), window, &ids, prior.unwrap_or_default()));
                 if let Some(bad) = bad {
                     let e = KernelError::new(Code::UnknownLocalId, format!("{bad} in answer_ids is not a record of this answer")).field("answer_ids");
                     items.refused.push((*d, e.to_json()));
@@ -3934,6 +4013,8 @@ impl Dispatcher {
                     )
                     .field("local_id")
                     .expected(json!({"rule": "kept_rows_named", "kept_row": lost.short()}));
+                    items.refused.push((*d, e.to_json()));
+                } else if let Some(e) = window_error {
                     items.refused.push((*d, e.to_json()));
                 } else if !missing.is_empty() {
                     let e = KernelError::new(
@@ -4198,7 +4279,10 @@ impl Dispatcher {
             context["done"] = json!(crate::hash::to_hex(&done.0));
             context["outcome"] = json!(outcome);
             context["answer_ids"] = json!(ids.iter().map(|r| crate::hash::to_hex(&r.0)).collect::<Vec<_>>());
-            answer = Some(Answer { done, outcome, ids, fallen: Vec::new() });
+            // The coordinator context is opaque to WAL replay. Keep only IDs, never quote text.
+            let observations = summary_window;
+            Answer::write_window(&mut context, observations.as_deref());
+            answer = Some(Answer { done, outcome, ids, observations, fallen: Vec::new() });
         }
         context = self.circle_tag(context);
         if lease.key.starts_with("gap") {
@@ -4302,17 +4386,18 @@ impl Dispatcher {
         if related.iter().all(|(_, hints)| hints.is_empty()) {
             return None;
         }
+        let f = Flags::of(s);
         let dated = |r: &RecordView| match (r.kind, r.doc_id.as_deref()) {
-            (RecordKind::Observe, Some(doc)) => rec_line_dated(r, &super::quality::evolution::date(s, doc)),
-            _ => rec_line(r),
+            (RecordKind::Observe, Some(doc)) => f.active_line(s, r, &super::quality::evolution::date(s, doc)),
+            _ => f.active_line(s, r, ""),
         };
         let mut shown = Vec::new();
         let mut blocks = Vec::new();
         for (claim, hints) in related.iter().filter(|(_, hints)| !hints.is_empty()) {
-            let mut lines: Vec<String> = super::pairs::cone(s, &[*claim]).iter().map(dated).collect();
+            let mut lines: Vec<String> = f.active_cone(s, &[*claim]).iter().map(dated).collect();
             lines.push("    related (hints chosen by shared words, not evidence):".into());
             for hint in hints {
-                for r in super::pairs::cone(s, &[*hint]) {
+                for r in f.active_cone(s, &[*hint]) {
                     if !shown.contains(&r.id) {
                         shown.push(r.id);
                     }
@@ -4442,8 +4527,7 @@ impl Dispatcher {
                 let (_, chosen) = self.summary_support(s, &f, q, &links, true);
                 let (prompt, _, issued) = self.summarize_prompt(s, &f, &q.id, "offline-summary");
                 let shown: BTreeSet<RecordId> = issued.iter().copied().collect();
-                let relevant: BTreeSet<String> =
-                    super::pairs::cone(s, &chosen.iter().copied().collect::<Vec<_>>()).into_iter().filter_map(|r| r.doc_id).collect();
+                let relevant = f.active_documents(s, &chosen.iter().copied().collect::<Vec<_>>());
                 let quoted: BTreeSet<String> = issued.iter().filter_map(|id| s.record(id)).filter_map(|r| r.doc_id).collect();
                 let one_sided: Vec<Value> = links
                     .iter()
@@ -4614,6 +4698,7 @@ impl Dispatcher {
                 context["retained_answer"] = json!({"done":crate::hash::to_hex(&a.done.0),"outcome":a.outcome,
                     "answer_ids":distinct_ids(a.ids.clone()).iter().map(|id|crate::hash::to_hex(&id.0)).collect::<Vec<_>>(),
                     "fallen_ids":distinct_ids(a.fallen.clone()).iter().map(|id|crate::hash::to_hex(&id.0)).collect::<Vec<_>>()});
+                Answer::write_window(&mut context["retained_answer"], a.observations.as_deref());
             }
         }
         let checkpoint = json!({"key": task_checkpoint(key), "from": 0, "to": 0, "context": context});
@@ -4776,6 +4861,17 @@ mod tests {
     use super::super::builder::{Builder, BuilderConfig};
     use super::super::mem::MemStore;
     use super::*;
+
+    #[test]
+    fn summary_window_keeps_first_occurrences_and_refuses_a_partial_union() {
+        let ids: Vec<_> = (0..=256u32).map(|i| RecordId(crate::hash::sha256(&i.to_be_bytes()))).collect();
+        let full = Answer::extend_window(&ids[..255], [ids[20], ids[255], ids[0]].into_iter()).unwrap();
+        assert_eq!(full, ids[..256]);
+        let e = Answer::extend_window(&full, [ids[255], ids[256]].into_iter()).unwrap_err().to_json();
+        assert_eq!(e["expected_by_kernel"]["rule"], "summary_window_limit");
+        assert_eq!(e["expected_by_kernel"]["needed"], 257);
+        assert_eq!(e["expected_by_kernel"]["limit"], 256);
+    }
 
     #[test]
     fn a_retained_row_takes_its_whole_unit_first_and_is_marked_only_beyond_the_hard_bound() {

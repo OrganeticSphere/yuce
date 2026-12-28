@@ -53,10 +53,10 @@ use std::time::{Duration, Instant};
 pub(crate) static SUMMARY_ORDER: std::sync::OnceLock<Arc<dyn sbgk_core::audit::directives::SummaryOrder>> = std::sync::OnceLock::new();
 
 const PROTOCOL: &str = "2025-06-18";
-/// The reading tools of 0.2 beyond `audit_status` and `audit_record` (SPEC_V02_STEP3): they never write, not even what the
+/// The reading tools beyond `audit_status` and `audit_record` (SPEC_V02_STEP3): they never write, not even what the
 /// dispatcher keeps pending (see `reads_only`), and stay open after the run is closed (a preview of a withdrawal then answers with
 /// the refusal the withdrawal would get). `audit_leases` is one of them: it reads the dispatcher's open leases and takes no step.
-const READ_TOOLS: [&str; 10] = [
+const READ_TOOLS: [&str; 11] = [
     "audit_dependents",
     "audit_active_claims",
     "audit_diff",
@@ -67,6 +67,7 @@ const READ_TOOLS: [&str; 10] = [
     "audit_key",
     "audit_keys",
     "audit_context",
+    "audit_snapshot",
 ];
 const UNAUTHORIZED: i64 = -32001;
 const FORBIDDEN: i64 = -32003;
@@ -121,6 +122,7 @@ impl Role {
                 "audit_key",
                 "audit_keys",
                 "audit_context",
+                "audit_snapshot",
                 "audit_put_document",
                 "audit_checkpoint",
                 "audit_revoke",
@@ -531,8 +533,26 @@ fn tool_defs() -> Vec<Value> {
         ),
         t(
             "audit_record",
-            "One record with its basis and grounding (full or short @id), its row of the status projection, how many records rest on it, and, when it fell, its first causes. A withdrawn record's text is still shown: a withdrawal is not an erasure.",
-            schema(json!({"record": s("record id")}), &["record"]),
+            "One record from a single verified slice (with run_id, wal_head and entry_count), its basis and grounding (full 64-hex or short @16-hex id), its row of the status projection, direct dependents, and first causes or quote_binding. Ungrounded observe text is redacted by default (a withdrawal is not an erasure of the journal); redact_withdrawn=false requires a personally authenticated owner.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "record": s("record id: 64 lowercase hex digits or '@' + 16 lowercase hex digits"),
+                    "expect_run_id": s("optional expected run_id; mismatch fails closed with RUN_ID_MISMATCH"),
+                    "expect_wal_head": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "description": "optional expected 64 lowercase hex wal_head; mismatch fails closed with HEAD_MISMATCH"
+                    },
+                    "redact_withdrawn": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "redact ungrounded observe text by default (true); false requires a personally authenticated owner"
+                    }
+                },
+                "required": ["record"],
+                "additionalProperties": false
+            }),
         ),
         t(
             "audit_dependents",
@@ -599,6 +619,12 @@ fn tool_defs() -> Vec<Value> {
             "audit_context",
             "A context checkpoint as it reads now (the last one, or the one of 'epoch'): only its records that are still active, to take back after a compaction of the context; the listed records that were withdrawn, lost a ground or were replaced since are named with their state, and each source says whether it still has the bytes the checkpoint named.",
             schema(json!({"epoch": {"type": "integer"}}), &[]),
+        ),
+        t(
+            "audit_snapshot",
+            "One verified snapshot at one head. Omit targets for every record. Withdrawn observations stay masked. Limits reject partial results. \
+             Before acting, check the run and head again with expect_run_id and expect_wal_head.",
+            super::audit_snapshot::schema(),
         ),
         t(
             "audit_put_document",
@@ -705,6 +731,29 @@ impl AuditServer {
     }
 
     fn call(&self, who: &Subject, name: &str, args: &Value) -> Value {
+        // Do not recover a poisoned lock for a verified read. Keep the same
+        // borrow through resolution, redaction and sizing, without dispatch.
+        if name == "audit_snapshot" {
+            use sbgk_core::audit::snapshot::{read_snapshot_from_live_state, snapshot_error_json, LiveStateProof};
+            let req = match super::audit_snapshot::request(args) {
+                Ok(req) => req,
+                Err(error) => return error,
+            };
+            let Ok(guard) = self.run.lock() else {
+                return snapshot_error_json("STATE_LOCK_POISONED", "journal lock unavailable");
+            };
+            return super::audit_snapshot::response(read_snapshot_from_live_state(&guard.state, &req, LiveStateProof::JournalBacked));
+        }
+        if name == "audit_record" {
+            let req = match super::audit_record_read::parse_mcp_record_args(args, who.role == Role::Owner) {
+                Ok(req) => req,
+                Err(err) => return err,
+            };
+            let Ok(g) = self.run.lock() else {
+                return super::audit_record_read::record_err("STATE_LOCK_POISONED", "audit server state lock is poisoned");
+            };
+            return super::audit_record_read::mcp_audit_record_on_state(&g.state, &req);
+        }
         let mut g = self.lock();
         let now = self.now();
         let task = || args.get("task_id").and_then(|x| x.as_str()).ok_or_else(|| bad_arg("missing 'task_id'"));
@@ -974,10 +1023,7 @@ impl AuditServer {
                 (Err(e), _) => e,
                 (_, None) => bad_arg("missing 'status'"),
             },
-            "audit_record" => match record_arg(&g.state, args) {
-                Ok(r) => record_json(&g.state, &r),
-                Err(e) => e,
-            },
+            "audit_record" => unreachable!("handled before self.lock()"),
             "audit_dependents" => match target_arg(&g.state, args) {
                 Ok(target) => read::dependents(&g.state, &target, limit_arg(args)),
                 Err(e) => e,
@@ -1008,9 +1054,9 @@ impl AuditServer {
             "audit_fallen" => {
                 let now = g.state.entries().unwrap_or(0);
                 match args.get("since").map(|v| v.as_u64().map(|n| n as usize)) {
-                    None => read::fallen(&g.state, now, None, limit_arg(args)),
+                    None => fallen_report(&g.state, now, None, limit_arg(args)),
                     Some(Some(since)) if (1..=now).contains(&since) => match read::own_points(&mut g.state, &[since]) {
-                        Ok(at) => read::fallen(&g.state, now, at.get(&since), limit_arg(args)),
+                        Ok(at) => fallen_report(&g.state, now, at.get(&since), limit_arg(args)),
                         Err(e) => json!({"status": "error", "code": "REPLAY_FAILED", "error": e.to_json()}),
                     },
                     Some(_) => bad_arg(format!("'since' is a point of the journal: an integer from 1 to {now}")),
@@ -1164,12 +1210,20 @@ fn telemetry(args: &Value) -> bool {
     args.get("telemetry").and_then(Value::as_bool) == Some(true)
 }
 
-/// The tools that only read: the reading tools of 0.2, `audit_record`, `audit_links`, and `audit_status` with `telemetry`. They
+/// The tools that only read: the reading tools, `audit_record`, `audit_links`, and `audit_status` with `telemetry`. They
 /// take no dispatcher step and write nothing, not even what the dispatcher keeps pending: an agent's failure found while its long
 /// poll waits is written by the next call that coordinates or writes (Codex review of cf04d481, READ-01). `audit_status` without
 /// `telemetry` coordinates: it moves the run on (a circle's step, the attestation at the end) and writes what is pending.
 fn reads_only(name: &str, args: &Value) -> bool {
     READ_TOOLS.contains(&name) || matches!(name, "audit_record" | "audit_links") || (name == "audit_status" && telemetry(args))
+}
+
+// The journal retains historical text. Describe the reader's current default
+// in CLI and MCP reports, including the preview of a withdrawal.
+fn fallen_report(state: &AuditState, at: usize, since: Option<&read::Snapshot>, limit: Option<usize>) -> Value {
+    let mut report = read::fallen(state, at, since, limit);
+    report["not_erased"] = json!("The journal keeps withdrawn text. Record reads hide it by default. Historical text requires explicit owner access.");
+    report
 }
 
 /// An optional array of strings; a field sent as null is a field not given.
@@ -1314,7 +1368,7 @@ fn withdraw_preview(state: &AuditState, actor: &str, args: &Value) -> Value {
     // the point a written withdrawal would answer: the state now, which the preview did not change
     let since = state.entries().unwrap_or(0);
     let before = read::Snapshot::of(state, since);
-    let mut out = read::fallen(&after, since + 1, Some(&before), limit_arg(args));
+    let mut out = fallen_report(&after, since + 1, Some(&before), limit_arg(args));
     out["status"] = json!("PREVIEW");
     out["written"] = json!(false);
     out["fell"] = out["rows_fallen"].clone();
@@ -1328,41 +1382,6 @@ fn withdraw_preview(state: &AuditState, actor: &str, args: &Value) -> Value {
         "what this withdrawal would make fall if it were written now: once it is written, audit_fallen with this since gives this report; nothing is written yet, and a command written before it can change it"
     );
     out
-}
-
-fn record_json(state: &AuditState, id: &RecordId) -> Value {
-    match state.record(id) {
-        Some(r) => {
-            let mut out = json!({"status": "RECORD", "id": to_hex(&r.id.0), "short": r.id.short(), "kind": r.kind.name(), "author": r.author,
-                          "directive": r.directive, "doc_id": r.doc_id, "quote": r.quote, "text": r.text, "terms": r.terms, "stance": r.status,
-                          "ends": r.ends.as_ref().map(|(f, rel, t)| json!([to_hex(&f.0), rel, to_hex(&t.0)])), "body": r.body,
-                          "based_on": r.based_on.iter().map(|b| to_hex(&b.0)).collect::<Vec<_>>(), "grounded": state.is_grounded(id)});
-            let annotation = sbgk_core::audit::quality::annotate(state, *id);
-            if !annotation.is_null() {
-                out["temporal_status"] = annotation;
-            }
-            let warnings = sbgk_core::audit::quality::stale::answer_warnings(state, *id);
-            // a claim an answer may list, a summary's own or a reader's (ANS-01): what the reader of the answer is told about its
-            // time (registry R34a)
-            let status = sbgk_core::audit::quality::stale::answer_status(state, *id, !warnings.is_empty());
-            if !status.is_null() {
-                out["answer_status"] = status;
-            }
-            if !warnings.is_empty() {
-                out["temporal_warnings"] = json!(warnings);
-            }
-            // a standing claim that names what only withdrawn text held (16.11.2026): a notice, nothing falls by it
-            let withdrawn = sbgk_core::audit::quality::withdrawn_anchor::annotation(state, *id);
-            if !withdrawn.is_null() {
-                out["withdrawn_anchor"] = withdrawn;
-            }
-            if let Value::Object(more) = read::record_projection(state, id) {
-                out.as_object_mut().expect("object").extend(more);
-            }
-            out
-        }
-        None => json!({"status": "error", "code": "UNKNOWN_RECORD", "message": "no such record"}),
-    }
 }
 
 fn link_decision(state: &mut AuditState, by: &str, args: &Value) -> Value {
@@ -1678,7 +1697,17 @@ impl LineServer for AuditServer {
                 if let Some(error) = self.concept_submit_error(&id, line, &params) {
                     return (Some(error), false);
                 }
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+                if matches!(name, "audit_record" | "audit_snapshot") {
+                    // Authentication was resolved above. A transport token
+                    // is not a read option. Do not compact error replies.
+                    if let Some(map) = args.as_object_mut() {
+                        if map.get("auth_token").is_some_and(Value::is_string) {
+                            map.remove("auth_token");
+                        }
+                    }
+                    return ok(mcp::tool_result(&json!({}), self.call(who, name, &args), summary_line));
+                }
                 let out = self.call(who, name, &args);
                 ok(mcp::tool_result(&args, out, summary_line))
             }
@@ -2491,6 +2520,26 @@ pub fn cmd_audit_read(a: &Args) {
     ) {
         fail(&format!("unknown reading tool '{tool}': {TOOLS}"));
     }
+    let expect_run_id = a.get("expect-run-id");
+    let expect_wal_head = a.get("expect-wal-head");
+    let include_withdrawn_text = a.sw("include-withdrawn-text");
+    if tool == "record" {
+        let disallowed =
+            ["doc-id", "end", "epoch", "from", "key", "limit", "required", "since", "start", "to", "unit-status"].into_iter().find(|k| a.get(k).is_some());
+        super::audit_record_read::cmd_audit_read_record(
+            a.get("wal"),
+            a.get("record"),
+            expect_run_id,
+            expect_wal_head,
+            include_withdrawn_text,
+            a.sw("pretty"),
+            &a.duplicates,
+            disallowed,
+        );
+    }
+    if expect_run_id.is_some() || expect_wal_head.is_some() || include_withdrawn_text {
+        fail("--expect-run-id, --expect-wal-head and --include-withdrawn-text are only for 'audit-read record'");
+    }
     if let Some(status) = a.get("unit-status").filter(|st| !UNIT_STATUSES.contains(st)) {
         fail(&format!("--unit-status '{status}': one of {}", UNIT_STATUSES.join(", ")));
     }
@@ -2543,10 +2592,7 @@ pub fn cmd_audit_read(a: &Args) {
             };
             read::diff(snapshot(from), to, limit)
         }
-        "record" => match record_arg(&state, &json!({"record": a.req("record")})) {
-            Ok(id) => record_json(&state, &id),
-            Err(e) => fail(&e.to_string()),
-        },
+        "record" => unreachable!("handled by cmd_audit_read_record above"),
         "coverage" => read::coverage(&state, entries, a.get("doc-id"), a.get("unit-status"), limit),
         "withdrawn-anchor" => read::withdrawn_anchor(&state),
         // the reads of 0.3 (`vsc`): the key of a claim is its subject and its value its object
@@ -2560,7 +2606,7 @@ pub fn cmd_audit_read(a: &Args) {
             vsc::keys(&state, &required, limit)
         }
         "checkpoint" => vsc::checkpoint(&state, a.get("epoch").map(|n| n.parse().unwrap_or_else(|_| fail(&format!("--epoch: an integer, not '{n}'"))))),
-        _ => read::fallen(&state, entries, since.map(snapshot), limit),
+        _ => fallen_report(&state, entries, since.map(snapshot), limit),
     };
     if journal.live {
         out["live"] = live_read(entries, Some(journal.in_flight_bytes));
@@ -3617,6 +3663,81 @@ mod codex_legacy_four_eyes {
         eprintln!("LEGACY_POLICY_DECISION={decision:?}; settings={:?}", state.checkpoint(COVERAGE_CHECKPOINT));
         assert!(decision.is_ok(), "a legacy run without the rule must retain its old admission policy after resume");
         assert!(state.checkpoint(COVERAGE_CHECKPOINT).unwrap()["context"].get("four_eyes").is_none(), "nor is the rule pinned for it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod audit_record_poisoned_lock_tests {
+    use super::*;
+
+    #[test]
+    fn audit_record_refuses_poisoned_run_mutex_without_recovering_unverified_state() {
+        let dir = std::env::temp_dir().join(format!("sbgk_poisoned_record_{}_{}", std::process::id(), unix_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal = dir.join("run.wal");
+        let mut state = AuditState::prepare_from_docs(&AuditOntology::base(), "poison-run", vec![("d1".into(), b"Alpha.\n".to_vec())]).unwrap();
+        state.start_journal(&wal, &GenesisSpec::default()).unwrap();
+        let scope = sbgk_core::audit::Scope { docs: vec!["d1".into()], ..Default::default() };
+        let rep = state.submit_records("w1", "t1", &scope, &[json!({"kind": "observe", "local_id": "o1", "doc_id": "d1", "exact_quote": "Alpha."})]);
+        assert!(rep.error.is_none(), "{:?}", rep.error);
+        let obs_id = to_hex(&rep.accepted[0].0);
+
+        let questions = vec![ResearchQuestion {
+            id: "RQ1".into(),
+            text: "Question?".into(),
+            about: vec!["alpha".into()],
+            stances: Vec::new(),
+            relations: Vec::new(),
+            concept_types: Vec::new(),
+        }];
+        let run = Run {
+            state,
+            dispatch: Dispatcher::new(DispatchConfig::default(), questions),
+            builder: Builder::new(BuilderConfig::default()),
+            pool: None,
+            build_backlog: None,
+            build_scope: "none",
+            acknowledgements: BTreeMap::new(),
+            guard: StallGuard::new(Duration::from_secs(60), Instant::now()),
+            closed: false,
+            sign_failures_told: 0,
+            about_unmatched: Vec::new(),
+        };
+        let owner = Subject { token: "synthetic-owner-token-0001".into(), role: Role::Owner, id: "own".into(), kinds: None };
+        let swarm = Subject { token: "synthetic-swarm-token-0001".into(), role: Role::Swarm, id: "w1".into(), kinds: None };
+        let server = AuditServer {
+            run: Mutex::new(run),
+            changed: Condvar::new(),
+            subjects: vec![owner.clone(), swarm.clone()],
+            max_message_bytes: mcp::DEFAULT_MAX_MESSAGE_BYTES,
+            started: Instant::now(),
+        };
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = server.run.lock().unwrap();
+            panic!("simulated panic while holding Run mutex");
+        }));
+        assert!(server.run.is_poisoned());
+        let snap = server.call(&owner, "audit_snapshot", &json!({}));
+        assert_eq!(snap["error"]["code"], "STATE_LOCK_POISONED");
+        assert_eq!(snap.as_object().unwrap().len(), 2);
+        assert!(snap.get("cone_prov").is_none());
+        assert_eq!(server.call(&owner, "audit_snapshot", &json!({"redact_withdrawn":false}))["error"]["code"], "BAD_ARGUMENT");
+
+        // 1. Valid owner audit_record refuses poisoned lock fail-closed (never calls into_inner).
+        let poisoned = server.call(&owner, "audit_record", &json!({"record": obs_id}));
+        assert_eq!(poisoned["status"], "error", "{poisoned}");
+        assert_eq!(poisoned["error"]["code"], "STATE_LOCK_POISONED", "{poisoned}");
+        assert_eq!(poisoned.as_object().unwrap().len(), 2, "{poisoned}");
+        assert!(!poisoned.to_string().contains("poison-run") && !poisoned.to_string().contains(&obs_id), "{poisoned}");
+
+        // 2. Role/type validation still precedes lock check.
+        let bad = server.call(&owner, "audit_record", &json!({"record": 123}));
+        assert_eq!(bad["error"]["code"], "BAD_ARGUMENT", "{bad}");
+        let forbidden = server.call(&swarm, "audit_record", &json!({"record": obs_id}));
+        assert_eq!(forbidden["error"]["code"], "FORBIDDEN", "{forbidden}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

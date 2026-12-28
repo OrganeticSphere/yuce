@@ -32,6 +32,7 @@ const OWNER_READ: &[&str] = &[
     "audit_key",
     "audit_keys",
     "audit_context",
+    "audit_snapshot",
 ];
 const MORE: &str = "audit_more";
 const DEFAULT_MAX_RESULT_CHARS: usize = 16_000;
@@ -46,7 +47,8 @@ const FORBIDDEN: i64 = -32003;
 const INSTRUCTIONS: &str = "YuCe audit of the documents of one folder. As its reading agent: call audit_acquire, do exactly what the directive's \
 prompt says, and send its JSON lines with audit_submit. On REPAIR_REQUIRED send only the lines after the accepted ones; on WAIT call audit_acquire \
 again; on COMPLETE the questions of the run are answered; on DONE stop. A long answer comes in parts: its first part names a handle and the number \
-of parts, and audit_more with that handle gives each other part; read every part before you act. The owner's reading tools show what stands \
+of parts, and audit_more with that handle gives each other part; read every part before you act. Pages keep the original snapshot. \
+Before acting on a snapshot, call audit_snapshot again with its expect_run_id and expect_wal_head guards. The owner's reading tools show what stands \
 (audit_active_claims, audit_record), what fell and why (audit_fallen), what each part of the documents came to (audit_coverage), what a \
 withdrawal would make fall, without writing it (audit_withdraw_preview), and the run's status (audit_status).";
 
@@ -143,7 +145,7 @@ pub fn cmd_mcp(a: &Args) {
             (None, None) => fail("give the run its question: --ask <question> (and --about <term,term>), or --questions <file>"),
         }
     }
-    let args = Args { pos: Vec::new(), kv, sw: HashSet::new(), duplicates: Vec::new(), from_settings: HashSet::new() };
+    let args = Args { pos: Vec::new(), kv, sw: HashSet::new(), duplicates: Vec::new(), targets: Vec::new(), from_settings: HashSet::new() };
     let start = audit_mcp::start_audit_server(&args, asked);
     let subjects_file = format!("{}.subjects.json", wal.display());
     let (agent, owner) = tokens(&subjects_file);
@@ -230,6 +232,10 @@ impl OneCommand {
         let listed = |token: &str| self.forward(&json!(0), token, "tools/list", json!({}), None)["result"]["tools"].as_array().cloned().unwrap_or_default();
         let mut tools = listed(&self.agent);
         tools.extend(listed(&self.owner).into_iter().filter(|t| t["name"].as_str().is_some_and(|n| self.owner_tools.contains(&n))));
+        if let Some(record) = tools.iter_mut().find(|tool| tool["name"] == "audit_record") {
+            record["description"] = json!("Read one verified record. This automatic client always hides withdrawn observation text.");
+            record["inputSchema"]["properties"]["redact_withdrawn"] = json!({"type":"boolean", "enum":[true], "default":true});
+        }
         tools.push(json!({
             "name": MORE,
             "description": "The next part of a tool answer that came in parts: the handle and the part number its first part named.",
@@ -253,6 +259,13 @@ impl OneCommand {
         } else {
             return mcp::rpc_error(id, INVALID_PARAMS, format!("unknown tool '{name}'"));
         };
+        if name == "audit_record" && params.get("arguments").and_then(|a| a.get("redact_withdrawn")) == Some(&Value::Bool(false)) {
+            return mcp::rpc_error(
+                id,
+                FORBIDDEN,
+                "Forbidden: raw withdrawn text (redact_withdrawn=false) requires a personally authenticated owner, not the automated mcp proxy".into(),
+            );
+        }
         let lines = if name == "audit_submit" { mcp::raw_submit_lines(request) } else { None };
         let mut answer = self.forward(id, token, "tools/call", params, lines);
         self.page(&mut answer);
