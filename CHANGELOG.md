@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.4 (2026-12-27)
+## 0.3.4 (2026-12-28)
 
 * **Read the evidence for a decision in one call.** `yuce audit-snapshot` and the MCP tool `audit_snapshot` report
   active, weakened and fallen claims with their recorded grounds at one verified journal head. Select targets, limit the number of
