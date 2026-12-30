@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.5 (unreleased)
+## 0.3.5 (2026-12-30)
 
 * **Trace a tool request to its outcome.** The MCP bridge can record an event tape, link requests to replies or
   a recorded absence of a reply, and anchor signed heads and proved excerpts in the journal.
