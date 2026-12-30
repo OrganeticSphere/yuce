@@ -77,6 +77,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep absolute build paths out of shipped native binaries.
+          profile="${USERPROFILE:-$HOME}"
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$profile=build-user"$'\x1f'"--remap-path-prefix=$GITHUB_WORKSPACE=yuce"
           mkdir -p dist
           for t in ${{ matrix.targets }}; do
             if [[ "$t" == "aarch64-apple-darwin" ]]; then

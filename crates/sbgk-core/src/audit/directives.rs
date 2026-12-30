@@ -909,6 +909,9 @@ pub const SECTION_RULE: u64 = 2;
 /// Byte ranges of a document cut at headings where it has them, then packed (or split at blank lines / char boundaries) to at most
 /// `max`. Task keys hold these section numbers, so every reader of a document's sections comes here, with its name.
 pub(crate) fn sections(doc: &str, text: &str, max: usize) -> Vec<(usize, usize)> {
+    if doc.starts_with(super::tape::TAPE_DOC_PREFIX) {
+        return if text.is_empty() { Vec::new() } else { vec![(0, text.len())] };
+    }
     let max = max.max(64);
     let headings = has_headings(doc);
     let mut starts = vec![0usize];
@@ -2550,6 +2553,12 @@ impl Dispatcher {
                "prompt": format!("You are one agent of an audit swarm over {corpus}. You are stateless: this directive is all \
                                  you get. Answer with at most {max_lines} JSON lines; every local_id starts with {prefix}.\n\n{prompt}\n\n{}",
                                  formats(self.cfg.relation_lines || (self.cfg.versions && kind == TaskKind::Change)), corpus = self.cfg.corpus)}));
+        if kind == TaskKind::Extend {
+            let scope = &self.leases[&task_id].scope;
+            if scope.docs.iter().any(|id| id.starts_with(super::tape::TAPE_DOC_PREFIX)) {
+                out["scope"] = json!({"docs":scope.docs,"ranges":scope.ranges});
+            }
+        }
         if self.cfg.versions && kind == TaskKind::Summarize {
             let prompt = out["prompt"].as_str().unwrap_or_default().to_string();
             out["prompt"] = json!(prompt + &super::versions::uncertainty(s));

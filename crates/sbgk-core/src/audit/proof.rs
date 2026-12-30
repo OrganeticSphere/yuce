@@ -7,6 +7,8 @@
 //!
 //! It ships with the open kernel from 0.2 on (the owner, 11.11.2026).
 
+mod inclusion;
+
 use super::persistence::{body_hash, header_hash, header_v3, lower_hex, AuditJournal, FrameFormat, FORMAT_V3, HEADER_KEYS_V3};
 use super::sign::{self, NoteVerifier, OpenedNote, TrustedKey};
 use super::state::{seal_hash, AuditState};
@@ -66,10 +68,12 @@ struct Captured {
     target: String,
     documents: Map<String, Value>,
     evidence: Map<String, Value>,
-    status: Option<Vec<Value>>,
+    status: Vec<Value>,
+    dependencies: Vec<Value>,
+    opaque: bool,
 }
 
-fn capture(s: &AuditState, record: &str, opts: ProofOptions) -> KResult<Captured> {
+fn capture(s: &AuditState, record: &str, opts: ProofOptions, source: ExportSource<'_>, frames: impl Iterator<Item = Value>) -> KResult<Captured> {
     let count = s.record_count();
     let id_of = |i: usize| to_hex(&s.record_at(i).id.0);
     let index: HashMap<String, usize> = (0..count).map(|i| (id_of(i), i)).collect();
@@ -81,7 +85,10 @@ fn capture(s: &AuditState, record: &str, opts: ProofOptions) -> KResult<Captured
     let found: Vec<usize> = (0..count).filter(|&i| id_of(i).starts_with(&want)).collect();
     let target = match found[..] {
         [i] if want.len() >= 8 => i,
-        [] => return Err(refuse("record", format!("no record {record} in the journal up to this seal (a record written after it needs a later seal)"))),
+        [] => {
+            return Err(refuse("record", format!("no record {record} in the journal up to this seal (a record written after it needs a later seal)"))
+                .expected(json!({"proof_code":"PROOF_TARGET_UNSEALED"})))
+        }
         _ => return Err(refuse("record", format!("{record} names more than one record or is shorter than 8 hex digits"))),
     };
     // the record and every record it rests on, through `based_on` and the ends of a relation, down to the observations
@@ -97,7 +104,12 @@ fn capture(s: &AuditState, record: &str, opts: ProofOptions) -> KResult<Captured
             stack.push(*j);
         }
     }
-    let (status, _, _) = s.projections();
+    let (status, dependencies, _) = s.projections();
+    let external = s.external_excerpt_bytes() && seen.iter().any(|i| s.record_at(*i).doc_id.as_deref().is_some_and(|d| d.starts_with("tape:")));
+    let opaque = !opts.self_contained && (external || source.inclusion_only || s.rules_version() == super::state::RULES_VERSION_6);
+    if opts.self_contained && seen.iter().any(|i| s.quote_fate(&s.record_at(*i).id).is_some_and(|f| f["cause"] == "withdrawn")) {
+        return Err(inclusion::withdrawn());
+    }
     let stands: HashMap<&str, bool> = status.iter().filter_map(|row| Some((row[0].as_str()?, row[2] == true))).collect();
     for &i in &seen {
         let id = id_of(i);
@@ -105,7 +117,7 @@ fn capture(s: &AuditState, record: &str, opts: ProofOptions) -> KResult<Captured
         if s.record_at(i).kind == super::RecordKind::Hypothesis {
             return Err(refuse("record", format!("record {id} is a hypothesis: a quittance carries none, as target or as ground")));
         }
-        if stands.get(id.as_str()) != Some(&true) {
+        if !opaque && stands.get(id.as_str()) != Some(&true) {
             return Err(refuse(
                 "record",
                 format!("record {id} does not stand at this seal: a quittance of it would hand out what fell, a withdrawn quote among it"),
@@ -117,13 +129,42 @@ fn capture(s: &AuditState, record: &str, opts: ProofOptions) -> KResult<Captured
         target: id_of(target),
         documents: Map::new(),
         evidence: Map::new(),
-        status: opts.with_status.then_some(status),
+        status,
+        dependencies,
+        opaque,
     };
     if opts.self_contained {
+        let snapshot;
+        let source = if let Some(dir) = source.tape_dir.filter(|_| s.external_excerpt_bytes()) {
+            let cited: BTreeSet<_> = seen.iter().filter_map(|&i| s.record_at(i).doc_id.as_deref()).collect();
+            let mut frames = frames;
+            let genesis = frames.next();
+            let needed: Vec<_> = frames
+                .filter(|f| {
+                    f["command"]["kind"] == "put_document"
+                        && f["outcome"]["kind"] == "value"
+                        && f["command"]["doc_id"].as_str().is_some_and(|d| cited.contains(d))
+                })
+                .collect();
+            for f in &needed {
+                if let Some(proof) = f["command"].get("tape_proof") {
+                    let missing = inclusion::missing(dir, proof)?;
+                    if !missing.is_empty() {
+                        return Err(refuse("self_contained","sealed excerpt payloads unavailable").expected(json!({
+                        "proof_code":"PROOF_BYTES_SCRUBBED","doc_id":f["command"]["doc_id"],"missing_tape_seqs":missing,"hint":"Use --proof-mode inclusion-only"
+                    })));
+                    }
+                }
+            }
+            snapshot = s.proof_snapshot(dir, genesis.into_iter().chain(needed), &cited).map_err(|e| refuse("self_contained", e.message))?;
+            &snapshot
+        } else {
+            s
+        };
         for &i in &seen {
             let r = s.record_at(i);
             let Some((evidence, version, start, _)) = s.evidence_binding(&r.id) else { continue };
-            add_quote(s, &id_of(i), &evidence, &version, start, &mut out)?;
+            add_quote(source, &id_of(i), &evidence, &version, start, &mut out)?;
         }
     }
     Ok(out)
@@ -144,9 +185,18 @@ fn add_quote(s: &AuditState, id: &str, evidence: &Hash, version: &Hash, start: u
             ),
         )
     })?;
+    if doc.external_headless || doc.bytes.len() != doc.declared_size {
+        return Err(refuse(
+            "self_contained",
+            format!("record {id}: excerpt bytes unavailable for {}; supply --tape-dir with intact blobs or request inclusion only", node.doc_id),
+        ));
+    }
     let ends = |p: usize| doc.chunk_starts.get(p + 1).copied().unwrap_or(doc.bytes.len());
     let len = node.segs.len();
-    let first = (0..=doc.chunk_hashes.len().saturating_sub(len))
+    if len == 0 || len > doc.chunk_hashes.len() || doc.chunk_hashes.len() != doc.chunk_starts.len() {
+        return Err(refuse("self_contained", "invalid chunk layout for the quoted span"));
+    }
+    let first = (0..=doc.chunk_hashes.len() - len)
         .find(|&p| {
             doc.chunk_starts[p] + node.segs[0].start as usize == start && node.segs.iter().enumerate().all(|(j, seg)| doc.chunk_hashes[p + j] == seg.chunk)
         })
@@ -156,11 +206,12 @@ fn add_quote(s: &AuditState, id: &str, evidence: &Hash, version: &Hash, start: u
         return Err(refuse(
             "self_contained",
             format!("record {id}: a chunk of its quote holds withdrawn text of {}; cut an inclusion quittance, which carries no chunk", node.doc_id),
-        ));
+        )
+        .expected(json!({"proof_code":"PROOF_QUOTE_WITHDRAWN"})));
     }
     let entry = out.documents.entry(to_hex(version)).or_insert_with(|| json!({"chunks": hexes(&doc.chunk_hashes), "pieces": {}}));
     for p in first..first + len {
-        let piece = &doc.bytes[doc.chunk_starts[p]..ends(p)];
+        let piece = doc.bytes.get(doc.chunk_starts[p]..ends(p)).ok_or_else(|| refuse("self_contained", "quote chunk outside document bytes"))?;
         if sha256(piece) != doc.chunk_hashes[p] {
             return Err(refuse("record", format!("record {id}: a chunk of {} does not have its hash", node.doc_id)));
         }
@@ -176,6 +227,31 @@ fn add_quote(s: &AuditState, id: &str, evidence: &Hash, version: &Hash, start: u
 /// self-contained quote that cannot be handed out. The quittance is checked by `check` before it is returned. The journal is read
 /// once: a live server that appends meanwhile changes nothing of what the quittance is cut from.
 pub fn build(path: &Path, record: &str, seal: Option<usize>, checkpoint: &str, verifier_key: Option<&str>, opts: ProofOptions) -> KResult<Value> {
+    build_for_export(path, record, seal, checkpoint, verifier_key, opts, ExportSource::default())
+}
+
+/// Operator choices outside the journal. Old callers keep the original ProofOptions shape.
+#[derive(Clone, Copy, Default)]
+pub struct ExportSource<'a> {
+    pub tape_dir: Option<&'a Path>,
+    /// Explicit inclusion-only uses hidden leaves even in legacy journals.
+    pub inclusion_only: bool,
+}
+
+/// Like `build`, with an optional operator-local source for external excerpts.
+/// Inclusion-only proofs never read blobs. No path is taken from the journal.
+pub fn build_for_export(
+    path: &Path,
+    record: &str,
+    seal: Option<usize>,
+    checkpoint: &str,
+    verifier_key: Option<&str>,
+    opts: ProofOptions,
+    source: ExportSource<'_>,
+) -> KResult<Value> {
+    if source.inclusion_only && opts.self_contained {
+        return Err(refuse("mode", "conflicting proof options"));
+    }
     let scan = AuditJournal::read(path)?;
     if scan.format != FrameFormat::V3 {
         return Err(refuse("wal", "a quittance is cut from a journal of 0.2"));
@@ -195,7 +271,7 @@ pub fn build(path: &Path, record: &str, seal: Option<usize>, checkpoint: &str, v
     let mut counts = vec![0usize];
     let mut leaves: Vec<Vec<Hash>> = Vec::new();
     let mut captured = None;
-    AuditState::verify_scan(&scan, &mut |m, state, _| {
+    let (latest, _) = AuditState::verify_scan(&scan, &mut |m, state, _| {
         if m > n + 1 {
             return;
         }
@@ -204,10 +280,44 @@ pub fn build(path: &Path, record: &str, seal: Option<usize>, checkpoint: &str, v
         leaves.push((before..now).map(|i| trees::record_leaf(&state.record_leaf_value_at(i))).collect());
         counts.push(now);
         if m == n + 1 {
-            captured = Some(capture(state, record, opts));
+            captured = Some(capture(state, record, opts, source, scan.payloads.iter().take(n)));
         }
     })?;
-    let cap = captured.ok_or_else(|| refuse("seal", "the journal ended before its seal"))??;
+    let mut cap = captured.ok_or_else(|| refuse("seal", "the journal ended before its seal"))??;
+    // An earlier signed seal proves history. It cannot re-authorize a
+    // fresh plaintext export after a withdrawal later in the same scan.
+    if !cap.opaque && n + 1 < scan.heads.len() {
+        for (i, _) in &cap.records {
+            let r = latest.record_at(*i);
+            if latest.quote_fate(&r.id).is_some_and(|f| f["cause"] == "withdrawn") {
+                if opts.self_contained {
+                    return Err(inclusion::withdrawn());
+                }
+                // Legacy implicit inclusion used to disclose the entire leaf.
+                cap.opaque = true;
+                break;
+            }
+            if !opts.self_contained {
+                continue;
+            }
+            let Some(id) = r.doc_id.as_deref() else { continue };
+            if let Some(doc) = latest.current_document(id) {
+                let closed = latest.closed_spans(id);
+                if let Some(parts) = cap.documents.get(&to_hex(&doc.version_id)) {
+                    for (k, chunk) in doc.chunk_hashes.iter().enumerate() {
+                        if parts["pieces"].get(to_hex(chunk)).is_none() {
+                            continue;
+                        }
+                        let lo = doc.chunk_starts[k];
+                        let hi = doc.chunk_starts.get(k + 1).copied().unwrap_or(doc.declared_size);
+                        if closed.iter().any(|&(a, b)| a < hi && lo < b) {
+                            return Err(inclusion::withdrawn());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let heads = &scan.heads[..=n];
     let header_of = |k: usize| -> KResult<Value> {
         let previous = if k == 0 { ZERO_HASH } else { heads[k - 1] };
@@ -219,6 +329,7 @@ pub fn build(path: &Path, record: &str, seal: Option<usize>, checkpoint: &str, v
     };
     let mut frames = Map::new();
     let mut records = Vec::new();
+    let opaque = cap.opaque;
     for (i, value) in &cap.records {
         let k = (0..=n).find(|&k| counts[k + 1] > *i).ok_or_else(|| refuse("record", "a record beyond the seal"))?;
         let j = i - counts[k];
@@ -226,7 +337,14 @@ pub fn build(path: &Path, record: &str, seal: Option<usize>, checkpoint: &str, v
         if leaves[k].get(j) != Some(&leaf) {
             return Err(refuse("record", format!("the leaf of record {} read back differs from the one frame {k} hashed", value["id"])));
         }
-        records.push(json!({"value": value, "frame": k, "index": j, "path": hexes(&trees::records_path(&leaves[k], j))}));
+        let mut row = json!({"frame":k,"index":j,"path":hexes(&trees::records_path(&leaves[k],j))});
+        if opaque {
+            row["id"] = value["id"].clone();
+            row["leaf_hash"] = json!(to_hex(&leaf));
+        } else {
+            row["value"] = value.clone();
+        }
+        records.push(row);
         if !frames.contains_key(&k.to_string()) {
             frames.insert(k.to_string(), json!({"header": header_of(k)?, "leaves": leaves[k].len(), "path": hexes(&trees::log_path(heads, k))}));
         }
@@ -241,8 +359,13 @@ pub fn build(path: &Path, record: &str, seal: Option<usize>, checkpoint: &str, v
         proof["documents"] = Value::Object(cap.documents);
         proof["evidence"] = Value::Object(cap.evidence);
     }
-    if let Some(status) = cap.status {
-        proof["status"] = json!(status);
+    if opts.with_status || opaque {
+        proof["status"] = Value::Array(cap.status);
+    }
+    if opaque {
+        let adjacent = path.parent().map(|p| p.join("tape"));
+        let dir = source.tape_dir.or_else(|| adjacent.as_deref().filter(|p| p.join("tape.jsonl").is_file()));
+        inclusion::attach(&mut proof, &cap.records, &scan, &leaves[..n], cap.dependencies, dir)?;
     }
     check(&proof)?;
     Ok(proof)
@@ -255,6 +378,8 @@ pub fn seals_of(path: &Path) -> KResult<Vec<usize>> {
 
 /// What one read of a journal found of its seals.
 pub struct SealsRead {
+    /// Rules 6 opt into the new default for proof export.
+    pub rules_six: bool,
     /// The seal frames, in order.
     pub seals: Vec<usize>,
     /// The complete frames read, the genesis included.
@@ -267,7 +392,12 @@ pub struct SealsRead {
 pub fn seals_read(path: &Path) -> KResult<SealsRead> {
     let scan = AuditJournal::read(path)?;
     let seals = scan.payloads.iter().enumerate().filter(|(_, p)| is_seal(p)).map(|(k, _)| k).collect();
-    Ok(SealsRead { seals, frames: scan.payloads.len(), live: scan.live })
+    Ok(SealsRead {
+        rules_six: !scan.heads.is_empty() && scan.payloads.get(0)["rules_version"] == super::state::RULES_VERSION_6,
+        seals,
+        frames: scan.payloads.len(),
+        live: scan.live,
+    })
 }
 
 /// The bytes of a quittance file: its JCS and one line end.
@@ -343,8 +473,12 @@ fn frame_header(h: &Value, seq: usize, what: &str) -> KResult<(Hash, Hash, Hash)
 /// place under the checkpoint's root, every frame and record on its path, the grounds of every record, the quotes' bytes in the
 /// self-contained mode and the status projection when it is inside. The first failure refuses.
 pub fn check(proof: &Value) -> KResult<Checked> {
-    let top =
-        object(proof, "proof", &["checkpoint", "format", "frames", "mode", "records", "seal", "target"], &["documents", "evidence", "status", "verifier_key"])?;
+    let top = object(
+        proof,
+        "proof",
+        &["checkpoint", "format", "frames", "mode", "records", "seal", "target"],
+        &["documents", "evidence", "status", "verifier_key", "inclusion", "bytes_mode", "support_status"],
+    )?;
     if top["format"] != FORMAT {
         return Err(refuse("proof", format!("not a quittance of format {FORMAT}")));
     }
@@ -416,6 +550,22 @@ pub fn check(proof: &Value) -> KResult<Checked> {
             return Err(refuse("frames", format!("frame {k} is not under the checkpoint's root with records")));
         }
         roots.insert(k, (records_root, leaves));
+    }
+
+    if top.contains_key("inclusion") || top.contains_key("bytes_mode") || top.contains_key("support_status") {
+        let standing = inclusion::check(proof, p, &roots)?;
+        return Ok(Checked {
+            target: to_hex(&hash(&proof["target"], "target")?),
+            run_id,
+            seal: n,
+            seal_hash: sealed,
+            mode: mode.into(),
+            records: standing.len(),
+            frames: roots.len(),
+            quotes_checked: 0,
+            standing: Some(standing),
+            note,
+        });
     }
 
     // the records on their paths
@@ -610,6 +760,12 @@ pub fn verify(proof: &Value, trusted: &[TrustedKey], key: Option<&NoteVerifier>,
         "anchor": anchor});
     if c.mode == "self-contained" {
         out["quotes_checked_against_documents"] = json!(c.quotes_checked);
+    }
+    if proof.get("inclusion").is_some() {
+        out["support_status"] = proof["support_status"].clone();
+        out["bundle_bytes"] = json!("absent_from_bundle");
+        out["quote_span_verified"] = json!(false);
+        out["not_verified"] = json!(["host_storage_erasure", "redacted_quote_span_binding"]);
     }
     out["standing"] = match c.standing {
         Some(s) => json!({"at_seal": s, "note": "whether each record stood at the seal; not whether it stands now"}),

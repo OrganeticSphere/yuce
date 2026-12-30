@@ -57,7 +57,11 @@ export const DEFAULT_MAX_DEPTH = 64;
 const OUTER_KEYS = ["body", "hash", "header"] as const;
 const HEADER_KEYS = ["body_hash", "format", "previous", "records_root", "seq", "wal_op"] as const;
 
+import { TapeJournal } from "./tape.ts";
+import { SwarmReceipts } from "./swarm-receipt.ts";
+
 export interface VerifyOptions {
+  tapeJournal?: TapeJournal;
   /** Lowercase 64-hex seal hash obtained outside this file (`--expect-seal`). */
   expectSeal?: string | undefined;
   /** Lowercase 64-hex journal head obtained separately (`--expect-head`). */
@@ -202,6 +206,8 @@ class FrameVerifier {
   // J1 state
   private j1Failure: Failure | null = null;
   private readonly tree: LogTree;
+  private readonly tape: TapeJournal;
+  private readonly swarm: SwarmReceipts;
   private prevBodyAuditRoot: JsonValue | undefined = undefined;
   private prevBodyEngineRoot: JsonValue | undefined = undefined;
   private prevWasSeal = false;
@@ -236,7 +242,9 @@ class FrameVerifier {
     this.maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
     this.tree = new LogTree(adapter);
     this.j2 = new J2Checker(adapter);
-    this.j3 = files === null ? null : new RecordEngine(adapter, files, null, true);
+    this.swarm = new SwarmReceipts(adapter);
+    this.tape = options.tapeJournal ?? new TapeJournal(adapter);
+    this.j3 = files === null ? null : new RecordEngine(adapter, files, null, true, this.tape.documents);
     this.quittances = (options.quittances ?? []).map((q) => parseQuittance(q.file, q.bytes));
   }
 
@@ -348,6 +356,22 @@ class FrameVerifier {
     if (this.j1Failure === null && this.j2Failure === null) {
       const f = i === 0 ? await this.j2.frame0(header, body) : await this.j2.frame(body);
       if (f !== null) this.j2Failure = { level: "J2", frame: i, code: f.code, detail: f.detail };
+    }
+    if (this.j1Failure === null && this.j2Failure === null) {
+      try {
+        await this.swarm.frame(i, body);
+      } catch {
+        this.j2Failure = { level: "J2", frame: i, code: "SWARM_RECEIPT_INVALID", detail: "invalid Swarm submission checkpoint" };
+      }
+    }
+    if (this.j1Failure === null && this.j2Failure === null) {
+      try {
+        await this.tape.frame(i, body, this.tree, hash);
+      } catch (e) {
+        const code = (e as Error).message;
+        this.tape.failure = code;
+        this.j2Failure = { level: "J2", frame: i, code, detail: "invalid tape commitment or excerpt" };
+      }
     }
     // Level J3, with --docs, while J1 and J2 have not failed.
     if (this.j3 !== null && this.j1Failure === null && this.j2Failure === null && this.j3Failure === null && this.j3NotSupplied === null) {
@@ -642,11 +666,14 @@ class FrameVerifier {
     else notVerified = ["signatures"];
     if (this.quittances.length > 0) notVerified.splice(notVerified.indexOf("signatures"), 0, "quittance_inclusion");
 
+    if (this.tape.excerpts.some(e => e.bundle_bytes === "absent_from_bundle")) {
+      notVerified.push("absent_excerpt_payloads", "host_storage_erasure");
+    }
     const j0Result = j0Pass ? "PASS" : "FAIL";
     const results = [j0Result, j1.result, j2.result, j3.result, j4a.result];
     const verdict = results.includes("FAIL") ? "FAIL" : this.j3NotSupplied !== null && j3.result === "NOT_CHECKABLE" ? "INCOMPLETE" : "PASS";
     return {
-      verifier: { name: VERIFIER_NAME, version: VERIFIER_VERSION, spec: SPEC_ID },
+      verifier: { name: VERIFIER_NAME, version: VERIFIER_VERSION, spec: this.tape.active ? "SPEC_INDEPENDENT_VERIFIER/11" : SPEC_ID },
       input: {
         journal_sha256: journalSha256,
         bytes,

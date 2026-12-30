@@ -213,6 +213,18 @@ fn catch_up(builder: &mut Client) {
 }
 
 #[test]
+fn named_swarm_status_is_available_on_opted_in_runs_only() {
+    let fx = Fixture::new("swarmstatus");
+    let mut args = fx.args(true);
+    args.extend(["--rules".to_string(), "r2r-audit-rules/6".to_string()]);
+    let server = Server::start(&args);
+    let mut swarm = Client::connect(server.port, W1);
+    assert_eq!(swarm.tools(), ["audit_submission_status", "audit_acquire", "audit_submit", "audit_renew", "audit_release"]);
+    assert_eq!(swarm.call("audit_submission_status", json!({"submission_id":"unknown"}))["status"], "NOT_FOUND");
+    assert_eq!(swarm.call("audit_submission_status", json!({"actor_id":"w2","submission_id":"unknown"}))["code"], "FORBIDDEN");
+}
+
+#[test]
 fn rights_come_from_the_subject_token_on_every_method() {
     let fx = Fixture::new("rights");
     let server = Server::start(&fx.args(true));
@@ -226,18 +238,24 @@ fn rights_come_from_the_subject_token_on_every_method() {
 
     let mut w1 = Client::connect(server.port, W1);
     assert_eq!(w1.tools(), ["audit_acquire", "audit_submit", "audit_renew", "audit_release"]);
+    assert_eq!(w1.call("audit_submission_status", json!({"submission_id":"unknown"}))["code"], -32003);
+    assert_eq!(w1.call("audit_submission_status", json!({"actor_id":"w2","submission_id":"unknown"}))["code"], -32003);
     assert_eq!(w1.call("audit_status", json!({}))["code"], -32003, "the swarm sees no run state");
     assert_eq!(w1.call("audit_next_card", json!({}))["code"], -32003);
     assert_eq!(w1.rpc("shutdown", json!({}))["error"]["code"], -32003);
     let mut gb = Client::connect(server.port, GB);
     assert_eq!(gb.tools(), ["audit_next_card", "audit_submit_ops"]);
+    assert_eq!(gb.call("audit_submission_status", json!({"submission_id":"unknown"}))["code"], -32003);
     assert_eq!(gb.call("audit_acquire", json!({}))["code"], -32003);
     let mut own = Client::connect(server.port, OWN);
-    assert_eq!(
-        own.tools().len(),
-        23,
-        "audit_snapshot plus nine tools of 0.1, the four reading tools of 0.2, audit_seal and the coverage of 0.2.1, the preview of 0.2.2, audit_leases, and the five of 0.3.0: audit_key, audit_keys, audit_context, audit_put_document, audit_checkpoint"
-    );
+    let names = own.tools();
+    assert_eq!(names.len(), 26, "submission status and two inspection tools in addition to the original 23");
+    for tool in ["audit_verify", "audit_proof"] {
+        assert_eq!(names.iter().filter(|n| *n == tool).count(), 1);
+        assert_eq!(gb.call(tool, json!({}))["code"], -32003);
+        assert_eq!(w1.call(tool, json!({}))["code"], -32003);
+    }
+    assert_eq!(own.call("audit_submission_status", json!({"actor_id":"w2","submission_id":"unknown"}))["status"], "NOT_FOUND");
     assert_eq!(own.call("audit_acquire", json!({}))["code"], -32003, "roles do not stack");
 
     // the lease belongs to the authenticated subject, whatever agent_id the client claims

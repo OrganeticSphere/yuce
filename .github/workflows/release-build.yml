@@ -57,6 +57,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep absolute build paths out of shipped native binaries.
+          profile="${USERPROFILE:-$HOME}"
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$profile=build-user"$'\x1f'"--remap-path-prefix=$GITHUB_WORKSPACE=yuce"
           mkdir -p dist
           docs=(LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md README.ja.md LIMITATIONS.md)
           for t in ${{ matrix.targets }}; do

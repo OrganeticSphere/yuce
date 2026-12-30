@@ -15,6 +15,7 @@
 
 mod answer_guidance;
 pub mod builder;
+pub mod bundle;
 pub mod consistency;
 pub mod cut;
 pub mod directives;
@@ -35,6 +36,7 @@ pub mod sign;
 pub mod snapshot;
 pub mod sources;
 pub mod state;
+pub mod tape;
 pub mod trees;
 pub mod versions;
 pub mod vsc;

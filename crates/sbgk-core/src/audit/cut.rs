@@ -276,8 +276,12 @@ impl Journal {
             }
             let put = |operation: &Value, result: &Value, in_batch: bool| {
                 let version = lower_hex(&result["document_version"])?;
-                let (doc_id, text) = (operation["doc_id"].as_str()?, operation["text"].as_str()?);
-                Some(Put { frame: n, doc_id: doc_id.to_string(), sha256: sha256(text.as_bytes()), version, in_batch })
+                let doc_id = operation["doc_id"].as_str()?;
+                let sha256 = match operation["text"].as_str() {
+                    Some(text) => sha256(text.as_bytes()),
+                    None => lower_hex(&operation["raw_sha256"])?,
+                };
+                Some(Put { frame: n, doc_id: doc_id.to_string(), sha256, version, in_batch })
             };
             if command["kind"] == "put_document" {
                 puts.extend(put(command, &outcome["result"], false));

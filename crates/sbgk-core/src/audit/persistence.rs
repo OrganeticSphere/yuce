@@ -119,6 +119,11 @@ pub(crate) struct Payloads {
 }
 
 impl Payloads {
+    /// Return the original bytes of the validated frames only, including the last LF.
+    pub(super) fn committed_bytes(&self) -> &[u8] {
+        &self.bytes[..self.lines.last().map_or(0, |&(_, z)| z + 1)]
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.lines.len()
     }

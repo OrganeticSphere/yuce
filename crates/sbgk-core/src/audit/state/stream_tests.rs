@@ -75,7 +75,8 @@ fn a_new_journal_names_rules_4_and_a_journal_of_rules_3_is_written_and_replayed_
     assert_eq!((s.rules_version(), genesis_of(&new.0)["rules_version"].as_str()), (RULES_VERSION, Some(RULES_VERSION)));
     assert!(s.set_rules_version(RULES_VERSION_3).is_err(), "the rules are chosen before the journal is started");
     let mut prepared = AuditState::prepare_from_docs(&AuditOntology::base(), "stream", Vec::new()).unwrap();
-    assert!(prepared.set_rules_version("r2r-audit-rules/99").is_err());
+    assert!(prepared.set_rules_version("r2r-audit-rules/6").is_ok());
+    assert!(prepared.set_rules_version("r2r-audit-rules/7").is_err());
 
     let mut t = stream_under_rules_3(&old.0);
     assert_eq!((t.rules_version(), genesis_of(&old.0)["rules_version"].as_str()), (RULES_VERSION_3, Some(RULES_VERSION_3)));

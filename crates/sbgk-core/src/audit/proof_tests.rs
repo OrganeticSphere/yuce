@@ -77,6 +77,44 @@ fn build_of(r: &Run, record: &str, opts: ProofOptions) -> KResult<Value> {
 }
 
 #[test]
+fn historical_inclusion_after_withdrawal_hides_every_quote_and_accounts_for_each_observation() {
+    let r = run("historical", |_, _| {});
+    let full = ProofOptions { self_contained: true, with_status: true };
+    let prior = build_of(&r, &r.claim, full).unwrap();
+    let mut s = AuditState::open(&r.path.0).unwrap();
+    s.withdraw_text("owner", "d", "The first line names the rule.").unwrap();
+    drop(s);
+    verify(&prior, &[], None, None, None).unwrap();
+    let denial = build_of(&r, &r.claim, full).unwrap_err();
+    assert_eq!(denial.expected_by_kernel["proof_code"], "PROOF_QUOTE_WITHDRAWN");
+    let hidden = build_of(&r, &r.claim, ProofOptions::default()).unwrap();
+    let named = build_for_export(
+        &r.path.0,
+        &r.claim,
+        Some(r.seal),
+        &r.checkpoint,
+        Some(&r.signer.verifier().text()),
+        ProofOptions::default(),
+        ExportSource { inclusion_only: true, tape_dir: None },
+    )
+    .unwrap();
+    assert_eq!(hidden, named);
+    assert_eq!(hidden["support_status"], "standing");
+    assert_eq!(hidden["inclusion"]["tape_frames"], json!({}));
+    for marker in ["The first line", "The second line", "The rule has an exception."] {
+        assert!(!to_jcs(&hidden).contains(marker));
+    }
+    assert_eq!(hidden["inclusion"]["quotes"].as_array().unwrap().len(), 2);
+    verify(&hidden, &[], None, None, None).unwrap();
+    let mut duplicate = hidden.clone();
+    duplicate["inclusion"]["quotes"][1] = hidden["inclusion"]["quotes"][0].clone();
+    assert!(check(&duplicate).is_err());
+    let mut missing = hidden;
+    missing["inclusion"]["quotes"].as_array_mut().unwrap().pop();
+    assert!(check(&missing).is_err());
+}
+
+#[test]
 fn a_quittance_of_a_claim_on_two_quotes_checks_without_the_journal_in_both_modes() {
     let r = run("both", |_, _| {});
     for opts in [ProofOptions::default(), ProofOptions { self_contained: true, with_status: true }] {

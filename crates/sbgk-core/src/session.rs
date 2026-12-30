@@ -271,6 +271,27 @@ impl Session {
         rep
     }
 
+    /// Insert or update an external-bytes document descriptor (`--external-excerpt-bytes`), committing the exact
+    /// same `CanonOp::DocPut` into the engine without storing raw document bytes in the WAL.
+    pub fn put_external_document(
+        &mut self,
+        doc_id: &str,
+        version_id: Hash,
+        chunk_hashes: Vec<Hash>,
+        chunk_starts: Vec<usize>,
+        size_bytes: usize,
+    ) -> KResult<()> {
+        if doc_id.len() > MAX_STR {
+            return Err(too_long("doc_id", doc_id.len(), MAX_STR));
+        }
+        if !self.arena.put_external_descriptor(doc_id, version_id, chunk_hashes.clone(), chunk_starts, size_bytes) {
+            return Err(KernelError::new(Code::BadField, "invalid external document chunk descriptor").field("chunks"));
+        }
+        let op = CanonOp::DocPut { doc_id: doc_id.to_string(), version: version_id, chunks: chunk_hashes };
+        self.commit_with_seq(self.last_seq, &op)?;
+        Ok(())
+    }
+
     fn evidence_count_of(&self, doc_id: &str) -> usize {
         self.engine.evidence_count_of_doc(doc_id)
     }

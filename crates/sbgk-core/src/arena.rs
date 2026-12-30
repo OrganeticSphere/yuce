@@ -32,6 +32,8 @@ pub struct DocEntry {
     /// Global start offset of every chunk (same length as `chunk_hashes`).
     pub chunk_starts: Vec<usize>,
     pub bytes: Vec<u8>,
+    pub declared_size: usize,
+    pub external_headless: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +60,7 @@ fn doc_shard(doc_id: &str) -> usize {
 pub struct Arena {
     pub params: CdcParams,
     chunks: Vec<Arc<HashMap<Hash, Arc<Vec<u8>>>>>,
+    declared_chunk_lens: Arc<HashMap<Hash, usize>>,
     docs: Vec<Arc<BTreeMap<String, Arc<DocEntry>>>>,
     pub blobs: BTreeMap<Hash, Vec<u8>>,
 }
@@ -82,6 +85,7 @@ impl Arena {
         Arena {
             params,
             chunks: (0..ARENA_SHARDS).map(|_| Arc::new(HashMap::new())).collect(),
+            declared_chunk_lens: Arc::default(),
             docs: (0..ARENA_SHARDS).map(|_| Arc::new(BTreeMap::new())).collect(),
             blobs: BTreeMap::new(),
         }
@@ -126,8 +130,95 @@ impl Arena {
         }
         let version_id = version_id_of(&hashes);
         let res = PutResult { version_id, chunk_hashes: hashes.clone(), chunks_total: hashes.len(), chunks_new: new, chunks_reused_from_prev: reused };
-        self.doc_insert(doc_id.to_string(), Arc::new(DocEntry { version_id, chunk_hashes: hashes, chunk_starts: starts, bytes: bytes.to_vec() }));
+        self.doc_insert(
+            doc_id.to_string(),
+            Arc::new(DocEntry {
+                version_id,
+                chunk_hashes: hashes,
+                chunk_starts: starts,
+                bytes: bytes.to_vec(),
+                declared_size: bytes.len(),
+                external_headless: false,
+            }),
+        );
         res
+    }
+
+    /// Register a structural descriptor for an `--external-excerpt-bytes` document whose raw bytes are kept outside the WAL.
+    pub fn put_external_descriptor(&mut self, doc_id: &str, version_id: Hash, chunk_hashes: Vec<Hash>, chunk_starts: Vec<usize>, size_bytes: usize) -> bool {
+        if version_id_of(&chunk_hashes) != version_id || chunk_hashes.len() != chunk_starts.len() {
+            return false;
+        }
+        if size_bytes == 0 {
+            if !chunk_hashes.is_empty() {
+                return false;
+            }
+        } else if chunk_starts.is_empty()
+            || chunk_starts[0] != 0
+            || chunk_starts.windows(2).any(|w| w[0] >= w[1])
+            || *chunk_starts.last().unwrap() >= size_bytes
+        {
+            return false;
+        }
+        for (i, &h) in chunk_hashes.iter().enumerate() {
+            let cs = chunk_starts[i];
+            let ce = chunk_starts.get(i + 1).copied().unwrap_or(size_bytes);
+            let len = ce - cs;
+            if let Some(c) = self.chunk_get(&h) {
+                if c.len() != len {
+                    return false;
+                }
+            }
+            if let Some(&known_len) = self.declared_chunk_lens.get(&h) {
+                if known_len != len {
+                    return false;
+                }
+            }
+        }
+        let lens = Arc::make_mut(&mut self.declared_chunk_lens);
+        for (i, &h) in chunk_hashes.iter().enumerate() {
+            let cs = chunk_starts[i];
+            let ce = chunk_starts.get(i + 1).copied().unwrap_or(size_bytes);
+            lens.insert(h, ce - cs);
+        }
+        self.doc_insert(
+            doc_id.to_string(),
+            Arc::new(DocEntry { version_id, chunk_hashes, chunk_starts, bytes: Vec::new(), declared_size: size_bytes, external_headless: true }),
+        );
+        true
+    }
+
+    /// Hydrates live bytes in memory for an external-descriptor document after verifying exact CDC chunk agreement.
+    pub fn hydrate_external_bytes(&mut self, doc_id: &str, bytes: &[u8]) -> bool {
+        let Some(existing) = self.doc_get(doc_id).cloned() else { return false };
+        if existing.declared_size != bytes.len() {
+            return false;
+        }
+        let ranges = chunk_ranges(bytes, &self.params);
+        if ranges.len() != existing.chunk_hashes.len() {
+            return false;
+        }
+        for (i, &(s, e)) in ranges.iter().enumerate() {
+            if existing.chunk_starts[i] != s || sha256(&bytes[s..e]) != existing.chunk_hashes[i] {
+                return false;
+            }
+        }
+        for (i, &(s, e)) in ranges.iter().enumerate() {
+            let h = existing.chunk_hashes[i];
+            self.chunk_shard_mut(&h).entry(h).or_insert_with(|| Arc::new(bytes[s..e].to_vec()));
+        }
+        self.doc_insert(
+            doc_id.to_string(),
+            Arc::new(DocEntry {
+                version_id: existing.version_id,
+                chunk_hashes: existing.chunk_hashes.clone(),
+                chunk_starts: existing.chunk_starts.clone(),
+                bytes: bytes.to_vec(),
+                declared_size: bytes.len(),
+                external_headless: false,
+            }),
+        );
+        true
     }
 
     /// Re-create a document entry from an ordered chunk list (used when opening a container).
@@ -143,9 +234,17 @@ impl Arena {
                 None => return false,
             }
         }
+        let declared_size = bytes.len();
         self.doc_insert(
             doc_id.to_string(),
-            Arc::new(DocEntry { version_id: version_id_of(chunk_hashes), chunk_hashes: chunk_hashes.to_vec(), chunk_starts: starts, bytes }),
+            Arc::new(DocEntry {
+                version_id: version_id_of(chunk_hashes),
+                chunk_hashes: chunk_hashes.to_vec(),
+                chunk_starts: starts,
+                bytes,
+                declared_size,
+                external_headless: false,
+            }),
         );
         true
     }
@@ -190,12 +289,21 @@ impl Arena {
     /// Build the byte anchor of a global span in the current version of a document.
     pub fn anchor_for_span(&self, doc_id: &str, start: usize, end: usize) -> Option<ByteAnchor> {
         let d = self.doc_get(doc_id)?;
-        if start >= end || end > d.bytes.len() {
+        if d.external_headless || start >= end || end > d.bytes.len() {
+            return None;
+        }
+        self.anchor_for_span_with_hash(doc_id, start, end, sha256(&d.bytes[start..end]))
+    }
+
+    /// Build the byte anchor of a global span using a precomputed quote SHA-256 (supports headless external descriptors on replay).
+    pub fn anchor_for_span_with_hash(&self, doc_id: &str, start: usize, end: usize, quote_hash: Hash) -> Option<ByteAnchor> {
+        let d = self.doc_get(doc_id)?;
+        if start >= end || end > d.declared_size {
             return None;
         }
         let mut segs = Vec::new();
         for (i, &cs) in d.chunk_starts.iter().enumerate() {
-            let ce = d.chunk_starts.get(i + 1).copied().unwrap_or(d.bytes.len());
+            let ce = d.chunk_starts.get(i + 1).copied().unwrap_or(d.declared_size);
             if ce <= start {
                 continue;
             }
@@ -206,7 +314,7 @@ impl Arena {
             let e = end.min(ce) - cs;
             segs.push(Seg { chunk: d.chunk_hashes[i], start: s as u32, end: e as u32 });
         }
-        Some(ByteAnchor { doc_id: doc_id.to_string(), doc_version_id: d.version_id, quote_hash: sha256(&d.bytes[start..end]), segs })
+        Some(ByteAnchor { doc_id: doc_id.to_string(), doc_version_id: d.version_id, quote_hash, segs })
     }
 
     pub fn evidence_node(anchor: &ByteAnchor, quote_len: usize) -> EvidenceNode {
@@ -229,14 +337,21 @@ impl Arena {
     /// Verify historical evidence bytes and span continuity. Whether the same ordered
     /// chunk window exists in the current document is checked by the engine.
     pub fn verify_evidence(&self, ev: &EvidenceNode) -> bool {
-        if !ev.has_valid_spans(|h| self.chunk(h).map(|c| c.len())) {
+        if !ev.has_valid_spans(|h| self.chunk(h).map(|c| c.len()).or_else(|| self.declared_chunk_lens.get(h).copied())) {
             return false;
         }
+        let mut any_headless = false;
         for s in &ev.segs {
             match self.chunk_get(&s.chunk) {
                 Some(c) if sha256(c) == s.chunk => {}
+                None if self.declared_chunk_lens.contains_key(&s.chunk) => {
+                    any_headless = true;
+                }
                 _ => return false,
             }
+        }
+        if any_headless {
+            return ev.segs.iter().map(|s| (s.end - s.start) as usize).sum::<usize>() == ev.quote_len as usize;
         }
         match self.quote_bytes(ev) {
             Some(q) => q.len() == ev.quote_len as usize && sha256(&q) == ev.quote_hash,

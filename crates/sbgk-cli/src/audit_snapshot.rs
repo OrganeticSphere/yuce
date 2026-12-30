@@ -6,7 +6,7 @@ use sbgk_core::audit::snapshot::{read_snapshot_from_wal, snapshot_error_json, Sn
 use serde_json::{json, Value};
 use std::path::Path;
 
-pub(super) const FLAGS: &[&str] = &["wal", "target", "expect-run-id", "expect-wal-head", "max-records", "max-bytes"];
+pub(super) const FLAGS: &[&str] = &["wal", "target", "expect-run-id", "expect-wal-head", "expect-tape-roots", "tape-dir", "max-records", "max-bytes"];
 
 pub(super) fn schema() -> Value {
     json!({
@@ -16,6 +16,7 @@ pub(super) fn schema() -> Value {
                         "items": {"type": "string", "pattern": "^([0-9a-f]{64}|@[0-9a-f]{16})$"}},
             "expect_run_id": {"type": "string"},
             "expect_wal_head": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "expect_tape_roots": {"type": "object", "additionalProperties": {"type":"string", "pattern":"^[0-9a-f]{64}$"}},
             "max_records": {"type": "integer", "minimum": 0},
             "max_bytes": {"type": "integer", "minimum": 0}
         }
@@ -41,6 +42,15 @@ pub(super) fn request(args: &Value) -> Result<SnapshotRequest, Value> {
                     return Err(bad());
                 }
                 req.expect_wal_head = Some(head);
+            }
+            "expect_tape_roots" => {
+                for (id, value) in val.as_object().ok_or_else(bad)? {
+                    let root = string(value)?;
+                    if id.trim().is_empty() || root.len() != 64 || !root.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                        return Err(bad());
+                    }
+                    req.expect_tape_roots.insert(id.clone(), root);
+                }
             }
             "max_records" => req.max_records = Some(size()?),
             "max_bytes" => req.max_bytes = Some(size()?),
@@ -93,7 +103,19 @@ fn cli_args(raw: Vec<String>) -> Result<(String, SnapshotRequest), Value> {
     if !a.targets.is_empty() {
         args["targets"] = json!(a.targets);
     }
-    Ok((wal, request(&args)?))
+    if let Some(pairs) = a.get("expect-tape-roots") {
+        let mut roots = serde_json::Map::new();
+        for pair in pairs.split(',') {
+            let (id, root) = pair.rsplit_once('=').ok_or_else(bad)?;
+            if roots.insert(id.to_owned(), json!(root)).is_some() {
+                return Err(bad());
+            }
+        }
+        args["expect_tape_roots"] = Value::Object(roots);
+    }
+    let mut req = request(&args)?;
+    req.tape_dir = a.get("tape-dir").map(Into::into);
+    Ok((wal, req))
 }
 
 pub(super) fn cmd_audit_snapshot(raw: Vec<String>) {

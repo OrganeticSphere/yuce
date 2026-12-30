@@ -31,8 +31,8 @@ function lineOf(local) {
   throw new Error(`the input has no line ${local}`);
 }
 
-test("P7-1: the rules 5 are the newest a genesis record may name", () => {
-  assert.deepEqual([...yv.RULES_VERSIONS], ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5"]);
+test("P7-1, P8-1: the rules 5 fixture keeps its own version after rules 6", () => {
+  assert.deepEqual([...yv.RULES_VERSIONS], ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5", "r2r-audit-rules/6"]);
   assert.equal(FRAMES[0].get("body").get("rules_version"), "r2r-audit-rules/5");
 });
 

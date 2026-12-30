@@ -61,13 +61,17 @@ const GENESIS_FORMAT_V3: &str = "r2r-audit-genesis/3";
 /// Rules 5 are rules 4 with two additions (09.12.2026): an observation, and a withdrawal of text, may name the occurrence of a
 /// repeated quote by the byte offset of its start (`quote_at`); and a claim may rest on alternatives (`basis_rule: "any"`): it
 /// stands while one of its grounds stands. A journal that names rules 4 is replayed, and written on, under rules 4.
+/// Rules 6 extend rules 5 with stenography anchors (`tape_head`), Merkle-proved tape excerpts (`tape_proof`),
+/// and optional external excerpt byte descriptors (`external_excerpt_bytes` in `operator_meta`).
+pub const RULES_VERSION_6: &str = "r2r-audit-rules/6";
+/// The default rules a new journal names and runs under when tape options are not requested (rules 5 compatibility).
 pub const RULES_VERSION: &str = "r2r-audit-rules/5";
 /// The rules of 0.3.0 to 0.3.2.
 pub const RULES_VERSION_4: &str = "r2r-audit-rules/4";
 /// The rules of 0.2.
 pub const RULES_VERSION_3: &str = "r2r-audit-rules/3";
 /// The rules this kernel replays, oldest first.
-pub const RULES_VERSIONS: [&str; 3] = [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION];
+pub const RULES_VERSIONS: [&str; 4] = [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION, RULES_VERSION_6];
 
 /// Validate that `version` names one of `RULES_VERSIONS` supported by this kernel.
 pub fn validate_rules_version(version: &str) -> KResult<()> {
@@ -80,6 +84,7 @@ fn rules_number(name: &str) -> Option<u8> {
         RULES_VERSION_3 => Some(3),
         RULES_VERSION_4 => Some(4),
         RULES_VERSION => Some(5),
+        RULES_VERSION_6 => Some(6),
         _ => None,
     }
 }
@@ -92,10 +97,40 @@ fn rules_list() -> String {
 
 fn rules_name(number: u8) -> &'static str {
     match number {
-        5.. => RULES_VERSION,
+        6.. => RULES_VERSION_6,
+        5 => RULES_VERSION,
         4 => RULES_VERSION_4,
         _ => RULES_VERSION_3,
     }
+}
+
+fn extract_c1_operator_meta(rules: u8, meta: Option<&Value>) -> KResult<(Vec<String>, bool)> {
+    if rules < 6 {
+        return Ok((Vec::new(), false));
+    }
+    let Some(Value::Object(m)) = meta else {
+        return Ok((Vec::new(), false));
+    };
+    let mut pubkeys = Vec::new();
+    if let Some(v) = m.get("scribe_pubkeys") {
+        let arr = v.as_array().ok_or_else(|| bad("operator_meta", "scribe_pubkeys must be an array of verifier keys"))?;
+        for item in arr {
+            let s = item.as_str().ok_or_else(|| bad("operator_meta", "scribe_pubkeys entries must be strings"))?;
+            let norm = super::tape::normalize_scribe_pubkey(s)?;
+            if !pubkeys.contains(&norm) {
+                pubkeys.push(norm);
+            }
+        }
+    }
+    let ext = match m.get("external_excerpt_bytes") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("operator_meta", "external_excerpt_bytes must be a boolean")),
+    };
+    if ext && pubkeys.is_empty() {
+        return Err(bad("operator_meta", "external excerpts require a scribe public key"));
+    }
+    Ok((pubkeys, ext))
 }
 /// The checkpoint `audit-serve` pins a run's settings in, before any record: some rules read it (the circle readers, the refiner,
 /// four eyes at the acceptance of a link).
@@ -516,6 +551,18 @@ struct Receipt {
     request_hash: Hash,
     outcome: Outcome,
     span_hint: Option<Box<SpanHint>>,
+    // Local position only. Excluded from the receipt commitment and wire format.
+    frame_seq: usize,
+    scoped_part: bool,
+    detail: Option<Box<ReceiptDetail>>,
+}
+
+// Derived during both live execution and replay. Never part of the canonical
+// outcome, request hash, or receipt root. No document or quote text is retained.
+#[derive(Debug, Clone)]
+enum ReceiptDetail {
+    Put(usize),
+    Withdrawal { fell: usize, quotes: usize, unpinned_hash: Option<Hash> },
 }
 
 #[derive(Debug, Clone)]
@@ -841,6 +888,10 @@ struct Data {
     /// Derived like `withdrawn`, not committed: the documents a `put_document` gave other bytes than they had. The dispatcher
     /// asks (`AuditStore::doc_replaced`): the reading of such a document is closed for the version it names, and for no other.
     replaced_docs: Arc<BTreeSet<String>>,
+    /// Rules 6: pinned external scribe public keys (`genesis.operator_meta.scribe_pubkeys`).
+    scribe_pubkeys: Vec<String>,
+    /// Rules 6: whether excerpt raw bytes stay outside the WAL (`genesis.operator_meta.external_excerpt_bytes`).
+    external_excerpt_bytes: bool,
 }
 
 struct Core {
@@ -852,6 +903,8 @@ struct Core {
     state_tree: Mutex<Option<state_root::StateTree>>,
     /// Set while `replay_in_place` runs a command: no step of it keeps a copy to go back to. Never set on a fork.
     in_place: bool,
+    /// Set while replaying an already committed WAL frame (`prepare_recorded`), allowing headless external-excerpt anchors to replay.
+    replaying: bool,
 }
 
 impl Core {
@@ -865,7 +918,12 @@ impl Core {
             root_cache: Mutex::new(self.cache().clone()),
             state_tree: Mutex::new(self.state_tree.lock().expect("state tree poisoned").clone()),
             in_place: false,
+            replaying: self.replaying,
         })
+    }
+
+    fn anchored_tape_root(&self, size: usize) -> Option<Hash> {
+        self.data.checkpoints.get(&format!("tape:head:{size}")).and_then(|c| super::persistence::lower_hex(&c["tape_root"]))
     }
 
     /// The keys a command changes, for the `/2` root; `None` for a journal of the first formats.
@@ -998,7 +1056,7 @@ impl Core {
                 Outcome::Error(error)
             }
         };
-        next.seal(actor, id, command, &outcome);
+        next.seal(actor, id, command, &outcome, self.before_withdrawal(command));
         Ok((next, outcome))
     }
 
@@ -1008,23 +1066,69 @@ impl Core {
     /// other than the recorded one: the caller refuses the journal as it refuses any divergence, and nothing reads the half-changed
     /// state after `seal` has written its receipt into it.
     fn replay_in_place(&mut self, actor: &str, id: &str, command: &Value) -> Outcome {
+        let before = self.before_withdrawal(command);
         self.begin_roots(command);
         self.session.reset_transients();
         self.in_place = true;
         let executed = if command["kind"] == "batch" { self.batch(actor, command, None) } else { self.execute(actor, command) };
         self.in_place = false;
         let outcome = executed.unwrap_or_else(Outcome::Error);
-        self.seal(actor, id, command, &outcome);
+        self.seal(actor, id, command, &outcome, before);
         outcome
     }
 
+    fn before_withdrawal(&self, command: &Value) -> Option<Arc<Vec<bool>>> {
+        matches!(command["kind"].as_str(), Some("revoke" | "revoke_text")).then(|| self.standing_flags())
+    }
+
+    fn newly_fallen_counts(&self, before: &[bool]) -> (usize, usize) {
+        let now = self.standing_flags();
+        let mut rows = 0;
+        let mut quotes = 0;
+        for ((record, stood), stands) in self.data.records.iter().zip(before).zip(now.iter()) {
+            if *stood && !*stands {
+                if record.kind == RecordKind::Observe {
+                    quotes += 1;
+                } else {
+                    rows += 1;
+                }
+            }
+        }
+        (rows, quotes)
+    }
+
     /// What every staged command ends with, failed or not: the engine root, the receipt, an audit root to compute.
-    fn seal(&mut self, actor: &str, id: &str, command: &Value, outcome: &Outcome) {
+    fn seal(&mut self, actor: &str, id: &str, command: &Value, outcome: &Outcome, before: Option<Arc<Vec<bool>>>) {
         self.engine_root = self.session.engine.root();
         let span_hint = extract_span_hint(command, outcome);
-        self.data
-            .receipts
-            .insert((actor.into(), id.into()), Arc::new(Receipt { request_hash: request_hash(actor, command), outcome: outcome.clone(), span_hint }));
+        // Genesis is frame 0. Every subsequent frame, including a refusal
+        // or a seal, inserts exactly one previously unused receipt.
+        let frame_seq = self.data.receipts.len() + 1;
+        let detail = if let Some(before) = before {
+            let (fell, quotes) = self.newly_fallen_counts(&before);
+            // The kernel may have added tape offsets from local bytes that can later disappear.
+            let unpinned_hash = command.get("tape_offsets").map(|_| {
+                let mut original = command.clone();
+                original.as_object_mut().expect("command with offsets").remove("tape_offsets");
+                request_hash(actor, &original)
+            });
+            Some(Box::new(ReceiptDetail::Withdrawal { fell, quotes, unpinned_hash }))
+        } else if command["kind"] == "put_document" {
+            Some(Box::new(ReceiptDetail::Put(self.data.source_documents.len())))
+        } else {
+            None
+        };
+        self.data.receipts.insert(
+            (actor.into(), id.into()),
+            Arc::new(Receipt {
+                request_hash: request_hash(actor, command),
+                outcome: outcome.clone(),
+                span_hint,
+                frame_seq,
+                detail,
+                scoped_part: command["kind"] == "submit" && command.get("allowed_records").is_some(),
+            }),
+        );
         if let Some(d) = self.dirty() {
             d.receipts.insert((actor.into(), id.into()));
         }
@@ -1635,36 +1739,76 @@ impl Core {
         let (doc_id, quote) = if parsed.kind == RecordKind::Observe {
             let doc_id = string(&body, "doc_id")?.to_string();
             let quote = body["exact_quote"].as_str().expect("parser quote").to_string();
-            let bytes = self.session.arena.doc(&doc_id).map(|d| d.bytes.as_slice());
-            let span = match parsed.quote_at {
-                Some(at) => quote_span_at(scope, &doc_id, bytes, &quote, at)?,
-                None => quote_span(scope, &doc_id, bytes, &quote)?,
+            let is_headless = self.session.arena.doc(&doc_id).is_some_and(|d| d.external_headless);
+            let (span, anchor, version) = if is_headless {
+                if !scope.docs.iter().any(|d| d == &doc_id) {
+                    return Err(bad("doc_id", "document is outside the directive"));
+                }
+                if !self.replaying {
+                    return Err(KernelError::new(
+                        Code::QuoteNotFoundInBytes,
+                        "external excerpt bytes are not present on this host; new quotes cannot be bound",
+                    )
+                    .field("exact_quote"));
+                }
+                let at = parsed.quote_at.ok_or_else(|| bad("quote_at", "external headless excerpt observation requires pinned quote_at"))?;
+                let doc = self.session.arena.doc(&doc_id).expect("checked headless document");
+                let end = at
+                    .checked_add(quote.len())
+                    .filter(|&e| !quote.is_empty() && e <= doc.declared_size)
+                    .ok_or_else(|| KernelError::new(Code::QuoteNotFoundInBytes, "quote span exceeds declared external document size").field("quote_at"))?;
+                let inside =
+                    scope.ranges.is_empty() || scope.ranges.iter().any(|(d, s, e)| d == &doc_id && *s <= at && end <= *e && *s < *e && *e <= doc.declared_size);
+                if !inside {
+                    return Err(bad("quote_at", "quote is outside the issued byte ranges"));
+                }
+                let version = doc.version_id;
+                let span = Occurrence { start: at, end };
+                if let Some(hit) = self.withdrawn_occurrences(&doc_id, version).into_iter().find(|o| o.start < span.end && span.start < o.end) {
+                    return Err(KernelError::new(Code::EvidenceRevoked, "this quote overlaps withdrawn text: quote other text or drop the line")
+                        .field("exact_quote")
+                        .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
+                        .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
+                }
+                let anchor = self
+                    .session
+                    .arena
+                    .anchor_for_span_with_hash(&doc_id, span.start, span.end, sha256(quote.as_bytes()))
+                    .expect("validated headless quote span");
+                (span, anchor, version)
+            } else {
+                let bytes = self.session.arena.doc(&doc_id).map(|d| d.bytes.as_slice());
+                let span = match parsed.quote_at {
+                    Some(at) => quote_span_at(scope, &doc_id, bytes, &quote, at)?,
+                    None => quote_span(scope, &doc_id, bytes, &quote)?,
+                };
+                let doc = self.session.arena.doc(&doc_id).expect("quote_span found the document");
+                let version = doc.version_id;
+                // rules 5: an occurrence withdrawn on its own takes no new quote either
+                if let Some(hit) = self.withdrawn_occurrences(&doc_id, version).into_iter().find(|o| o.start < span.end && span.start < o.end) {
+                    return Err(KernelError::new(Code::EvidenceRevoked, "this quote overlaps withdrawn text: quote other text or drop the line")
+                        .field("exact_quote")
+                        .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
+                        .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
+                }
+                if let Some(hit) = self
+                    .data
+                    .withdrawn
+                    .get(&doc_id)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|text| occurrences_around(&doc.bytes, text, &span))
+                    .find(|o| o.start < span.end && span.start < o.end)
+                {
+                    return Err(KernelError::new(Code::EvidenceRevoked, "this quote overlaps withdrawn text: quote other text or drop the line")
+                        .field("exact_quote")
+                        .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
+                        .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
+                }
+                // quote_span has already checked scope, global uniqueness (or, under rules 5, the occurrence named) and the exact bytes.
+                let anchor = self.session.arena.anchor_for_span(&doc_id, span.start, span.end).expect("validated quote span");
+                (span, anchor, version)
             };
-            let doc = self.session.arena.doc(&doc_id).expect("quote_span found the document");
-            let version = doc.version_id;
-            // rules 5: an occurrence withdrawn on its own takes no new quote either
-            if let Some(hit) = self.withdrawn_occurrences(&doc_id, version).into_iter().find(|o| o.start < span.end && span.start < o.end) {
-                return Err(KernelError::new(Code::EvidenceRevoked, "this quote overlaps withdrawn text: quote other text or drop the line")
-                    .field("exact_quote")
-                    .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
-                    .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
-            }
-            if let Some(hit) = self
-                .data
-                .withdrawn
-                .get(&doc_id)
-                .into_iter()
-                .flatten()
-                .flat_map(|text| occurrences_around(&doc.bytes, text, &span))
-                .find(|o| o.start < span.end && span.start < o.end)
-            {
-                return Err(KernelError::new(Code::EvidenceRevoked, "this quote overlaps withdrawn text: quote other text or drop the line")
-                    .field("exact_quote")
-                    .expected(json!({"withdrawn_span":[hit.start,hit.end]}))
-                    .obligation(json!({"action":"quote_other_text_or_drop_the_line"})));
-            }
-            // quote_span has already checked scope, global uniqueness (or, under rules 5, the occurrence named) and the exact bytes.
-            let anchor = self.session.arena.anchor_for_span(&doc_id, span.start, span.end).expect("validated quote span");
             let next_seq = self.session.wal.last_seq + 1;
             let node = self.session.binding_for_anchor(&anchor, quote.len()).map_err(|e| e.with_seq(next_seq))?;
             let evidence = node.id();
@@ -1915,8 +2059,12 @@ fn scope_from_value(v: &Value) -> KResult<Scope> {
     Ok(Scope { docs, topic, ranges: out })
 }
 
+#[path = "swarm_receipt.rs"]
+mod swarm_receipt;
+
 /// A durable audit session. `new` is read-only until a v2 journal has been attached with `create`/`open`.
 pub struct AuditState {
+    swarm_index: swarm_receipt::Index,
     core: Core,
     journal: Option<AuditJournal>,
     // Read-only projection of committed checkpoint frames; not part of the audit root or WAL format.
@@ -1943,6 +2091,12 @@ pub struct AuditState {
     /// The key that signs each new seal and the folder its checkpoints go to (SPEC_V02_STEP4), and the seals left unsigned.
     signer: Option<(super::sign::NoteSigner, PathBuf)>,
     sign_failures: Vec<(usize, String)>,
+    // Operator-local storage, excluded from the genesis, WAL and every root.
+    tape_dir: Option<PathBuf>,
+    local_excerpts: BTreeMap<String, Vec<super::tape::TapeEvent>>,
+    // Derived only from successful journal frames. Never serialized into a root.
+    // (last tape_head frame, last frame requiring L2 seal coverage).
+    tape_position: Option<(usize, usize)>,
     /// Whether each WAL frame calls `sync_data()` immediately (default `true`). Batch callers may defer sync until `sync_wal()`.
     sync_each_frame: bool,
 }
@@ -2070,6 +2224,7 @@ impl AuditState {
                 root_cache: Mutex::default(),
                 state_tree: Mutex::new(None),
                 in_place: false,
+                replaying: false,
                 data: Data {
                     run_id: "unbound".into(),
                     manifest_hash: ZERO_HASH,
@@ -2102,10 +2257,13 @@ impl AuditState {
                     rules: 5,
                     claims_by_key: Sharded::default(),
                     replaced_docs: Arc::default(),
+                    scribe_pubkeys: Vec::new(),
+                    external_excerpt_bytes: false,
                 },
             },
             journal: None,
             telemetry_frames: Vec::new(),
+            swarm_index: Default::default(),
             links_off: false,
             genesis: None,
             pending_base: None,
@@ -2116,6 +2274,9 @@ impl AuditState {
             seals: Vec::new(),
             signer: None,
             sign_failures: Vec::new(),
+            tape_dir: None,
+            local_excerpts: BTreeMap::new(),
+            tape_position: None,
             sync_each_frame: true,
         })
     }
@@ -2166,6 +2327,19 @@ impl AuditState {
         if spec.operator_meta.as_ref().is_some_and(|m| !m.is_object() || to_jcs(m).len() > MAX_OPERATOR_META_BYTES) {
             return Err(bad("operator_meta", format!("operator_meta is an object of at most {MAX_OPERATOR_META_BYTES} bytes")));
         }
+        if self.core.data.rules >= 6
+            && self
+                .core
+                .data
+                .source_documents
+                .keys()
+                .any(|id| super::tape::requires_tape_proof(id, self.core.session.arena.doc(id).map(|d| d.bytes.as_slice())))
+        {
+            return Err(bad("source_documents", "a tape excerpt must follow its anchor"));
+        }
+        let (pubkeys, ext) = extract_c1_operator_meta(self.core.data.rules, spec.operator_meta.as_ref())?;
+        self.core.data.scribe_pubkeys = pubkeys;
+        self.core.data.external_excerpt_bytes = ext;
         self.genesis = Some(GenesisMeta {
             questions: spec.questions.clone(),
             settings_hash: settings_hash(&spec.settings),
@@ -2403,6 +2577,11 @@ impl AuditState {
         if self.is_closed() {
             return Ok(json!({"closed": true, "already": true}));
         }
+        if self.core.data.rules >= 6
+            && self.core.data.checkpoints.get("tape:head").is_some_and(|h| h["anchor"]["open_requests"].as_array().is_some_and(|a| !a.is_empty()))
+        {
+            return Err(bad("open_requests", "cannot close with pending tape requests"));
+        }
         self.seal()?;
         match self.commit("kernel", "audit-close", &json!({"kind": "close"}))? {
             Outcome::Value(v) => Ok(v),
@@ -2526,19 +2705,7 @@ impl AuditState {
 
     /// Records that stood at the earlier point and no longer stand. Record order is append-only.
     pub fn newly_fallen_counts(&self, before: &[bool]) -> (usize, usize) {
-        let now = self.core.standing_flags();
-        let mut rows = 0;
-        let mut quotes = 0;
-        for ((record, stood), stands) in self.core.data.records.iter().zip(before).zip(now.iter()) {
-            if *stood && !*stands {
-                if record.kind == RecordKind::Observe {
-                    quotes += 1;
-                } else {
-                    rows += 1;
-                }
-            }
-        }
-        (rows, quotes)
+        self.core.newly_fallen_counts(before)
     }
 
     /// The kind of each record, in record order, and whether it stands.
@@ -2700,10 +2867,14 @@ impl AuditState {
     /// all from the same read, so a journal that grows under it (a live server's) cannot give it two ends.
     pub(crate) fn verify_scan(scan: &super::persistence::JournalScan, visit: &mut dyn FnMut(usize, &AuditState, Hash)) -> KResult<(Self, VerifiedJournal)> {
         let heads = &scan.heads;
-        let state = Self::replay(scan, &mut |n, state, _| {
+        let mut state = Self::replay(scan, &mut |n, state, _| {
             visit(n, state, heads[n - 1]);
             Ok(())
         })?;
+        // Same verified read as the receipts. The offline state has no writer.
+        if state.is_v3() {
+            state.frames.clone_from(heads);
+        }
         let document_puts =
             scan.payloads.iter().skip(1).filter(|p| p["outcome"]["kind"] != "error").map(|p| document_puts(&p["command"], &p["outcome"]["result"])).sum();
         let read = VerifiedJournal {
@@ -2734,6 +2905,7 @@ impl AuditState {
                     core: state.core.fork()?,
                     journal: None,
                     telemetry_frames: Vec::new(),
+                    swarm_index: Default::default(),
                     links_off: false,
                     genesis: state.genesis.clone(),
                     pending_base: None,
@@ -2744,6 +2916,9 @@ impl AuditState {
                     seals: Vec::new(),
                     signer: None,
                     sign_failures: Vec::new(),
+                    tape_dir: None,
+                    local_excerpts: BTreeMap::new(),
+                    tape_position: None,
                     sync_each_frame: true,
                 };
                 copy.attach_new_journal(&scratch(n, k), &genesis["base_ontology"])?;
@@ -2813,6 +2988,12 @@ impl AuditState {
         let meta = if v3 { Some(genesis_v3_meta(genesis)?) } else { None };
         let mut state = Self::new(&genesis["base_ontology"], &[])?;
         state.core.data.rules = meta.as_ref().and_then(|m| rules_number(m.rules_version)).unwrap_or(3);
+        let (pubkeys, ext) = extract_c1_operator_meta(state.core.data.rules, meta.as_ref().and_then(|m| m.operator_meta.as_ref()))?;
+        if state.core.data.rules >= 6 && genesis["source_documents"].as_object().is_some_and(|m| m.keys().any(|k| k.starts_with("tape:"))) {
+            return Err(bad("source_documents", "a tape excerpt must follow its anchor"));
+        }
+        state.core.data.scribe_pubkeys = pubkeys;
+        state.core.data.external_excerpt_bytes = ext;
         state.core.data.withdrawal_closes_bytes = genesis["format"] != GENESIS_FORMAT_EXACT_SPAN;
         state.core.data.run_id = string(genesis, "run_id")?.into();
         state.core.data.manifest_hash = kernel_hash(genesis, "manifest_hash", v3)?;
@@ -2866,6 +3047,9 @@ impl AuditState {
     pub(super) fn replay_frame(&mut self, n: usize, payload: &Value, heads: &[Hash], records_root: Option<&Hash>, v3: bool) -> KResult<()> {
         let state = self;
         let before = state.core.data.records.len();
+        if payload["command"]["kind"] == "tape_head" && payload["outcome"]["kind"] == "value" {
+            check_tape_genesis(&payload["command"]["anchor"], heads)?;
+        }
         let actor = string(payload, "actor")?;
         let request_id = string(payload, "submission_id")?;
         let request_hash = request_hash(actor, &payload["command"]);
@@ -2903,8 +3087,40 @@ impl AuditState {
         if v3 && payload["command"]["kind"] == "seal" && payload["outcome"]["kind"] != "error" {
             state.seals.push((n, seal_hash(&payload["command"]["seal"])));
         }
+        if state.swarm_receipts_enabled() {
+            if let Some(row) = state.swarm_index.next(n, payload)? {
+                state.swarm_index.install(row);
+            }
+        }
+        state.project_tape(n, payload);
         state.project_telemetry(payload);
         Ok(())
+    }
+
+    fn project_tape(&mut self, seq: usize, payload: &Value) {
+        if self.core.data.rules < 6 || payload["outcome"]["kind"] != "value" {
+            return;
+        }
+        let op = &payload["command"];
+        if op["kind"] == "tape_head" {
+            self.tape_position = Some((seq, seq));
+        } else if op["kind"] == "put_document" && op.get("tape_proof").is_some() {
+            if let Some((_, last)) = &mut self.tape_position {
+                *last = seq;
+            }
+        }
+    }
+
+    /// The first covering seal must follow BOTH the last head and any later excerpt.
+    pub fn tape_bindings(&self) -> Vec<Value> {
+        let Some((head, last)) = self.tape_position else { return Vec::new() };
+        let anchor = &self.core.data.checkpoints.get("tape:head").expect("committed anchor")["anchor"];
+        let seal = self.seals.get(self.seals.partition_point(|(n, _)| *n <= last)).map(|s| s.0);
+        vec![json!({
+            "tape_id": self.run_id(), "tape_head_frame_seq": head, "head_size": anchor["tape_size"],
+            "head_root": anchor["tape_root"], "open_requests": anchor["open_requests"],
+            "sealed": seal.is_some(), "covering_seal_seq": seal,
+        })]
     }
 
     fn project_telemetry(&mut self, payload: &Value) {
@@ -2964,6 +3180,10 @@ impl AuditState {
     pub fn is_answer_support(&self, id: &RecordId) -> bool {
         self.core.answer_support(id)
     }
+    pub(super) fn genesis_source_bytes(&self, id: &str) -> Option<&[u8]> {
+        self.core.session.arena.doc(id).filter(|doc| !doc.external_headless).map(|doc| doc.bytes.as_slice())
+    }
+
     pub fn source_document(&self, id: &str) -> Option<Value> {
         self.core.data.source_documents.get(id).cloned()
     }
@@ -3124,6 +3344,63 @@ impl AuditState {
         }
         ids
     }
+    /// Original projection at the withdrawal frame, even after more writes or a restart.
+    pub fn submission_withdrawal(&self, actor: &str, id: &str) -> Option<(usize, usize, usize)> {
+        let r = self.core.data.receipts.get(&(actor.into(), id.into()))?;
+        match r.detail.as_deref()? {
+            ReceiptDetail::Withdrawal { fell, quotes, .. } => Some((r.frame_seq, *fell, *quotes)),
+            _ => None,
+        }
+    }
+
+    /// Source count just after a put, without looking at the live document set.
+    pub fn submission_document_count(&self, actor: &str, id: &str) -> Option<usize> {
+        let r = self.core.data.receipts.get(&(actor.into(), id.into()))?;
+        match r.detail.as_deref()? {
+            ReceiptDetail::Put(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// Read-only receipt metadata for a journal writer or a completed verified replay.
+    /// The caller authorizes the actor. No document or error text is returned.
+    pub fn submission_status(&self, actor: &str, id: &str) -> KResult<Value> {
+        identifier(actor, "actor")?;
+        identifier(id, "submission_id")?;
+        let current = self.frames.last().ok_or_else(|| bad("wal", "submission status needs a verified v3 journal"))?;
+        if let Some(r) = self.swarm_index.status(actor, id, &self.frames) {
+            return r;
+        }
+        let Some(receipt) = self.core.data.receipts.get(&(actor.into(), id.into())) else {
+            return Ok(json!({"found":false,"status":"NOT_FOUND","current_wal_head":to_hex(current)}));
+        };
+        let head = self.frames.get(receipt.frame_seq).ok_or_else(|| bad("wal", "receipt frame is not in the verified journal"))?;
+        let (status, accepted, failed_index) = match &receipt.outcome {
+            Outcome::Records(r) => {
+                let status = if r.error.is_none() {
+                    "COMMITTED"
+                } else if r.accepted.is_empty() {
+                    "REFUSED"
+                } else {
+                    "PARTIAL"
+                };
+                (status, r.accepted.iter().map(|x| to_hex(&x.0)).collect::<Vec<_>>(), r.failed_index)
+            }
+            Outcome::Error(_) => ("REFUSED", Vec::new(), None),
+            Outcome::Value(_) => ("COMMITTED", Vec::new(), None),
+        };
+        // Only the direct Records command guarantees a contiguous prefix.
+        // A batch or metadata command has no such line-position contract.
+        let prefix = match &receipt.outcome {
+            Outcome::Records(r) if !receipt.scoped_part && (r.error.is_none() || r.failed_index == Some(r.accepted.len())) => Some(r.accepted.len()),
+            _ => None,
+        };
+        Ok(json!({"found":true,"status":status,"frame_seq":receipt.frame_seq,"frame_seqs":[receipt.frame_seq],"request_hash":to_hex(&receipt.request_hash),
+            "scoped_part":receipt.scoped_part,"accepted_count":accepted.len(),"prefix_contiguous":prefix.is_some(),
+            "accepted_prefix_len":prefix,"accepted_ids":accepted,"failed_index":failed_index,
+            "committed_wal_head":to_hex(head),"current_wal_head":to_hex(current)}))
+    }
+
     /// Read-only: the stored outcome under `(actor, id)`, whatever request produced it, as `submit_operations_id` returned it
     /// (an error outcome as `{"error": ...}`). Client-facing `candidate_spans` are filtered on the returned copy without
     /// altering the canonical receipt hashed into `audit_root`.
@@ -3166,7 +3443,8 @@ impl AuditState {
 
     fn live_candidate_spans(&self, doc_id: &str, exact_quote: Option<&str>, existing: &[Value]) -> Vec<Value> {
         let closed = self.core.closed_spans(doc_id);
-        if let (Some(doc), Some(quote)) = (self.core.session.arena.doc(doc_id), exact_quote.filter(|q| !q.is_empty())) {
+        let live_doc = self.core.session.arena.doc(doc_id).filter(|d| !d.external_headless && self.excerpt_available(doc_id));
+        if let (Some(doc), Some(quote)) = (live_doc, exact_quote.filter(|q| !q.is_empty())) {
             return find_all(&doc.bytes, quote.as_bytes())
                 .into_iter()
                 .filter(|r| !overlaps_closed(r, &closed))
@@ -3288,30 +3566,77 @@ impl AuditState {
         let map = self.core.data.receipts.is_empty() || self.core.data.checkpoints.contains_key(super::versions::KEY);
         #[cfg(test)]
         let failed = failed || COPY_REPLAY.with(std::cell::Cell::get);
-        if failed || map {
-            return self.prepare(actor, id, &entry["command"]);
-        }
-        Ok(self.core.replay_in_place(actor, id, &entry["command"]))
+        self.core.replaying = true;
+        let res = if failed || map { self.prepare(actor, id, &entry["command"]) } else { Ok(self.core.replay_in_place(actor, id, &entry["command"])) };
+        self.core.replaying = false;
+        res
     }
 
     fn commit(&mut self, actor: &str, id: &str, command: &Value) -> KResult<Outcome> {
-        self.check_command(actor, id, command)?;
+        self.commit_indexed(actor, id, command).map_err(|(_, e)| e)
+    }
+
+    fn commit_indexed(&mut self, actor: &str, id: &str, command: &Value) -> Result<Outcome, (Option<usize>, KernelError)> {
+        self.check_command(actor, id, command).map_err(|e| (None, e))?;
         let hash = request_hash(actor, command);
         if let Some(answer) = self.receipt(actor, id, &hash) {
-            return answer;
+            return answer.map_err(|e| (None, e));
         }
         // nothing is written that a replay refuses: the close is the last frame of a journal (0.3.0: `audit-stream` writes through
         // the library, where only the server kept a closed run closed)
         if self.is_closed() {
-            return Err(bad("command", "the run is closed: its close is the last frame of the journal"));
+            return Err((None, bad("command", "the run is closed: its close is the last frame of the journal")));
         }
-        let (next, outcome) = self.staged(actor, id, command)?;
+        // A refusal that depended on bytes must not turn into a successful
+        // observation when replay has only an external descriptor.
+        if self.core.data.external_excerpt_bytes {
+            let validate = |op: &Value| -> Result<(), (Option<usize>, KernelError)> {
+                if op["kind"] == "submit" {
+                    let scope = scope_from_value(&op["scope"]).map_err(|e| (None, e))?;
+                    for (i, line) in op["lines"].as_array().into_iter().flatten().enumerate() {
+                        if line["kind"] != "observe" {
+                            continue;
+                        }
+                        let Some(doc) = line["doc_id"].as_str().filter(|id| id.starts_with("tape:")) else { continue };
+                        let source = self.core.session.arena.doc(doc).filter(|d| !d.external_headless && self.excerpt_available(doc)).ok_or_else(|| {
+                            (Some(i), KernelError::new(Code::QuoteNotFoundInBytes, "external excerpt bytes are unavailable").field("exact_quote"))
+                        })?;
+                        let text = line["exact_quote"].as_str().ok_or_else(|| (Some(i), bad("exact_quote", "expected text")))?;
+                        if let Some(at) = line.get("quote_at") {
+                            let at = records::offset(at, "quote_at").map_err(|e| (Some(i), e))?;
+                            quote_span_at_with_closed(&scope, doc, Some(&source.bytes), text, at, || self.core.closed_spans(doc)).map_err(|e| (Some(i), e))?;
+                        } else {
+                            // Pinning leaves missing or ambiguous quotes unchanged. Report the
+                            // original span error and candidates before writing any WAL frame.
+                            quote_span_with_closed(&scope, doc, Some(&source.bytes), text, || self.core.closed_spans(doc)).map_err(|e| (Some(i), e))?;
+                            return Err((Some(i), bad("quote_at", "external observations must be pinned before commit")));
+                        }
+                    }
+                }
+                Ok(())
+            };
+            validate(command)?;
+            for op in command["operations"].as_array().into_iter().flatten() {
+                validate(op).map_err(|(_, e)| (None, e))?;
+            }
+        }
+        let (next, outcome) = self.staged(actor, id, command).map_err(|e| (None, e))?;
+        if self.core.data.rules >= 6 && (command["kind"] == "tape_head" || command.get("tape_proof").is_some()) {
+            if let Outcome::Error(error) = outcome {
+                return Err((None, error));
+            }
+        }
         let payload = json!({"actor":actor,"submission_id":id,"request_hash":to_hex(&hash),"command":command,"outcome":outcome.value(),
             "engine_root":to_hex(&next.engine_root()),"audit_root":to_hex(&next.audit_root())});
-        self.check_depth(&payload)?;
+        self.check_depth(&payload).map_err(|e| (None, e))?;
         let records_root = self.is_v3().then(|| next.records_root_since(self.core.data.records.len()));
-        self.journal.as_mut().expect("checked journal").append(&payload, records_root.as_ref())?;
+        let projection = if self.swarm_receipts_enabled() { self.swarm_index.next(self.frames.len(), &payload).map_err(|e| (None, e))? } else { None };
+        self.journal.as_mut().expect("checked journal").append(&payload, records_root.as_ref()).map_err(|e| (None, e))?;
+        if let Some(row) = projection {
+            self.swarm_index.install(row);
+        }
         self.core = next.core;
+        self.project_tape(self.frames.len(), &payload);
         self.project_telemetry(&payload);
         if self.is_v3() {
             self.frames.push(self.journal.as_ref().expect("checked journal").head());
@@ -3375,6 +3700,7 @@ impl AuditState {
             core,
             journal: None,
             telemetry_frames: Vec::new(),
+            swarm_index: Default::default(),
             links_off: false,
             genesis: self.genesis.clone(),
             pending_base: None,
@@ -3385,6 +3711,9 @@ impl AuditState {
             seals: Vec::new(),
             signer: None,
             sign_failures: Vec::new(),
+            tape_dir: None,
+            local_excerpts: BTreeMap::new(),
+            tape_position: None,
             sync_each_frame: self.sync_each_frame,
         }
     }
@@ -3438,9 +3767,58 @@ impl AuditState {
     }
 
     fn value_command(&mut self, actor: &str, command: Value) -> KResult<Value> {
+        self.value_command_id(actor, None, command)
+    }
+
+    // A committed value operation must not depend on current source bytes. Match
+    // its original content before checking any live preconditions or hydrating it.
+    fn prior_value(&self, actor: &str, id: Option<&str>, command: &Value) -> Option<KResult<Value>> {
+        let id = id?;
+        let prior = self.core.data.receipts.get(&(actor.into(), id.into()))?;
+        if let Err(error) = self.check_command(actor, id, command) {
+            return Some(Err(error));
+        }
+        let expected = match prior.detail.as_deref() {
+            Some(ReceiptDetail::Withdrawal { unpinned_hash: Some(hash), .. }) => *hash,
+            _ => prior.request_hash,
+        };
+        if request_hash(actor, command) != expected {
+            return Some(Err(bad("submission_id", "the same id was already used for different content")));
+        }
+        Some(match &prior.outcome {
+            Outcome::Value(v) => Ok(v.clone()),
+            Outcome::Error(e) => Err(self.filter_command_error(command, e.clone())),
+            Outcome::Records(_) => Err(bad("command", "unexpected records outcome")),
+        })
+    }
+
+    fn value_command_id(&mut self, actor: &str, id: Option<&str>, mut command: Value) -> KResult<Value> {
+        if let Some(reply) = self.prior_value(actor, id, &command) {
+            return reply;
+        }
+        if self.core.data.external_excerpt_bytes && command["kind"] == "revoke_text" && command["doc_id"].as_str().is_some_and(|d| d.starts_with("tape:")) {
+            let id = command["doc_id"].as_str().expect("tape id");
+            let doc = self
+                .core
+                .session
+                .arena
+                .doc(id)
+                .filter(|d| !d.external_headless && self.excerpt_available(id))
+                .ok_or_else(|| bad("doc_id", "excerpt bytes unavailable; revoke the observation by id"))?;
+            let text = command["exact_quote"].as_str().ok_or_else(|| bad("exact_quote", "expected text"))?;
+            if let Some(value) = command.get("quote_at") {
+                occurrence_at_with_closed(&doc.bytes, text.as_bytes(), records::offset(value, "quote_at")?, || self.core.closed_spans(id))?;
+            } else {
+                let hits = find_all(&doc.bytes, text.as_bytes());
+                if hits.is_empty() {
+                    return Err(bad("exact_quote", "no matching occurrence"));
+                }
+                command["tape_offsets"] = json!(hits.iter().map(|o| o.start).collect::<Vec<_>>());
+            }
+        }
         // This in-process method is a fresh invocation, not an RPC retry token. In particular A -> B -> A document
         // updates must not reuse the first A's historical receipt. Remote retry semantics use explicit submission ids.
-        let id = self.auto_id(actor, &command);
+        let id = id.map(str::to_owned).unwrap_or_else(|| self.auto_id(actor, &command));
         match self.commit(actor, &id, &command)? {
             Outcome::Value(v) => Ok(v),
             Outcome::Error(e) => Err(self.filter_command_error(&command, e)),
@@ -3494,23 +3872,75 @@ impl AuditState {
     }
 
     pub fn submit_records_id(&mut self, id: &str, actor: &str, directive: &str, scope: &Scope, lines: &[Value]) -> SubmitReport {
-        let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"lines":lines});
+        let pinned = self.pin_external_quote_offsets(scope, lines);
+        let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"lines":pinned});
         let command = self.version_submit_command(id, actor, command);
-        match self.commit(actor, id, &command) {
-            Ok(Outcome::Records(r)) => self.filter_submit_report(r, lines),
-            Ok(Outcome::Error(e)) | Err(e) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+        match self.commit_indexed(actor, id, &command) {
+            Ok(Outcome::Records(r)) => self.filter_submit_report(r, &pinned),
+            Ok(Outcome::Error(e)) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+            Err((idx, e)) => SubmitReport { accepted: Vec::new(), failed_index: Some(idx.unwrap_or(0)), error: Some(e) },
             Ok(Outcome::Value(_)) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(bad("command", "unexpected outcome")) },
         }
     }
 
+    /// Submit cross-log relay records (`Role::Relay`), permitting transition relations (`supersedes`) even when swarm links are off.
+    pub fn submit_records_relay(&mut self, id: &str, actor: &str, directive: &str, scope: &Scope, lines: &[Value]) -> SubmitReport {
+        if self.links_off && lines.iter().any(|l| l["kind"] == "relation" && l["rel"] != "supersedes") {
+            return SubmitReport {
+                accepted: vec![],
+                failed_index: Some(0),
+                error: Some(bad("rel", "only supersedes is permitted for a relay with links off")),
+            };
+        }
+        let saved_links_off = self.links_off;
+        self.links_off = false;
+        let report = self.submit_records_id(id, actor, directive, scope, lines);
+        self.links_off = saved_links_off;
+        report
+    }
+
+    /// Pins deterministic `quote_at` byte offsets for unique observations over external-bytes documents before WAL commit.
+    pub fn pin_external_quote_offsets(&self, scope: &Scope, lines: &[Value]) -> Vec<Value> {
+        if !self.core.data.external_excerpt_bytes || self.core.data.rules < 6 {
+            return lines.to_vec();
+        }
+        lines
+            .iter()
+            .map(|line| {
+                if line.get("kind").and_then(Value::as_str) == Some("observe") && line.get("quote_at").is_none() {
+                    if let (Some(doc_id), Some(quote)) = (line.get("doc_id").and_then(Value::as_str), line.get("exact_quote").and_then(Value::as_str)) {
+                        if let Some(doc) = self
+                            .core
+                            .session
+                            .arena
+                            .doc(doc_id)
+                            .filter(|d| doc_id.starts_with("tape:") && !d.external_headless && self.excerpt_available(doc_id))
+                        {
+                            if let Ok(span) = quote_span(scope, doc_id, Some(&doc.bytes), quote) {
+                                let mut copy = line.clone();
+                                if let Some(obj) = copy.as_object_mut() {
+                                    obj.insert("quote_at".to_string(), json!(span.start));
+                                    return copy;
+                                }
+                            }
+                        }
+                    }
+                }
+                line.clone()
+            })
+            .collect()
+    }
+
     /// Restrict references to the exact records issued by a trusted dispatcher, plus the actor's own accepted prefix.
     pub fn submit_scoped_records_id(&mut self, id: &str, actor: &str, directive: &str, scope: &Scope, issued: &[RecordId], lines: &[Value]) -> SubmitReport {
+        let pinned = self.pin_external_quote_offsets(scope, lines);
         let issued: Vec<_> = issued.iter().copied().collect::<BTreeSet<_>>().into_iter().map(|r| to_hex(&r.0)).collect();
-        let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":lines});
+        let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":pinned});
         let command = self.version_submit_command(id, actor, command);
-        match self.commit(actor, id, &command) {
-            Ok(Outcome::Records(r)) => self.filter_submit_report(r, lines),
-            Ok(Outcome::Error(e)) | Err(e) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+        match self.commit_indexed(actor, id, &command) {
+            Ok(Outcome::Records(r)) => self.filter_submit_report(r, &pinned),
+            Ok(Outcome::Error(e)) => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(e) },
+            Err((idx, e)) => SubmitReport { accepted: Vec::new(), failed_index: Some(idx.unwrap_or(0)), error: Some(e) },
             _ => SubmitReport { accepted: Vec::new(), failed_index: Some(0), error: Some(bad("command", "unexpected outcome")) },
         }
     }
@@ -3589,15 +4019,164 @@ impl AuditState {
         Ok(())
     }
 
-    pub fn put_document(&mut self, actor: &str, doc_id: &str, bytes: &[u8]) -> KResult<()> {
-        // under any rules: a name past the bound could be put and read, and the task of its reading never closed
+    pub fn scribe_pubkeys(&self) -> &[String] {
+        &self.core.data.scribe_pubkeys
+    }
+
+    pub fn external_excerpt_bytes(&self) -> bool {
+        self.core.data.external_excerpt_bytes
+    }
+
+    /// Operator-selected store for reads that must recheck payloads on disk.
+    pub fn tape_dir(&self) -> Option<&Path> {
+        self.tape_dir.as_deref()
+    }
+
+    /// Reattach an operator-selected local blob store. Missing payloads leave
+    /// replay intact, but cannot supply fresh observations or reading tasks.
+    pub fn attach_external_store(&mut self, dir: PathBuf) -> KResult<()> {
+        if !self.external_excerpt_bytes() {
+            return Err(bad("tape_dir", "requires external excerpts"));
+        }
+        self.tape_dir = Some(dir.clone());
+        let scan = self.journal.as_mut().ok_or_else(|| bad("wal", "journal required"))?.scan_own()?;
+        self.hydrate_excerpts(&dir, scan.payloads.iter(), |_| true)
+    }
+
+    /// Hydrate only the cited documents on a detached copy of the seal state.
+    /// Replay of the rest of the same WAL must keep using its stored descriptors.
+    pub(super) fn proof_snapshot(&self, dir: &Path, frames: impl Iterator<Item = Value>, cited: &BTreeSet<&str>) -> KResult<Self> {
+        let mut snapshot = self.detached(self.core.fork()?);
+        snapshot.tape_dir = Some(dir.to_path_buf());
+        snapshot.hydrate_excerpts(dir, frames, |id| cited.contains(id))?;
+        Ok(snapshot)
+    }
+
+    pub(super) fn hydrate_excerpts(&mut self, dir: &Path, frames: impl Iterator<Item = Value>, needed: impl Fn(&str) -> bool) -> KResult<()> {
+        self.tape_dir = Some(dir.to_path_buf());
+        for frame in frames.skip(1) {
+            let op = &frame["command"];
+            if frame["outcome"]["kind"] != "value" || op["kind"] != "put_document" || op.get("tape_proof").is_none() {
+                continue;
+            }
+            let id = string(op, "doc_id")?;
+            if !needed(id) {
+                continue;
+            }
+            let proof = &op["tape_proof"];
+            let pair = super::tape::verify_tape_proof(proof, &self.core.data.run_id, |sz| self.core.anchored_tape_root(sz), None)?;
+            let Some(bytes) = super::tape::local_excerpt(dir, proof, &pair)? else { continue };
+            if op["raw_sha256"] != to_hex(&sha256(&bytes)) || !self.core.session.arena.hydrate_external_bytes(id, &bytes) {
+                return Err(bad("tape_dir", "external excerpt differs from the journal"));
+            }
+            self.local_excerpts.insert(id.to_string(), pair);
+        }
+        Ok(())
+    }
+
+    pub(super) fn excerpt_available(&self, id: &str) -> bool {
+        if !self.external_excerpt_bytes() || !id.starts_with("tape:") {
+            return true;
+        }
+        let Some(dir) = self.tape_dir.as_deref() else { return false };
+        self.local_excerpts.get(id).is_some_and(|pair| pair.iter().all(|e| e.blob_matches(dir)))
+    }
+
+    /// Anchors a signed `yuce-tape-head/1` frame under `r2r-audit-rules/6`.
+    pub fn append_tape_head(&mut self, actor: &str, anchor: &Value, scribe_sig: &str) -> KResult<Value> {
+        self.append_tape_head_id(actor, None, anchor, scribe_sig)
+    }
+
+    pub fn append_tape_head_id(&mut self, actor: &str, id: Option<&str>, anchor: &Value, scribe_sig: &str) -> KResult<Value> {
+        let command = json!({"kind": "tape_head", "anchor": anchor, "scribe_sig": scribe_sig});
+        if let Some(reply) = self.prior_value(actor, id, &command) {
+            return reply;
+        }
+        check_tape_genesis(anchor, &self.frames)?;
+        self.value_command_id(actor, id, command)
+    }
+
+    /// Commits a document with an optional `yuce-tape-proof/1`, keeping raw bytes out of the WAL when `external_excerpt_bytes` is enabled.
+    pub fn put_document_with_proof(&mut self, actor: &str, doc_id: &str, bytes: &[u8], tape_proof: Option<&Value>) -> KResult<Value> {
+        self.put_document_with_proof_id(actor, None, doc_id, bytes, tape_proof)
+    }
+
+    pub fn put_document_with_proof_id(&mut self, actor: &str, id: Option<&str>, doc_id: &str, bytes: &[u8], tape_proof: Option<&Value>) -> KResult<Value> {
         doc_name(doc_id)?;
         if bytes.len() > MAX_DOC_BYTES {
             return Err(bad("document", "document exceeds 16 MiB"));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| bad("document", "document must be UTF-8"))?;
-        self.value_command(actor, json!({"kind":"put_document","doc_id":doc_id,"text":text}))?;
-        Ok(())
+        let command = match tape_proof {
+            Some(proof) if self.core.data.external_excerpt_bytes => {
+                let ranges = crate::cdc::chunk_ranges(bytes, &self.core.session.arena.params);
+                let mut chunks = Vec::with_capacity(ranges.len());
+                let mut chunk_starts = Vec::with_capacity(ranges.len());
+                for &(s, e) in &ranges {
+                    chunks.push(sha256(&bytes[s..e]));
+                    chunk_starts.push(s);
+                }
+                let doc_ver = crate::arena::version_id_of(&chunks);
+                let chunk_hexes: Vec<String> = chunks.iter().map(|h| to_hex(h)).collect();
+                json!({
+                    "kind": "put_document", "doc_id": doc_id, "raw_sha256": to_hex(&sha256(bytes)),
+                    "size_bytes": bytes.len(), "document_version": to_hex(&doc_ver),
+                    "chunks": chunk_hexes, "chunk_starts": chunk_starts, "tape_proof": proof,
+                })
+            }
+            Some(proof) => json!({"kind": "put_document", "doc_id": doc_id, "text": text, "tape_proof": proof}),
+            None => json!({"kind": "put_document", "doc_id": doc_id, "text": text}),
+        };
+        if let Some(reply) = self.prior_value(actor, id, &command) {
+            return reply;
+        }
+        if self.core.data.rules >= 6 && super::tape::requires_tape_proof(doc_id, Some(bytes)) && tape_proof.is_none() {
+            return Err(bad("tape_proof", "tape:* documents and yuce-excerpt/1 payloads require tape_proof"));
+        }
+        if let Some(proof) = tape_proof {
+            if self.core.data.rules < 6 {
+                return Err(bad("tape_proof", "tape_proof requires r2r-audit-rules/6"));
+            }
+            let pair = super::tape::verify_tape_proof(proof, &self.core.data.run_id, |sz| self.core.anchored_tape_root(sz), Some(bytes))?;
+            check_tape_id(doc_id, &pair)?;
+            if self.core.data.external_excerpt_bytes {
+                if self.tape_dir.as_ref().is_some_and(|dir| !pair.iter().all(|e| e.blob_matches(dir))) {
+                    return Err(bad("tape_dir", "missing or invalid external blob"));
+                }
+                let res = self.value_command_id(actor, id, command)?;
+                if self.tape_dir.is_some() {
+                    if !self.core.session.arena.hydrate_external_bytes(doc_id, bytes) {
+                        return Err(bad("text", "could not hydrate validated excerpt"));
+                    }
+                    self.local_excerpts.insert(doc_id.to_string(), pair);
+                }
+                return Ok(res);
+            }
+        }
+        self.value_command_id(actor, id, command)
+    }
+
+    pub fn withdraw_text_id(&mut self, actor: &str, id: &str, doc: &str, text: &str, at: Option<usize>, reason: Option<&str>) -> KResult<u64> {
+        let mut command = json!({"kind":"revoke_text","doc_id":doc,"exact_quote":text});
+        if let Some(offset) = at {
+            command["quote_at"] = json!(offset);
+        }
+        if let Some(source) = reason {
+            command["reason_source_id"] = json!(source);
+        }
+        Ok(self.value_command_id(actor, Some(id), command)?["also_revoked"].as_u64().unwrap_or(0))
+    }
+
+    pub fn revoke_observation_id(&mut self, actor: &str, id: &str, record: &RecordId, reason: Option<&str>) -> KResult<u64> {
+        let mut command = json!({"kind":"revoke","record":to_hex(&record.0)});
+        if let Some(source) = reason {
+            command["reason_source_id"] = json!(source);
+        }
+        Ok(self.value_command_id(actor, Some(id), command)?["also_revoked"].as_u64().unwrap_or(0))
+    }
+
+    pub fn put_document(&mut self, actor: &str, doc_id: &str, bytes: &[u8]) -> KResult<()> {
+        self.put_document_with_proof(actor, doc_id, bytes, None).map(drop)
     }
 
     /// Withdraws text of a document, quoted or not; the count is of the stored quotes that went with it.
@@ -3634,6 +4213,20 @@ fn check_keys(v: &Value, allowed: &[&str]) -> KResult<()> {
     let object = v.as_object().ok_or_else(|| bad("command", "expected an object"))?;
     if let Some(key) = object.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(bad(key, "unknown command field"));
+    }
+    Ok(())
+}
+
+fn check_tape_id(id: &str, events: &[super::tape::TapeEvent]) -> KResult<()> {
+    if id != format!("tape:{}:{}-{}", events[0].run_id, events[0].tape_seq, events[1].tape_seq) {
+        return Err(bad("doc_id", "document name must match its proved event pair"));
+    }
+    Ok(())
+}
+
+fn check_tape_genesis(anchor: &Value, heads: &[Hash]) -> KResult<()> {
+    if heads.is_empty() || super::persistence::lower_hex(&anchor["genesis_hash"]).as_ref() != heads.first() {
+        return Err(bad("genesis_hash", "tape head belongs to another journal"));
     }
     Ok(())
 }
@@ -3875,63 +4468,155 @@ impl Core {
                 self.data.decisions.push(decision);
                 link_value(&self.data.links[&id])
             }
-            "put_document" => {
-                check_keys(command, &["kind", "doc_id", "text"])?;
-                let id = string(command, "doc_id")?;
-                let text = command["text"].as_str().ok_or_else(|| bad("text", "expected UTF-8 text"))?;
-                // rules 4: a source that comes later has the bound of a name the journal starts with (`MAX_DOC_NAME_BYTES`). A journal
-                // of rules 3 is replayed as it was written; `AuditState::put_document` writes no longer name into either.
-                if self.data.rules >= 4 {
-                    doc_name(id)?;
-                }
-                if self.data.checkpoints.contains_key(crate::audit::versions::KEY) && self.session.arena.doc(id).is_none_or(|d| d.bytes != text.as_bytes()) {
-                    return Err(bad("doc_id", "version-map inputs are frozen; start a new run for new source bytes"));
-                }
-                if text.len() > MAX_DOC_BYTES {
-                    return Err(bad("text", "document exceeds 16 MiB"));
-                }
-                if self.data.source_mode == "git_manifest" && !self.data.source_documents.contains_key(id) {
-                    return Err(bad("doc_id", "document is outside this session's frozen manifest selection"));
-                }
-                if self.data.source_documents.get(id).is_some_and(|d| d["kind"] == "git_manifest" && d["raw_sha256"] != to_hex(&sha256(text.as_bytes()))) {
-                    return Err(bad("doc_id", "manifest DocumentId is immutable; load a new version under its new identity"));
-                }
-                // other bytes under a name the journal has: a reading of the earlier bytes is no reading of these (`doc_replaced`)
-                if self.session.arena.doc(id).is_some_and(|d| d.bytes != text.as_bytes()) && !self.data.replaced_docs.contains(id) {
-                    Arc::make_mut(&mut self.data.replaced_docs).insert(id.to_string());
-                }
-                self.session.put_document(id, text.as_bytes());
-                self.root_cache.get_mut().expect("audit root cache poisoned").changed_docs.push(id.to_string());
-                // quotes of an earlier version come back with that version: what was withdrawn meanwhile stays withdrawn
-                for closed in self.data.withdrawn.get(id).cloned().unwrap_or_default() {
-                    let hit = self.quotes_on(id, &closed);
-                    self.close_text(id, closed, hit, None, None)?;
-                }
-                // rules 5: an occurrence withdrawn on its own in other bytes cannot be told among the occurrences of these: its
-                // text closes whole, so that nothing withdrawn comes back
-                let version = self.session.arena.doc(id).expect("inserted document").version_id;
-                let other: BTreeSet<Vec<u8>> = self
-                    .data
-                    .withdrawn_at
-                    .get(id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|((v, _), _)| *v != version)
-                    .flat_map(|(_, texts)| texts.iter().cloned())
-                    .collect();
-                for text in other {
-                    if !self.is_withdrawn(id, &text) {
-                        let hit = self.quotes_on(id, &text);
-                        self.close_text(id, text, hit, None, None)?;
+            "tape_head" if self.data.rules >= 6 => {
+                check_keys(command, &["kind", "anchor", "scribe_sig"])?;
+                let sig = command.get("scribe_sig").and_then(Value::as_str).ok_or_else(|| bad("scribe_sig", "expected string"))?;
+                let (prev_size, prev_root) = match self.data.checkpoints.get("tape:head") {
+                    None => (0usize, ZERO_HASH),
+                    Some(c) => {
+                        let sz = c["tape_size"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+                        let rt = super::persistence::lower_hex(&c["tape_root"]).unwrap_or(ZERO_HASH);
+                        (sz, rt)
                     }
+                };
+                let (new_size, new_root) =
+                    super::tape::verify_tape_head(&command["anchor"], sig, &self.data.run_id, &self.data.scribe_pubkeys, prev_size, &prev_root)?;
+                let head_val = json!({"tape_size": new_size, "tape_root": to_hex(&new_root), "anchor": command["anchor"]});
+                let size_key = format!("tape:head:{new_size}");
+                let size_val = json!({"tape_size": new_size, "tape_root": to_hex(&new_root)});
+                let cks = Arc::make_mut(&mut self.data.checkpoints);
+                cks.insert("tape:head".into(), head_val);
+                cks.insert(size_key.clone(), size_val);
+                if let Some(d) = self.dirty() {
+                    d.checkpoints.insert("tape:head".into());
+                    d.checkpoints.insert(size_key);
                 }
-                if self.data.source_documents.get(id).is_none_or(|d| d["kind"] == "opaque") {
-                    self.data.source_documents.insert(id.into(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&sha256(text.as_bytes()))}));
+                json!({"tape_size": new_size, "tape_root": to_hex(&new_root)})
+            }
+            "put_document" => {
+                if self.data.rules >= 6 && command["doc_id"].as_str().is_some_and(|id| id.starts_with("tape:") && self.data.source_documents.contains_key(id)) {
+                    return Err(bad("doc_id", "a tape event pair is immutable"));
+                }
+                if self.data.rules >= 6 && command.get("text").is_none() {
+                    if !self.data.external_excerpt_bytes {
+                        return Err(bad("text", "external put_document descriptor requires external_excerpt_bytes in genesis"));
+                    }
+                    check_keys(command, &["kind", "doc_id", "raw_sha256", "size_bytes", "document_version", "chunks", "chunk_starts", "tape_proof"])?;
+                    let id = string(command, "doc_id")?;
+                    doc_name(id)?;
+                    if self.data.checkpoints.contains_key(crate::audit::versions::KEY) {
+                        return Err(bad("doc_id", "version-map inputs are frozen; start a new run for new source bytes"));
+                    }
+                    if self.data.source_mode == "git_manifest" {
+                        return Err(bad("doc_id", "external excerpt documents are only valid in opaque source_mode"));
+                    }
+                    let raw_sha = kernel_hash(command, "raw_sha256", true)?;
+                    let doc_ver = kernel_hash(command, "document_version", true)?;
+                    let size_bytes = command["size_bytes"]
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&n| n <= MAX_DOC_BYTES)
+                        .ok_or_else(|| bad("size_bytes", "invalid document size_bytes"))?;
+                    let chunks_arr = command["chunks"].as_array().ok_or_else(|| bad("chunks", "expected array"))?;
+                    let starts_arr = command["chunk_starts"].as_array().ok_or_else(|| bad("chunk_starts", "expected array"))?;
+                    if chunks_arr.len() != starts_arr.len() {
+                        return Err(bad("chunk_starts", "chunks and chunk_starts must have equal length"));
+                    }
+                    let mut chunks = Vec::with_capacity(chunks_arr.len());
+                    for c in chunks_arr {
+                        chunks.push(super::persistence::lower_hex(c).ok_or_else(|| bad("chunks", "expected 64-hex chunk hash"))?);
+                    }
+                    let mut chunk_starts = Vec::with_capacity(starts_arr.len());
+                    for s in starts_arr {
+                        chunk_starts.push(s.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("chunk_starts", "expected integer"))?);
+                    }
+                    let events = super::tape::verify_tape_proof(&command["tape_proof"], &self.data.run_id, |sz| self.anchored_tape_root(sz), None)?;
+                    check_tape_id(id, &events)?;
+                    if super::tape::excerpt_len(&command["tape_proof"], &events) != Some(size_bytes) {
+                        return Err(bad("size_bytes", "external descriptor length differs from the proved events"));
+                    }
+                    self.session.put_external_document(id, doc_ver, chunks, chunk_starts, size_bytes)?;
+                    self.root_cache.get_mut().expect("audit root cache poisoned").changed_docs.push(id.to_string());
+                    self.data.source_documents.insert(id.into(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&raw_sha)}));
                     if let Some(d) = self.dirty() {
                         d.sources.insert(id.into());
                     }
+                    json!({"document_version": to_hex(&doc_ver)})
+                } else {
+                    if self.data.rules >= 6 {
+                        check_keys(command, &["kind", "doc_id", "text", "tape_proof"])?;
+                    } else {
+                        check_keys(command, &["kind", "doc_id", "text"])?;
+                    }
+                    let id = string(command, "doc_id")?;
+                    let text = command["text"].as_str().ok_or_else(|| bad("text", "expected UTF-8 text"))?;
+                    // rules 4: a source that comes later has the bound of a name the journal starts with (`MAX_DOC_NAME_BYTES`). A journal
+                    // of rules 3 is replayed as it was written; `AuditState::put_document` writes no longer name into either.
+                    if self.data.rules >= 4 {
+                        doc_name(id)?;
+                    }
+                    if self.data.rules >= 6 {
+                        if super::tape::requires_tape_proof(id, Some(text.as_bytes())) && command.get("tape_proof").is_none() {
+                            return Err(bad("tape_proof", "tape:* documents and yuce-excerpt/1 payloads require tape_proof"));
+                        }
+                        if let Some(proof) = command.get("tape_proof") {
+                            if self.data.external_excerpt_bytes {
+                                return Err(bad("text", "external excerpt bytes cannot be stored inline"));
+                            }
+                            let events = super::tape::verify_tape_proof(proof, &self.data.run_id, |sz| self.anchored_tape_root(sz), Some(text.as_bytes()))?;
+                            check_tape_id(id, &events)?;
+                        }
+                    }
+                    if self.data.checkpoints.contains_key(crate::audit::versions::KEY) && self.session.arena.doc(id).is_none_or(|d| d.bytes != text.as_bytes())
+                    {
+                        return Err(bad("doc_id", "version-map inputs are frozen; start a new run for new source bytes"));
+                    }
+                    if text.len() > MAX_DOC_BYTES {
+                        return Err(bad("text", "document exceeds 16 MiB"));
+                    }
+                    if self.data.source_mode == "git_manifest" && !self.data.source_documents.contains_key(id) {
+                        return Err(bad("doc_id", "document is outside this session's frozen manifest selection"));
+                    }
+                    if self.data.source_documents.get(id).is_some_and(|d| d["kind"] == "git_manifest" && d["raw_sha256"] != to_hex(&sha256(text.as_bytes()))) {
+                        return Err(bad("doc_id", "manifest DocumentId is immutable; load a new version under its new identity"));
+                    }
+                    // other bytes under a name the journal has: a reading of the earlier bytes is no reading of these (`doc_replaced`)
+                    if self.session.arena.doc(id).is_some_and(|d| d.bytes != text.as_bytes()) && !self.data.replaced_docs.contains(id) {
+                        Arc::make_mut(&mut self.data.replaced_docs).insert(id.to_string());
+                    }
+                    self.session.put_document(id, text.as_bytes());
+                    self.root_cache.get_mut().expect("audit root cache poisoned").changed_docs.push(id.to_string());
+                    // quotes of an earlier version come back with that version: what was withdrawn meanwhile stays withdrawn
+                    for closed in self.data.withdrawn.get(id).cloned().unwrap_or_default() {
+                        let hit = self.quotes_on(id, &closed);
+                        self.close_text(id, closed, hit, None, None)?;
+                    }
+                    // rules 5: an occurrence withdrawn on its own in other bytes cannot be told among the occurrences of these: its
+                    // text closes whole, so that nothing withdrawn comes back
+                    let version = self.session.arena.doc(id).expect("inserted document").version_id;
+                    let other: BTreeSet<Vec<u8>> = self
+                        .data
+                        .withdrawn_at
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .filter(|((v, _), _)| *v != version)
+                        .flat_map(|(_, texts)| texts.iter().cloned())
+                        .collect();
+                    for text in other {
+                        if !self.is_withdrawn(id, &text) {
+                            let hit = self.quotes_on(id, &text);
+                            self.close_text(id, text, hit, None, None)?;
+                        }
+                    }
+                    if self.data.source_documents.get(id).is_none_or(|d| d["kind"] == "opaque") {
+                        self.data.source_documents.insert(id.into(), json!({"kind":"opaque","doc_id":id,"raw_sha256":to_hex(&sha256(text.as_bytes()))}));
+                        if let Some(d) = self.dirty() {
+                            d.sources.insert(id.into());
+                        }
+                    }
+                    json!({"document_version":to_hex(&self.session.arena.doc(id).expect("inserted document").version_id)})
                 }
-                json!({"document_version":to_hex(&self.session.arena.doc(id).expect("inserted document").version_id)})
             }
             "revoke" => {
                 let reason = self.withdrawal_reason(command, &["kind", "record"])?;
@@ -3981,13 +4666,57 @@ impl Core {
             }
             // a journal of the first format has no such command, and answers as it always did
             "revoke_text" if self.data.withdrawal_closes_bytes => {
-                let keys: &[&str] = if self.data.rules >= 5 { &["kind", "doc_id", "exact_quote", "quote_at"] } else { &["kind", "doc_id", "exact_quote"] };
+                let tape = self.data.external_excerpt_bytes && command["doc_id"].as_str().is_some_and(|s| s.starts_with("tape:"));
+                let keys: &[&str] = if tape {
+                    &["kind", "doc_id", "exact_quote", "quote_at", "tape_offsets"]
+                } else if self.data.rules >= 5 {
+                    &["kind", "doc_id", "exact_quote", "quote_at"]
+                } else {
+                    &["kind", "doc_id", "exact_quote"]
+                };
                 let reason = self.withdrawal_reason(command, keys)?;
                 let doc = string(command, "doc_id")?.to_string();
                 // the text of a quote, not an identifier: soft line breaks and long sentences belong to it
                 let text =
                     command["exact_quote"].as_str().filter(|t| t.len() <= MAX_DOC_BYTES).ok_or_else(|| bad("exact_quote", "expected UTF-8 text"))?.to_string();
                 let bytes = self.session.arena.doc(&doc).ok_or_else(|| KernelError::new(Code::UnknownDoc, "document was not loaded").field("doc_id"))?;
+                // Retain only offsets for a text withdrawal on an external excerpt.
+                // Its event pair is immutable. Revoke the same occurrences on replay.
+                if tape {
+                    let version = bytes.version_id;
+                    let offsets = match (command.get("quote_at"), command.get("tape_offsets")) {
+                        (Some(at), None) => vec![records::offset(at, "quote_at")?],
+                        (None, Some(Value::Array(values))) => values.iter().map(|n| records::offset(n, "tape_offsets")).collect::<KResult<Vec<_>>>()?,
+                        _ => return Err(bad("tape_offsets", "expected a pinned position or the matching positions")),
+                    };
+                    if offsets.is_empty()
+                        || offsets.windows(2).any(|w| w[0] >= w[1])
+                        || text.is_empty()
+                        || offsets.iter().any(|at| at.checked_add(text.len()).is_none_or(|end| end > bytes.declared_size))
+                    {
+                        return Err(bad("tape_offsets", "invalid withdrawal positions"));
+                    }
+                    if !self.replaying {
+                        for &at in &offsets {
+                            occurrence_at(&bytes.bytes, text.as_bytes(), at)?;
+                        }
+                    }
+                    let mut count = 0;
+                    let mut changed = false;
+                    for at in offsets {
+                        if self.occurrence_withdrawn(&doc, version, at, text.as_bytes()) {
+                            continue;
+                        }
+                        let span = Occurrence { start: at, end: at + text.len() };
+                        let hit = self.quotes_over(&doc, &span);
+                        count += self.close_at(&doc, version, text.as_bytes().to_vec(), span, hit, None, reason.as_deref())?;
+                        changed = true;
+                    }
+                    if !changed {
+                        return Err(KernelError::new(Code::AlreadyRevoked, "this text is already withdrawn").field("exact_quote"));
+                    }
+                    return Ok(Outcome::Value(json!({"revoked":true,"also_revoked":count})));
+                }
                 // rules 5: one occurrence, named by the offset of its start in the present version
                 if let Some(at) = command.get("quote_at") {
                     let at = records::offset(at, "quote_at")?;
@@ -4013,6 +4742,9 @@ impl Core {
                 self.version_checkpoint(actor, command)?;
                 self.context_checkpoint_rule(command)?;
                 let key = string(command, "key")?;
+                if self.data.rules >= 6 && key.starts_with("tape:") {
+                    return Err(bad("key", "reserved tape checkpoint"));
+                }
                 let from = command["from"].as_u64().ok_or_else(|| bad("from", "checkpoint requires an integer"))?;
                 let to = command["to"].as_u64().ok_or_else(|| bad("to", "checkpoint requires an integer"))?;
                 let old = self.data.checkpoints.get(key).and_then(|c| c["to"].as_u64()).unwrap_or(0);
@@ -4239,6 +4971,14 @@ impl Core {
         let mut failure = None;
         let mut failed_index = None;
         for (index, operation) in operations.iter().enumerate() {
+            if self.data.rules >= 6
+                && (operation["kind"] == "tape_head"
+                    || (operation["kind"] == "put_document" && (operation.get("tape_proof").is_some() || operation.get("text").is_none())))
+            {
+                failure = Some(stream::not_in_a_batch());
+                failed_index = Some(index);
+                break;
+            }
             if operation["kind"] == "batch" {
                 failure = Some(bad("kind", "nested batches are not permitted"));
                 failed_index = Some(index);
@@ -4334,7 +5074,12 @@ impl AuditStore for AuditState {
         self.core.session.arena.doc_ids().cloned().collect()
     }
     fn doc_text(&self, doc_id: &str) -> Option<String> {
-        self.core.session.arena.doc(doc_id).and_then(|d| String::from_utf8(d.bytes.clone()).ok())
+        self.core
+            .session
+            .arena
+            .doc(doc_id)
+            .filter(|d| !d.external_headless && self.excerpt_available(doc_id))
+            .and_then(|d| String::from_utf8(d.bytes.clone()).ok())
     }
     fn doc_stamp(&self, doc_id: &str) -> Option<Hash> {
         self.core.session.arena.doc(doc_id).map(|d| d.version_id)

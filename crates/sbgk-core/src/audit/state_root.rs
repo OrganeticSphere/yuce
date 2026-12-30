@@ -49,7 +49,7 @@ const CHECKPOINTS: usize = 11;
 const WITHDRAWN: usize = 12;
 
 /// The command kinds that never change the ontology (`root_cache::Cache::invalidate` reads them the same way); any other kind may.
-const LEAVES_ONTOLOGY: [&str; 6] = ["submit", "checkpoint", "put_document", "revoke", "add_link", "set_link_status"];
+const LEAVES_ONTOLOGY: [&str; 7] = ["submit", "checkpoint", "tape_head", "put_document", "revoke", "add_link", "set_link_status"];
 
 /// The keys of the keyed sections changed since the tree last saw the state.
 #[derive(Clone, Debug, Default)]

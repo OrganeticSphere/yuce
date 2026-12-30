@@ -166,13 +166,21 @@ export class Cascade {
   }
 
   /** P6-3: a command other than submit and put_document that ran (as a frame, or as a batch operation with a result). */
-  async command(command: JsonValue): Promise<void> {
+  async command(command: JsonValue, externalExcerpts = false): Promise<void> {
     if (!isObject(command)) return;
     switch (command.get("kind")) {
       case "revoke":
         return this.revoke(command);
-      case "revoke_text":
+      case "revoke_text": {
+        // Rules 6 records every occurrence before the payload can go away.
+        const offsets = command.get("tape_offsets");
+        const id = command.get("doc_id");
+        if (externalExcerpts && typeof id === "string" && id.startsWith("tape:") && Array.isArray(offsets)) {
+          for (const at of offsets) await this.revokeText(new Map(command).set("quote_at", at));
+          return;
+        }
         return this.revokeText(command);
+      }
       case "add_link":
         return this.addLink(command);
       case "set_link_status":

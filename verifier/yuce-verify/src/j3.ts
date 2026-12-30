@@ -6,7 +6,7 @@ import type { DocumentChunks } from "./cdc.ts";
 import { AnchorEncodingError, anchorBytes, documentChunks, occurrences, segmentsOf } from "./cdc.ts";
 import type { HashAdapter } from "./hash.ts";
 import { toHex, utf8 } from "./hash.ts";
-import { RULES_VERSION_4, RULES_VERSION_5, commandKind, isIdentifier } from "./j2.ts";
+import { RULES_VERSION_4, RULES_VERSION_5, RULES_VERSION_6, commandKind, isIdentifier } from "./j2.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
 import { isObject, jcs } from "./json.ts";
 import { DOMAIN, domainHash, recordsRoot } from "./trees.ts";
@@ -84,6 +84,7 @@ export interface RewriteOptions {
 }
 
 interface CurrentDocument {
+  absentSize?: number;
   bytes: Uint8Array;
   chunks: DocumentChunks | null;
 }
@@ -104,6 +105,7 @@ export class RecordEngine {
   private rules4 = false;
   /** The genesis record names the rules 5. */
   private rules5 = false;
+  private externalExcerpts = false;
   /** Amendment 6: the state of level J4a, kept when asked for. */
   readonly cascade: Cascade | null;
   /** The position of the frame being checked. */
@@ -114,6 +116,7 @@ export class RecordEngine {
     private readonly files: DocumentFiles,
     private readonly rewrite: RewriteOptions | null = null,
     withCascade = false,
+    private readonly tapeDocs?: WeakMap<JsonObject, import("./tape.ts").ExcerptDoc>,
   ) {
     this.cascade = withCascade
       ? new Cascade(adapter, {
@@ -137,7 +140,9 @@ export class RecordEngine {
 
   /** J3-0 on the genesis record (already checked by J2). */
   async genesis(body: JsonObject): Promise<J3Failure | J3NotCheckable | null> {
-    this.rules5 = body.get("rules_version") === RULES_VERSION_5;
+    const meta = body.get("operator_meta");
+    this.externalExcerpts = body.get("rules_version") === RULES_VERSION_6 && isObject(meta) && meta.get("external_excerpt_bytes") === true;
+    this.rules5 = body.get("rules_version") === RULES_VERSION_5 || body.get("rules_version") === RULES_VERSION_6;
     this.rules4 = body.get("rules_version") === RULES_VERSION_4 || this.rules5;
     const sources = body.get("source_documents") as JsonObject;
     for (const docId of [...sources.keys()].sort()) {
@@ -185,7 +190,7 @@ export class RecordEngine {
           f = await this.putDocument(op as JsonObject, results[k]!, (v) => this.setVersion(results[k]!, v));
         } else if (this.cascade !== null) {
           // P6-3: inside a batch, exactly the operations that have a result.
-          await this.cascade.command(op);
+          await this.cascade.command(op, this.externalExcerpts);
         }
         if (f !== null) return f;
       }
@@ -194,7 +199,7 @@ export class RecordEngine {
       if (f !== null) return f;
     } else if (outcomeKind === "value" && this.cascade !== null) {
       // P6-3: a frame whose outcome is value ran; an error outcome changes nothing.
-      await this.cascade.command(command);
+      await this.cascade.command(command, this.externalExcerpts);
     }
 
     // J3-9
@@ -213,6 +218,12 @@ export class RecordEngine {
   /** J3-8: a new version of a document. */
   private async putDocument(command: JsonObject, result: JsonValue, rewriteVersion: (v: string) => void): Promise<J3Failure | null> {
     const docId = command.get("doc_id");
+    const excerpt = this.tapeDocs?.get(command);
+    if (excerpt && isIdentifier(docId)) {
+      this.current.set(docId, excerpt);
+      if (this.cascade !== null) await this.cascade.reclose(docId);
+      return null;
+    }
     const text = command.get("text");
     if (!isIdentifier(docId) || typeof text !== "string" || !isObject(result)) {
       return { code: "DOCUMENT_VERSION_MISMATCH", detail: "put_document needs an identifier doc_id, a string text and an object result" };
@@ -375,7 +386,11 @@ export class RecordEngine {
       const q = utf8(l.get("exact_quote") as string);
       // The rules 5: the occurrence the line names, by the byte offset of its start; the bytes there are the quote.
       const pinned = l.has("quote_at") ? (l.get("quote_at") as number) : null;
-      const found = pinned !== null ? (bytesAt(doc.bytes, q, pinned) ? [pinned] : []) : occurrences(doc.bytes, q, 2);
+      // Missing external bytes allow replay of an existing pinned anchor only.
+      // The caller reports this limitation even when the record root agrees.
+      const found = doc.absentSize !== undefined
+        ? (pinned !== null && q.length && pinned + q.length <= doc.absentSize ? [pinned] : [])
+        : pinned !== null ? (bytesAt(doc.bytes, q, pinned) ? [pinned] : []) : occurrences(doc.bytes, q, 2);
       let fallback: JsonObject | undefined;
       if (found.length !== 1 && pinned === null && this.rewrite?.originalEvidence !== undefined) fallback = this.rewrite.originalEvidence.get(g.accepted[j] as string);
       if (fallback !== undefined) {
@@ -386,7 +401,7 @@ export class RecordEngine {
         if (found.length > 1) return fail("QUOTE_AMBIGUOUS", `the quote occurs more than once in ${quoted(docId)}`);
         const start = found[0]!;
         const end = start + q.length;
-        if (!inScope(scope, docId, start, end, doc.bytes.length)) return fail("QUOTE_OUTSIDE_SCOPE", `the quote [${start}, ${end}) of ${quoted(docId)} is outside the scope of the task`);
+        if (!inScope(scope, docId, start, end, doc.absentSize ?? doc.bytes.length)) return fail("QUOTE_OUTSIDE_SCOPE", `the quote [${start}, ${end}) of ${quoted(docId)} is outside the scope of the task`);
         const chunks = await this.chunksOf(doc);
         let bytes: Uint8Array;
         try {
