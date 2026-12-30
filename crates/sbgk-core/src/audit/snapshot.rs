@@ -27,7 +27,7 @@
 //!    target-resolution, or size-limit failure returns a pure error envelope containing zero actionable fields.
 
 use super::read::{first_causes, Row};
-use super::state::{AuditState, VerifiedJournal};
+use super::state::{AuditState, RULES_VERSION_6};
 use super::{AuditStore, LinkId, LinkStatus, RecordId, RecordKind, RecordView};
 use crate::hash::{from_hex, to_hex, Hash};
 use serde_json::{json, Map, Value};
@@ -125,6 +125,10 @@ pub struct SnapshotRequest {
     pub expect_run_id: Option<String>,
     /// Optional expected 64-hex `wal_head`; mismatch fails closed with `HEAD_MISMATCH` and zero data.
     pub expect_wal_head: Option<String>,
+    /// Every requested anchor must match on this exact WAL prefix.
+    pub expect_tape_roots: BTreeMap<String, String>,
+    /// Local, operator-selected payload store for offline reads only.
+    pub tape_dir: Option<std::path::PathBuf>,
     /// Optional upper bound on `cone_prov.records.len()`; overflow fails closed with `SNAPSHOT_LIMIT_EXCEEDED`.
     pub max_records: Option<usize>,
     /// Optional upper bound on UTF-8 JSON byte length of the serialized response; overflow fails closed
@@ -151,11 +155,11 @@ pub fn read_snapshot_from_wal(wal_path: &Path, req: &SnapshotRequest) -> Value {
 /// Mode A with custom `ActiveQuoteResolver` seam and explicit `SnapshotProvenance`.
 pub fn read_snapshot_from_wal_with_provenance(wal_path: &Path, req: &SnapshotRequest, resolver: ActiveQuoteResolver) -> (Value, SnapshotProvenance) {
     let mut entry_count: usize = 0;
-    let verified: Result<(AuditState, VerifiedJournal), _> = AuditState::verify_states(wal_path, &mut |n, _, _| {
-        entry_count = n;
+    let verified = super::persistence::AuditJournal::read(wal_path).and_then(|scan| {
+        let (state, meta) = AuditState::verify_scan(&scan, &mut |n, _, _| entry_count = n)?;
+        Ok((state, meta, scan))
     });
-
-    let (state, read_meta) = match verified {
+    let (mut state, read_meta, scan) = match verified {
         Ok(pair) => pair,
         Err(err) => {
             let prov = SnapshotProvenance {
@@ -195,6 +199,16 @@ pub fn read_snapshot_from_wal_with_provenance(wal_path: &Path, req: &SnapshotReq
         return (snapshot_error_json("WAL_VERIFICATION_FAILED", "journal contains zero complete frames"), prov);
     }
 
+    if state.external_excerpt_bytes() {
+        if let Some(error) = guard_snapshot(&state, read_meta.wal_head, req) {
+            return (error, prov);
+        }
+        if let Some(dir) = req.tape_dir.as_deref() {
+            if state.hydrate_excerpts(dir, scan.payloads.iter(), |_| true).is_err() {
+                return (snapshot_error_json("CROSS_FILE_BARRIER_CONFLICT", "invalid external excerpt"), prov);
+            }
+        }
+    }
     let out = build_verified_snapshot(&state, read_meta.wal_head, entry_count, req, resolver);
     (out, prov)
 }
@@ -400,21 +414,33 @@ fn compute_link_fallen_by(
     causes
 }
 
+fn guard_snapshot(state: &AuditState, head: Hash, req: &SnapshotRequest) -> Option<Value> {
+    if let Some(run) = req.expect_run_id.as_deref() {
+        if run != state.run_id() {
+            return Some(snapshot_error_json("RUN_ID_MISMATCH", format!("expected run_id '{run}', journal has '{}'", state.run_id())));
+        }
+    }
+    if let Some(expected) = req.expect_wal_head.as_deref() {
+        let actual = to_hex(&head);
+        if expected != actual {
+            return Some(snapshot_error_json("HEAD_MISMATCH", format!("expected wal_head '{expected}', journal is at '{actual}'")));
+        }
+    }
+    if !req.expect_tape_roots.is_empty() {
+        let bindings = state.tape_bindings();
+        if req.expect_tape_roots.iter().any(|(id, root)| !bindings.iter().any(|b| b["tape_id"] == *id && b["head_root"] == *root)) {
+            return Some(snapshot_error_json("HEAD_MISMATCH", "expected tape root unavailable"));
+        }
+    }
+    None
+}
+
 fn build_verified_snapshot(state: &AuditState, wal_head: Hash, entry_count: usize, req: &SnapshotRequest, resolver: ActiveQuoteResolver) -> Value {
+    if let Some(error) = guard_snapshot(state, wal_head, req) {
+        return error;
+    }
     let run_id = state.run_id();
     let wal_head_hex = to_hex(&wal_head);
-
-    // 1. Fail-closed identity & epoch guards BEFORE touching or returning any state data (`REG-02`).
-    if let Some(exp_run) = req.expect_run_id.as_deref() {
-        if exp_run != run_id {
-            return snapshot_error_json("RUN_ID_MISMATCH", format!("expected run_id '{exp_run}', journal has '{run_id}'"));
-        }
-    }
-    if let Some(exp_head) = req.expect_wal_head.as_deref() {
-        if exp_head != wal_head_hex {
-            return snapshot_error_json("HEAD_MISMATCH", format!("expected wal_head '{exp_head}', journal is at '{wal_head_hex}'"));
-        }
-    }
 
     // 2. Collect all records of this single slice once (shared Arc<RecordView>, zero deep cloning).
     let shared_records = state.records_shared(0);
@@ -690,10 +716,29 @@ fn build_verified_snapshot(state: &AuditState, wal_head: Hash, entry_count: usiz
     // 8. Serialize `cone_prov.records` (with unconditional `REG-03` redaction + `r2r-audit-genesis/1` masking)
     //    and `cone_prov.supersedes`.
     let mut records_map = Map::with_capacity(cone_record_ids.len());
+    let c1 = state.rules_version() == RULES_VERSION_6;
+    let mut availability = HashMap::new();
     for rid in &cone_record_ids {
         if let Some(r) = rec_by_id.get(rid) {
             let grounded = is_grounded(rid);
-            let rec_val = serialize_cone_record(state, r, grounded, exact_span_gone.as_ref(), resolver);
+            let mut rec_val = serialize_cone_record(state, r, grounded, exact_span_gone.as_ref(), resolver);
+            if c1 && r.kind == RecordKind::Observe {
+                let doc = rec_val["doc_id"].as_str().unwrap_or_default();
+                let status = availability.entry(doc.to_owned()).or_insert_with(|| {
+                    if !doc.starts_with("tape:") || !state.external_excerpt_bytes() {
+                        "retained_inline_in_wal"
+                    } else if state.excerpt_available(doc) {
+                        "present_verified"
+                    } else {
+                        "absent_from_bundle"
+                    }
+                });
+                rec_val["bundle_bytes"] = json!(status);
+                if *status == "absent_from_bundle" {
+                    rec_val.as_object_mut().unwrap().remove("quote");
+                    rec_val["quote_redacted"] = json!(true);
+                }
+            }
             records_map.insert(to_hex(&rid.0), rec_val);
         }
     }
@@ -737,7 +782,7 @@ fn build_verified_snapshot(state: &AuditState, wal_head: Hash, entry_count: usiz
         }
     }
 
-    let out = json!({
+    let mut out = json!({
         "schema": SNAPSHOT_SCHEMA_V1,
         "run_id": run_id,
         "rules": state.rules_version(),
@@ -753,6 +798,10 @@ fn build_verified_snapshot(state: &AuditState, wal_head: Hash, entry_count: usiz
             "supersedes": supersedes_json,
         }
     });
+
+    if c1 {
+        out["tape_bindings"] = json!(state.tape_bindings());
+    }
 
     // 9. Enforce `max_bytes` fail-closed on the complete serialized response (`REG-02`).
     if let Some(max_b) = req.max_bytes {

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.5 (2026-12-30)
+
+* **Trace a tool request to its outcome.** The MCP bridge can record an event tape, link requests to replies or
+  a recorded absence of a reply, and anchor signed heads and proved excerpts in the journal.
+* **Verify and share a local copy.** The standalone verifier checks event tapes, signed heads and excerpt pairs
+  under [amendment 8](verifier/spec/SPEC_INDEPENDENT_VERIFIER_v3_AMENDMENT8.md). Use `yuce bundle` to export a
+  verified copy. External payload removal and withdrawal of evidence remain separate operations.
+* **Check an interrupted submission.** New rules 6 servers track Swarm record submissions with explicit IDs.
+  Inspect an incomplete attempt before retrying. The Python snapshot client can pin expected tape roots.
+* **Compatibility.** Rules 5 remain the default. Existing journals keep their original rules and verification profile.
+  Use the 0.3.5 verifier for rules 6 journals.
+
 ## 0.3.4 (2026-12-28)
 
 * **Read the evidence for a decision in one call.** `yuce audit-snapshot` and the MCP tool `audit_snapshot` report

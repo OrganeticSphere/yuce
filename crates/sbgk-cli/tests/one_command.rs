@@ -153,7 +153,12 @@ fn the_owners_writing_tools_are_closed_unless_the_command_opens_them() {
                         "arguments": {"doc_id": "policy.md", "exact_quote": "30 days", "auth_token": "y"}}});
     let (answers, _, _) = f.session(&["--docs", &f.docs()], &[forged]);
     assert_eq!(answers[2]["error"]["code"], -32003);
-    let (answers, _, _) = f.session(&["--docs", &f.docs(), "--owner-tools", "all"], &[withdraw]);
+    let status = call("audit_submission_status", json!({"actor_id":"worker", "submission_id":"absent"}));
+    let (answers, _, _) = f.session(&["--docs", &f.docs(), "--owner-tools", "all"], &[withdraw, status]);
+    let tools = tool_names(&answers);
+    assert_eq!(tools.iter().filter(|n| *n == "audit_submission_status").count(), 1);
+    assert_eq!(tools.iter().collect::<std::collections::BTreeSet<_>>().len(), tools.len());
+    assert_eq!(structured(&answers[3])["status"], "NOT_FOUND", "{}", answers[3]);
     assert!(tool_names(&answers).contains(&"audit_close".to_string()));
     assert_eq!(structured(&answers[2])["status"], "REVOKED", "{}", answers[2]);
     let (answers, _, _) = f.session(&["--docs", &f.docs(), "--owner-tools", "none"], &[]);
@@ -342,6 +347,9 @@ fn snapshot_follows_owner_read_visibility_and_keeps_the_mask() {
         );
         assert!(out.status.success(), "{out:?}");
         assert_eq!(tool_names(&answers).iter().filter(|n| *n == "audit_snapshot").count(), usize::from(mode != "none"));
+        for tool in ["audit_proof", "audit_verify"] {
+            assert_eq!(tool_names(&answers).iter().filter(|n| *n == tool).count(), usize::from(mode == "all"));
+        }
         if mode == "none" {
             assert_eq!(answers[2]["error"]["code"], -32003);
         } else {

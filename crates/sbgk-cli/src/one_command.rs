@@ -103,6 +103,21 @@ pub fn cmd_mcp(a: &Args) {
     let resuming = wal.metadata().is_ok_and(|m| m.len() > 0);
     let dir = wal.parent().map(Path::to_path_buf).filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from("."));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
+    // A /6 reading-only shard cannot resume as solo. With explicit owner access,
+    // inspect the verified prefix locally instead of rewriting the pinned profile.
+    if resuming && a.get("owner-tools") == Some("all") && audit_mcp::inspect_shard(&wal) {
+        eprintln!("{}", json!({"status":"ready","mode":"inspect","read_only":true,"owner_tools":audit_mcp::INSPECT_TOOLS}));
+        let server = OneCommand {
+            inner: Backend::Inspect(wal),
+            agent: String::new(),
+            owner: String::new(),
+            owner_tools: audit_mcp::INSPECT_TOOLS.to_vec(),
+            max_chars,
+            paged: Mutex::new(Paged::default()),
+        };
+        mcp::serve_stdio(&server);
+        return;
+    }
     let mut kv: HashMap<String, String> = HashMap::new();
     kv.insert("profile".into(), "solo".into());
     kv.insert("wal".into(), wal.display().to_string());
@@ -150,7 +165,7 @@ pub fn cmd_mcp(a: &Args) {
     let subjects_file = format!("{}.subjects.json", wal.display());
     let (agent, owner) = tokens(&subjects_file);
     eprintln!("{}", json!({"status": "ready", "transport": "stdio", "audit": start.hello, "owner_tools": owner_tools, "max_result_chars": max_chars}));
-    let server = OneCommand { inner: start.server, agent, owner, owner_tools, max_chars, paged: Mutex::new(Paged::default()) };
+    let server = OneCommand { inner: Backend::Live(start.server), agent, owner, owner_tools, max_chars, paged: Mutex::new(Paged::default()) };
     mcp::serve_stdio(&server);
 }
 
@@ -196,8 +211,13 @@ struct Paged {
     kept: VecDeque<(String, Vec<String>)>,
 }
 
+enum Backend {
+    Live(Arc<AuditServer>),
+    Inspect(PathBuf),
+}
+
 struct OneCommand {
-    inner: Arc<AuditServer>,
+    inner: Backend,
     agent: String,
     owner: String,
     owner_tools: Vec<&'static str>,
@@ -224,14 +244,24 @@ impl OneCommand {
         }
         params["_meta"]["auth_token"] = json!(token);
         let line = mcp::forward_json(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}), lines);
-        let (answer, _) = LineServer::handle(&*self.inner, &mut None, &line);
+        let Backend::Live(server) = &self.inner else { return mcp::rpc_error(id, FORBIDDEN, "inspection only".into()) };
+        let (answer, _) = LineServer::handle(&**server, &mut None, &line);
         answer.unwrap_or_else(|| mcp::rpc_error(id, -32603, "the audit server gave no answer".into()))
     }
 
     fn tools(&self) -> Vec<Value> {
         let listed = |token: &str| self.forward(&json!(0), token, "tools/list", json!({}), None)["result"]["tools"].as_array().cloned().unwrap_or_default();
-        let mut tools = listed(&self.agent);
-        tools.extend(listed(&self.owner).into_iter().filter(|t| t["name"].as_str().is_some_and(|n| self.owner_tools.contains(&n))));
+        let mut tools = match &self.inner {
+            Backend::Live(server) => {
+                let mut tools = listed(&self.agent);
+                let agent_names = server.agent_tool_names();
+                tools.extend(
+                    listed(&self.owner).into_iter().filter(|t| t["name"].as_str().is_some_and(|n| self.owner_tools.contains(&n) && !agent_names.contains(&n))),
+                );
+                tools
+            }
+            Backend::Inspect(_) => audit_mcp::tool_defs().into_iter().filter(|t| t["name"].as_str().is_some_and(|n| self.owner_tools.contains(&n))).collect(),
+        };
         if let Some(record) = tools.iter_mut().find(|tool| tool["name"] == "audit_record") {
             record["description"] = json!("Read one verified record. This automatic client always hides withdrawn observation text.");
             record["inputSchema"]["properties"]["redact_withdrawn"] = json!({"type":"boolean", "enum":[true], "default":true});
@@ -250,7 +280,19 @@ impl OneCommand {
         if name == MORE {
             return mcp::rpc_ok(id, self.more(&params["arguments"]));
         }
-        let token = if audit_mcp::agent_tool_names().contains(&name.as_str()) {
+        let server = match &self.inner {
+            Backend::Live(server) => server,
+            Backend::Inspect(wal) => {
+                if !self.owner_tools.contains(&name.as_str()) {
+                    return mcp::rpc_error(id, FORBIDDEN, "only owner inspection tools are available".into());
+                }
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                let mut answer = mcp::rpc_ok(id, audit_mcp::inspect_call(wal, &name, &args));
+                self.page(&mut answer);
+                return answer;
+            }
+        };
+        let token = if server.agent_tool_names().contains(&name.as_str()) {
             &self.agent
         } else if self.owner_tools.contains(&name.as_str()) {
             &self.owner
@@ -367,7 +409,10 @@ fn split(text: &str, size: usize) -> Vec<String> {
 impl LineServer for OneCommand {
     type Conn = ();
     fn max_message_bytes(&self) -> usize {
-        LineServer::max_message_bytes(&*self.inner)
+        match &self.inner {
+            Backend::Live(server) => LineServer::max_message_bytes(&**server),
+            Backend::Inspect(_) => mcp::DEFAULT_MAX_MESSAGE_BYTES,
+        }
     }
     fn handle(&self, _conn: &mut (), line: &str) -> (Option<Value>, bool) {
         let (id, method, params) = match mcp::request(line) {
@@ -381,7 +426,7 @@ impl LineServer for OneCommand {
                 mcp::rpc_ok(
                     &id,
                     json!({"protocolVersion": protocol, "capabilities": {"tools": {"listChanged": false}},
-                           "serverInfo": {"name": "yuce", "version": env!("CARGO_PKG_VERSION")}, "instructions": INSTRUCTIONS}),
+                           "serverInfo": {"name": "yuce", "version": env!("CARGO_PKG_VERSION")}, "instructions": if matches!(self.inner, Backend::Inspect(_)) { "Read-only shard. Use audit_snapshot, audit_proof, audit_verify and audit_more. No writes or task dispatch." } else { INSTRUCTIONS }}),
                 )
             }
             "ping" => mcp::rpc_ok(&id, json!({})),

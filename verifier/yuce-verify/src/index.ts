@@ -169,6 +169,15 @@ export async function nodeMain(proc: NodeProcess): Promise<number> {
       stdout: (t) => void proc.stdout.write(t),
       stderr: (t) => void proc.stderr.write(t),
       readFile: async (path) => fs.promises.readFile(path),
+      quarantineNames: async (folder) => {
+        try {
+          const entries = await fs.promises.readdir(folder + "/quarantine", { withFileTypes: true });
+          return entries.filter(e => e.isFile() && /^\d+\.uncommitted-[0-9a-f]{64}\.blob$/.test(e.name)).map(e => e.name).sort();
+        } catch (e) {
+          if ((e as {code?: string}).code === "ENOENT") return [];
+          throw e;
+        }
+      },
       openJournal: async (path) => {
         const st = await fs.promises.stat(path);
         if (!st.isFile()) throw new ReadError("not a regular file");

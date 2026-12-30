@@ -19,7 +19,7 @@ use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const STEPS: &str = "start, put, submit, checkpoint, withdraw, seal, close or batch";
 /// Maximum buffered JSON response lines in `--sync batch` before forcing a durable `sync_wal()` + stdout flush.
@@ -191,7 +191,7 @@ fn decode_base64(input: &str) -> StepResult<Vec<u8>> {
 }
 
 enum PreparedStep {
-    Put { doc: String, bytes: Vec<u8> },
+    Put { doc: String, bytes: Vec<u8>, proof: Option<Value> },
     Submit { task: String, lines: Vec<Value>, raw_text: String },
     Checkpoint { records: Option<Vec<String>>, sources: Option<Vec<String>>, raw_context: Option<String>, manifest: Option<Value> },
     WithdrawRecord { reason: String, record: String },
@@ -210,7 +210,11 @@ fn prepare_step(a: &Args, wal: &str, step: &str) -> PreparedStep {
             let bytes =
                 read_bounded_file_result(&file_path, "file", MAX_DOC_BYTES, "document", "document exceeds 16 MiB").unwrap_or_else(|e| refused(wal, step, &e));
             validate_doc_bytes(&bytes).unwrap_or_else(|e| refused(wal, step, &e));
-            PreparedStep::Put { doc, bytes }
+            let proof: Option<Value> = a.get("tape-proof").map(|file| read_checked_json_value_step(wal, step, file, "tape-proof"));
+            if let Some(ref p) = proof {
+                validate_safe_integers(p).unwrap_or_else(|e| refused(wal, step, &e));
+            }
+            PreparedStep::Put { doc, bytes, proof }
         }
         "submit" => {
             let task = a.req("task");
@@ -307,12 +311,19 @@ pub fn cmd_audit_stream(a: &Args) {
         refused(wal, step, &err);
     }
     let step = a.pos(0, &format!("the step: {STEPS}"));
+    if let Some(id) = a.get("submission-id") {
+        if step != "submit" {
+            fail("--submission-id is only valid for audit-stream submit");
+        }
+        validate_identifier(id, "submission_id").unwrap_or_else(|e| refused(a.get("wal").unwrap_or(""), &step, &e));
+    }
     if step == "batch" {
         return cmd_audit_stream_batch(a);
     }
     let wal = a.req("wal");
     let actor = a.get("actor").unwrap_or("owner").to_string();
     validate_identifier(&actor, "actor").unwrap_or_else(|e| refused(&wal, &step, &e));
+    let tape_dir = a.get("tape-dir").map(PathBuf::from);
     if step == "start" {
         if std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false) {
             fail(&format!("{wal} already holds a run: its sources are added with `audit-stream put`"));
@@ -324,6 +335,9 @@ pub fn cmd_audit_stream(a: &Args) {
         let mut state = AuditState::prepare_from_docs(&base, &a.req("run-id"), Vec::new()).unwrap_or_else(|e| refused(&wal, &step, &e));
         if let Some(rules) = a.get("rules") {
             state.set_rules_version(rules).unwrap_or_else(|e| refused(&wal, &step, &e));
+        }
+        if let Some(dir) = tape_dir {
+            state.attach_external_store(dir).unwrap_or_else(|e| refused(&wal, &step, &e));
         }
         state.start_journal(Path::new(&wal), &GenesisSpec::default()).unwrap_or_else(|e| refused(&wal, &step, &e));
         return finish(a, &state, json!({"status": "STARTED", "run_id": state.run_id(), "rules_version": state.rules_version(), "documents": 0}));
@@ -339,10 +353,13 @@ pub fn cmd_audit_stream(a: &Args) {
     if !state.is_v3() {
         fail(&format!("{wal} is a journal of the 0.1 format: audit-stream writes the 0.2 format only"));
     }
+    if let Some(dir) = tape_dir {
+        state.attach_external_store(dir).unwrap_or_else(|e| refused(&wal, &step, &e));
+    }
     let out = match prepared {
-        PreparedStep::Put { doc, bytes } => {
+        PreparedStep::Put { doc, bytes, proof } => {
             let known = state.source_document(&doc).is_some();
-            state.put_document(&actor, &doc, &bytes).unwrap_or_else(|e| refused(&wal, &step, &e));
+            state.put_document_with_proof(&actor, &doc, &bytes, proof.as_ref()).unwrap_or_else(|e| refused(&wal, &step, &e));
             json!({"status": "PUT", "doc_id": doc, "bytes": bytes.len(), "raw_sha256": to_hex(&sha256(&bytes)), "new_version_of_a_known_document": known,
                    "documents": state.source_document_count()})
         }
@@ -354,6 +371,15 @@ pub fn cmd_audit_stream(a: &Args) {
             }
             // the documents the lines need and no other (`scope_of_lines`): a scope takes a bounded number of documents, and a
             // journal that takes its sources as they come soon has more than that (Codex review of b27625da, finding 1)
+            if let Some(id) = a.get("submission-id") {
+                let out = super::submission::named_submit(&mut state, &actor, id, &task, &lines, false);
+                let success = out["status"] == "COMMITTED";
+                finish(a, &state, out);
+                if !success {
+                    std::process::exit(1);
+                }
+                return;
+            }
             let scope = state.scope_of_lines(&actor, &task, &lines);
             let id = format!("stream-{}", state.entries().unwrap_or(0));
             let report = state.submit_records_id(&id, &actor, &task, &scope, &lines);
@@ -516,7 +542,7 @@ fn flush_and_fail(
 }
 
 enum PreparedBatchStep {
-    Put { doc: String, bytes: Vec<u8> },
+    Put { doc: String, bytes: Vec<u8>, proof: Option<Value> },
     Submit { task: String, lines: Vec<Value>, raw_for_concepts: Option<String>, checked_concepts: bool },
     Checkpoint { records: Option<Vec<String>>, sources: Option<Vec<String>>, raw_context: Option<String>, manifest: Option<Value> },
     WithdrawRecord { reason: String, record: String },
@@ -529,7 +555,7 @@ enum PreparedBatchStep {
 fn prepare_batch_step(step: &str, obj: &Map<String, Value>, raw_lines: Option<&str>, concept_records: bool) -> StepResult<PreparedBatchStep> {
     match step {
         "put" => {
-            check_allowed_keys(obj, &["step", "actor", "doc_id", "text", "bytes_b64", "file"])?;
+            check_allowed_keys(obj, &["step", "actor", "doc_id", "text", "bytes_b64", "file", "tape_proof", "tape_proof_file"])?;
             let doc = req_str(obj, "doc_id")?.to_string();
             validate_doc_name(&doc)?;
             let has_text = obj.contains_key("text");
@@ -550,7 +576,20 @@ fn prepare_batch_step(step: &str, obj: &Map<String, Value>, raw_lines: Option<&s
                 read_bounded_file_result(req_str(obj, "file")?, "file", MAX_DOC_BYTES, "document", "document exceeds 16 MiB")?
             };
             validate_doc_bytes(&bytes)?;
-            Ok(PreparedBatchStep::Put { doc, bytes })
+            let proof: Option<Value> = match (obj.get("tape_proof"), obj.get("tape_proof_file")) {
+                (Some(_), Some(_)) => return Err(bad_step("tape_proof", "specify at most one of 'tape_proof' or 'tape_proof_file'")),
+                (Some(v), None) if !v.is_null() => Some(v.clone()),
+                (Some(_), None) => None,
+                (None, Some(v)) if !v.is_null() => {
+                    let path = v.as_str().ok_or_else(|| bad_step("tape_proof_file", "expected string path"))?;
+                    Some(read_checked_json_value_result(path, "tape_proof_file")?)
+                }
+                _ => None,
+            };
+            if let Some(ref p) = proof {
+                validate_safe_integers(p)?;
+            }
+            Ok(PreparedBatchStep::Put { doc, bytes, proof })
         }
         "submit" => {
             check_allowed_keys(obj, &["step", "actor", "task", "lines", "lines_file"])?;
@@ -695,9 +734,9 @@ fn prepare_batch_step(step: &str, obj: &Map<String, Value>, raw_lines: Option<&s
 
 fn apply_batch_step(state: &mut AuditState, actor: &str, prepared: PreparedBatchStep) -> StepResult<(Value, bool)> {
     match prepared {
-        PreparedBatchStep::Put { doc, bytes } => {
+        PreparedBatchStep::Put { doc, bytes, proof } => {
             let known = state.source_document(&doc).is_some();
-            state.put_document(actor, &doc, &bytes)?;
+            state.put_document_with_proof(actor, &doc, &bytes, proof.as_ref())?;
             Ok((
                 json!({
                     "status": "PUT",
@@ -770,7 +809,13 @@ fn apply_batch_step(state: &mut AuditState, actor: &str, prepared: PreparedBatch
     }
 }
 
-fn start_batch_journal(wal: &str, obj: &Map<String, Value>, sync_mode: SyncMode, cli_rules: Option<&str>) -> StepResult<(AuditState, Value)> {
+fn start_batch_journal(
+    wal: &str,
+    obj: &Map<String, Value>,
+    sync_mode: SyncMode,
+    tape_dir: Option<&Path>,
+    cli_rules: Option<&str>,
+) -> StepResult<(AuditState, Value)> {
     check_allowed_keys(obj, &["step", "actor", "run_id", "rules", "base_ontology"])?;
     if std::fs::metadata(wal).map(|m| m.len() > 0).unwrap_or(false) {
         return Err(bad_step("wal", format!("{wal} already holds a run: its sources are added with `audit-stream put`")));
@@ -794,6 +839,9 @@ fn start_batch_journal(wal: &str, obj: &Map<String, Value>, sync_mode: SyncMode,
     if let Some(rules) = effective_rules {
         st.set_rules_version(rules)?;
     }
+    if let Some(dir) = tape_dir {
+        st.attach_external_store(dir.to_path_buf())?;
+    }
     st.set_sync_each_frame(sync_mode == SyncMode::Step);
     st.start_journal(Path::new(wal), &GenesisSpec::default())?;
     let out = json!({
@@ -809,6 +857,7 @@ fn cmd_audit_stream_batch(a: &Args) {
     let wal = a.req("wal");
     let steps_arg = a.req("steps");
     let default_actor = a.get("actor").unwrap_or("owner").to_string();
+    let tape_dir = a.get("tape-dir").map(PathBuf::from);
     let cli_rules = a.get("rules").map(str::to_string);
     let sync_mode = match a.get("sync").unwrap_or("step") {
         "step" => SyncMode::Step,
@@ -900,7 +949,7 @@ fn cmd_audit_stream_batch(a: &Args) {
                 let payload = json!({"status": "REFUSED", "step": "start", "step_index": step_index, "wal": wal, "error": err.to_json()});
                 flush_and_fail(&mut state, sync_mode, &mut pending, &wal, step_index, payload, pretty);
             }
-            match start_batch_journal(&wal, obj, sync_mode, cli_rules.as_deref()) {
+            match start_batch_journal(&wal, obj, sync_mode, tape_dir.as_deref(), cli_rules.as_deref()) {
                 Ok((st, out)) => {
                     let stamped = stamp_state(&st, "start", step_index, out);
                     state = Some(st);
@@ -946,6 +995,12 @@ fn cmd_audit_stream_batch(a: &Args) {
                         let err = bad_step("wal", format!("{wal} is a journal of the 0.1 format: audit-stream writes the 0.2 format only"));
                         let payload = json!({"status": "REFUSED", "step": step_name, "step_index": step_index, "wal": wal, "error": err.to_json()});
                         flush_and_fail(&mut state, sync_mode, &mut pending, &wal, step_index, payload, pretty);
+                    }
+                    if let Some(dir) = tape_dir.as_deref() {
+                        if let Err(err) = st.attach_external_store(dir.to_path_buf()) {
+                            let payload = json!({"status": "REFUSED", "step": step_name, "step_index": step_index, "wal": wal, "error": err.to_json()});
+                            flush_and_fail(&mut state, sync_mode, &mut pending, &wal, step_index, payload, pretty);
+                        }
                     }
                     st.set_sync_each_frame(sync_mode == SyncMode::Step);
                     state = Some(st);

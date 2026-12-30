@@ -16,7 +16,8 @@ export const GENESIS_FORMATS = {
 } as const;
 
 /** Amendment 5, P5-1: the rules a genesis record may name; the rules 5 since 09.12.2026. */
-export const RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5"] as const;
+export const RULES_VERSION_6 = "r2r-audit-rules/6";
+export const RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5", RULES_VERSION_6] as const;
 /** Amendment 5, P5-2: the rules under which a question may name the record it is about. */
 export const RULES_VERSION_4 = "r2r-audit-rules/4";
 /**

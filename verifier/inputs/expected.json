@@ -536,7 +536,7 @@
    "kernel": {
     "exit": 1,
     "status": "REFUSED",
-    "message": "this kernel replays r2r-audit-rules/3, r2r-audit-rules/4 and r2r-audit-rules/5; the journal names another"
+    "message": "this kernel replays r2r-audit-rules/3, r2r-audit-rules/4, r2r-audit-rules/5 and r2r-audit-rules/6; the journal names another"
    },
    "delivery1": {
     "exit": 0,

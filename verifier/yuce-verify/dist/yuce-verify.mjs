@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// yuce-verify 0.3.4: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
+// yuce-verify 0.3.5: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
 // Built from src/ by scripts/build.mjs. No runtime dependencies.
 
 // src/hash.ts
@@ -62,9 +62,9 @@ function toHex(bytes) {
   }
   return s;
 }
-function fromHex(hex) {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+function fromHex(hex2) {
+  const out = new Uint8Array(hex2.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex2.slice(2 * i, 2 * i + 2), 16);
   return out;
 }
 function concatBytes(parts) {
@@ -91,9 +91,9 @@ function isObject(v) {
 function isHashText(v) {
   return typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 }
-function hasExactKeys(obj, keys) {
-  if (obj.size !== keys.length) return false;
-  for (const k of keys) if (!obj.has(k)) return false;
+function hasExactKeys(obj2, keys) {
+  if (obj2.size !== keys.length) return false;
+  for (const k of keys) if (!obj2.has(k)) return false;
   return true;
 }
 function depthExceeds(bytes, maxDepth) {
@@ -118,8 +118,8 @@ function depthExceeds(bytes, maxDepth) {
 }
 var ParseError = class extends Error {
 };
-function parseJson(text) {
-  const n = text.length;
+function parseJson(text2) {
+  const n = text2.length;
   let pos = 0;
   let badNumber = false;
   let duplicateKey = false;
@@ -128,7 +128,7 @@ function parseJson(text) {
   };
   const skipWs = () => {
     while (pos < n) {
-      const c = text.charCodeAt(pos);
+      const c = text2.charCodeAt(pos);
       if (c === 32 || c === 9 || c === 10 || c === 13) pos++;
       else break;
     }
@@ -137,7 +137,7 @@ function parseJson(text) {
     if (pos + 4 > n) fail3("truncated \\u escape");
     let v = 0;
     for (let k = 0; k < 4; k++) {
-      const c = text.charCodeAt(pos + k);
+      const c = text2.charCodeAt(pos + k);
       let d;
       if (c >= 48 && c <= 57) d = c - 48;
       else if (c >= 97 && c <= 102) d = c - 97 + 10;
@@ -149,21 +149,21 @@ function parseJson(text) {
     return v;
   };
   const parseString = () => {
-    if (text.charCodeAt(pos) !== 34) fail3("expected string");
+    if (text2.charCodeAt(pos) !== 34) fail3("expected string");
     pos++;
     let out = "";
     let runStart = pos;
     for (; ; ) {
       if (pos >= n) fail3("unterminated string");
-      const c = text.charCodeAt(pos);
+      const c = text2.charCodeAt(pos);
       if (c === 34) {
-        out += text.slice(runStart, pos);
+        out += text2.slice(runStart, pos);
         pos++;
         return out;
       }
       if (c < 32) fail3("unescaped control character in string");
       if (c >= 55296 && c <= 57343) {
-        const next = pos + 1 < n ? text.charCodeAt(pos + 1) : -1;
+        const next = pos + 1 < n ? text2.charCodeAt(pos + 1) : -1;
         if (c <= 56319 && next >= 56320 && next <= 57343) {
           pos += 2;
           continue;
@@ -174,10 +174,10 @@ function parseJson(text) {
         pos++;
         continue;
       }
-      out += text.slice(runStart, pos);
+      out += text2.slice(runStart, pos);
       pos++;
       if (pos >= n) fail3("unterminated escape");
-      const e = text.charCodeAt(pos);
+      const e = text2.charCodeAt(pos);
       pos++;
       switch (e) {
         case 34:
@@ -207,7 +207,7 @@ function parseJson(text) {
         case 117: {
           const u = hex4();
           if (u >= 55296 && u <= 56319) {
-            if (text.charCodeAt(pos) === 92 && text.charCodeAt(pos + 1) === 117) {
+            if (text2.charCodeAt(pos) === 92 && text2.charCodeAt(pos + 1) === 117) {
               pos += 2;
               const low = hex4();
               if (low >= 56320 && low <= 57343) {
@@ -231,51 +231,51 @@ function parseJson(text) {
   const parseNumber = () => {
     const start = pos;
     let negative = false;
-    if (text.charCodeAt(pos) === 45) {
+    if (text2.charCodeAt(pos) === 45) {
       negative = true;
       pos++;
     }
     const intStart = pos;
-    const c0 = text.charCodeAt(pos);
+    const c0 = text2.charCodeAt(pos);
     if (c0 === 48) pos++;
     else if (c0 >= 49 && c0 <= 57) {
-      while (pos < n && isDigit(text.charCodeAt(pos))) pos++;
+      while (pos < n && isDigit(text2.charCodeAt(pos))) pos++;
     } else fail3("bad number");
     const intEnd = pos;
     let fraction = false;
     let exponent = false;
-    if (text.charCodeAt(pos) === 46) {
+    if (text2.charCodeAt(pos) === 46) {
       fraction = true;
       pos++;
-      if (!isDigit(text.charCodeAt(pos))) fail3("bad number fraction");
-      while (pos < n && isDigit(text.charCodeAt(pos))) pos++;
+      if (!isDigit(text2.charCodeAt(pos))) fail3("bad number fraction");
+      while (pos < n && isDigit(text2.charCodeAt(pos))) pos++;
     }
-    const ce = text.charCodeAt(pos);
+    const ce = text2.charCodeAt(pos);
     if (ce === 101 || ce === 69) {
       exponent = true;
       pos++;
-      const cs = text.charCodeAt(pos);
+      const cs = text2.charCodeAt(pos);
       if (cs === 43 || cs === 45) pos++;
-      if (!isDigit(text.charCodeAt(pos))) fail3("bad number exponent");
-      while (pos < n && isDigit(text.charCodeAt(pos))) pos++;
+      if (!isDigit(text2.charCodeAt(pos))) fail3("bad number exponent");
+      while (pos < n && isDigit(text2.charCodeAt(pos))) pos++;
     }
-    const digits = text.slice(intStart, intEnd);
+    const digits = text2.slice(intStart, intEnd);
     if (negative || fraction || exponent || !integerInRange(digits)) {
       badNumber = true;
-      return Number(text.slice(start, pos));
+      return Number(text2.slice(start, pos));
     }
     return Number(digits);
   };
   const parseLiteral = () => {
-    if (text.startsWith("true", pos)) {
+    if (text2.startsWith("true", pos)) {
       pos += 4;
       return true;
     }
-    if (text.startsWith("false", pos)) {
+    if (text2.startsWith("false", pos)) {
       pos += 5;
       return false;
     }
-    if (text.startsWith("null", pos)) {
+    if (text2.startsWith("null", pos)) {
       pos += 4;
       return null;
     }
@@ -285,7 +285,7 @@ function parseJson(text) {
     skipWs();
     const key = parseString();
     skipWs();
-    if (text.charCodeAt(pos) !== 58) fail3("expected ':'");
+    if (text2.charCodeAt(pos) !== 58) fail3("expected ':'");
     pos++;
     return key;
   };
@@ -296,12 +296,12 @@ function parseJson(text) {
     while (!done) {
       skipWs();
       if (pos >= n) fail3("unexpected end of input");
-      const c = text.charCodeAt(pos);
+      const c = text2.charCodeAt(pos);
       let value;
       if (c === 123) {
         pos++;
         skipWs();
-        if (text.charCodeAt(pos) === 125) {
+        if (text2.charCodeAt(pos) === 125) {
           pos++;
           value = /* @__PURE__ */ new Map();
         } else {
@@ -311,7 +311,7 @@ function parseJson(text) {
       } else if (c === 91) {
         pos++;
         skipWs();
-        if (text.charCodeAt(pos) === 93) {
+        if (text2.charCodeAt(pos) === 93) {
           pos++;
           value = [];
         } else {
@@ -329,7 +329,7 @@ function parseJson(text) {
           break;
         }
         skipWs();
-        const d = text.charCodeAt(pos);
+        const d = text2.charCodeAt(pos);
         if (top.kind === "array") {
           top.items.push(value);
           if (d === 44) {
@@ -378,8 +378,8 @@ function integerInRange(digits) {
   return digits <= MAX_JOURNAL_INTEGER_TEXT;
 }
 var Literal = class {
-  constructor(text) {
-    this.text = text;
+  constructor(text2) {
+    this.text = text2;
   }
   text;
 };
@@ -499,6 +499,131 @@ function fromPlain(v) {
   return m;
 }
 
+// src/cdc.ts
+var CDC_WINDOW = 512;
+var CDC_MAX_CHUNK = 2048;
+var MASK64 = (1n << 64n) - 1n;
+var GEAR_HI = new Uint32Array(256);
+var GEAR_LO = new Uint32Array(256);
+(() => {
+  let st = 0x5342474b43444301n;
+  for (let i = 0; i < 256; i++) {
+    st = st + 0x9e3779b97f4a7c15n & MASK64;
+    let z = st;
+    z = (z ^ z >> 30n) * 0xbf58476d1ce4e5b9n & MASK64;
+    z = (z ^ z >> 27n) * 0x94d049bb133111ebn & MASK64;
+    z = z ^ z >> 31n;
+    GEAR_HI[i] = Number(z >> 32n);
+    GEAR_LO[i] = Number(z & 0xffffffffn);
+  }
+})();
+function gearHex(i) {
+  return GEAR_HI[i].toString(16).padStart(8, "0") + GEAR_LO[i].toString(16).padStart(8, "0");
+}
+function cutPoints(bytes, w = CDC_WINDOW) {
+  const n = bytes.length;
+  if (n === 0) return [];
+  const hi = new Uint32Array(n);
+  const lo = new Uint32Array(n);
+  let fh = 0;
+  let fl = 0;
+  for (let p = 0; p < n; p++) {
+    const b = bytes[p];
+    let l = fl * 2 + GEAR_LO[b];
+    const carry = l >= 4294967296 ? l >= 8589934592 ? 2 : 1 : 0;
+    l -= carry * 4294967296;
+    const h = (fh << 1 >>> 0) + GEAR_HI[b] + carry >>> 0;
+    fh = h;
+    fl = l;
+    hi[p] = h;
+    lo[p] = l;
+  }
+  const greater = (a, b) => hi[a] > hi[b] || hi[a] === hi[b] && lo[a] > lo[b];
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  let next = 0;
+  const cuts = [];
+  for (let c = 0; c < n; c++) {
+    const right = Math.min(n - 1, c + w);
+    while (next <= right) {
+      while (tail > head && greater(next, queue[tail - 1])) tail--;
+      queue[tail++] = next;
+      next++;
+    }
+    const left = c - w;
+    while (queue[head] < left) head++;
+    if (queue[head] === c) cuts.push(c + 1);
+  }
+  if (cuts[cuts.length - 1] !== n) cuts.push(n);
+  return cuts;
+}
+function chunksOf(bytes, w = CDC_WINDOW, max = CDC_MAX_CHUNK) {
+  const out = [];
+  let start = 0;
+  for (const t of cutPoints(bytes, w)) {
+    while (t - start > max) {
+      out.push({ start, end: start + max });
+      start += max;
+    }
+    if (t > start) {
+      out.push({ start, end: t });
+      start = t;
+    }
+  }
+  return out;
+}
+var VERSION_PREFIX = utf8("SBGK-DOCVER-v1");
+async function documentChunks(adapter, bytes) {
+  const chunks = chunksOf(bytes);
+  const hashes2 = [];
+  for (const c of chunks) hashes2.push(await adapter.sha256(bytes.subarray(c.start, c.end)));
+  const version = await adapter.sha256(concatBytes([VERSION_PREFIX, ...hashes2]));
+  return { chunks, hashes: hashes2, version };
+}
+function segmentsOf(doc, start, end) {
+  const out = [];
+  doc.chunks.forEach((c, k) => {
+    if (c.start < end && c.end > start) {
+      out.push({ hash: doc.hashes[k], from: Math.max(start, c.start) - c.start, to: Math.min(end, c.end) - c.start });
+    }
+  });
+  return out;
+}
+function u16le(n) {
+  return new Uint8Array([n & 255, n >>> 8 & 255]);
+}
+function u32le(n) {
+  return new Uint8Array([n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255]);
+}
+var AnchorEncodingError = class extends Error {
+};
+async function anchorBytes(adapter, docId, quote, segments) {
+  const id = utf8(docId);
+  if (id.length > 65535) throw new AnchorEncodingError("doc_id longer than 65535 bytes");
+  if (segments.length > 255) throw new AnchorEncodingError("quote crosses more than 255 chunks");
+  if (quote.length > 4294967295) throw new AnchorEncodingError("quote longer than 2^32 - 1 bytes");
+  const parts = [new Uint8Array([1]), u16le(id.length), id, await adapter.sha256(quote), u32le(quote.length), new Uint8Array([segments.length])];
+  for (const s of segments) parts.push(s.hash, u32le(s.from), u32le(s.to));
+  return concatBytes(parts);
+}
+function occurrences(bytes, q, limit) {
+  const out = [];
+  if (q.length === 0 || q.length > bytes.length) return out;
+  const first = q[0];
+  let p = bytes.indexOf(first, 0);
+  while (p >= 0 && p + q.length <= bytes.length) {
+    let k = 1;
+    while (k < q.length && bytes[p + k] === q[k]) k++;
+    if (k === q.length) {
+      out.push(p);
+      if (out.length >= limit) break;
+    }
+    p = bytes.indexOf(first, p + 1);
+  }
+  return out;
+}
+
 // src/note.ts
 var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 var B64_INDEX = new Map([...B64].map((c, i) => [c, i]));
@@ -545,9 +670,9 @@ function noteText(bytes) {
   }
 }
 function parseCheckpointBody(bytes) {
-  const text = noteText(bytes);
-  if (text === null || !text.endsWith("\n")) return null;
-  const lines = text.slice(0, -1).split("\n");
+  const text2 = noteText(bytes);
+  if (text2 === null || !text2.endsWith("\n")) return null;
+  const lines = text2.slice(0, -1).split("\n");
   if (lines.length !== 3) return null;
   const [origin, sizeText, rootText] = lines;
   if (!origin.startsWith("yuce/") || utf8Length(origin) <= 5) return null;
@@ -595,10 +720,10 @@ var WHITE_SPACE = /* @__PURE__ */ new Set([
   8287,
   12288
 ]);
-function isKeyName(name) {
-  if (name.length === 0 || name.includes("+")) return false;
-  for (let i = 0; i < name.length; i++) {
-    const c = name.charCodeAt(i);
+function isKeyName(name2) {
+  if (name2.length === 0 || name2.includes("+")) return false;
+  for (let i = 0; i < name2.length; i++) {
+    const c = name2.charCodeAt(i);
     if (c < 32 || c === 127 || WHITE_SPACE.has(c)) return false;
   }
   return true;
@@ -607,12 +732,12 @@ var EM_DASH_SPACE = "\u2014 ";
 var MAX_SIGNATURE_LINES = 100;
 function openSignedNote(bytes) {
   const form = (detail) => ({ ok: false, code: "NOTE_FORM", detail });
-  const text = noteText(bytes);
-  if (text === null) return form("the note is not UTF-8 without a BOM, or has a control character other than LF");
-  const at = text.lastIndexOf("\n\n");
+  const text2 = noteText(bytes);
+  if (text2 === null) return form("the note is not UTF-8 without a BOM, or has a control character other than LF");
+  const at = text2.lastIndexOf("\n\n");
   if (at < 0) return form("the note has no blank line");
-  const bodyText = text.slice(0, at + 1);
-  const block = text.slice(at + 2);
+  const bodyText = text2.slice(0, at + 1);
+  const block = text2.slice(at + 2);
   if (bodyText.length === 0 || bodyText.includes("\n\n")) return form("the body is empty or has a blank line");
   if (block.length === 0 || !block.endsWith("\n")) return form("the signature block is empty or does not end with LF");
   const raw = block.slice(0, -1).split("\n");
@@ -624,12 +749,12 @@ function openSignedNote(bytes) {
     const rest = line.slice(EM_DASH_SPACE.length);
     const space = rest.indexOf(" ");
     if (space < 0) return form(`signature line ${k + 1} has no space between the name and the signature`);
-    const name = rest.slice(0, space);
-    if (!isKeyName(name)) return form(`signature line ${k + 1} has no valid key name`);
+    const name2 = rest.slice(0, space);
+    if (!isKeyName(name2)) return form(`signature line ${k + 1} has no valid key name`);
     const sig = decodeCanonicalBase64(rest.slice(space + 1));
     if (sig === null) return { ok: false, code: "WITNESS_BASE64_NONCANONICAL", detail: `the signature of line ${k + 1} is not canonical Base64` };
     if (sig.length < 5) return form(`the signature of line ${k + 1} decodes to fewer than 5 bytes`);
-    lines.push({ name, id: sig.subarray(0, 4), payload: sig.subarray(4) });
+    lines.push({ name: name2, id: sig.subarray(0, 4), payload: sig.subarray(4) });
   }
   return { ok: true, body: new TextEncoder().encode(bodyText), lines };
 }
@@ -722,7 +847,7 @@ async function recordsRoot(adapter, leaves) {
 
 // src/report.ts
 var VERIFIER_NAME = "yuce-verify";
-var VERIFIER_VERSION = "0.3.4";
+var VERIFIER_VERSION = "0.3.5";
 var SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/10";
 var NOT_VERIFIED = ["quotes_against_sources", "withdrawal_cascade", "signatures"];
 var NOT_VERIFIED_AFTER_J3 = ["withdrawal_cascade", "signatures"];
@@ -813,13 +938,13 @@ var SEAL_HEADER_KEYS = ["body_hash", "format", "previous", "records_root", "seq"
 function parseQuittance(file, bytes) {
   const q = { file, problem: null, n: null, target: null, ids: [], header: null, body: null, status: void 0 };
   const bad = (problem2) => ({ ...q, problem: problem2 });
-  let text;
+  let text2;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text2 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return bad("the file is not UTF-8");
   }
-  const parsed = parseJson(text);
+  const parsed = parseJson(text2);
   if (!parsed.ok) return bad(`the file is not JSON: ${parsed.error}`);
   if (parsed.badNumber) return bad("a number that is not an integer from 0 to 2^53-1");
   const v = parsed.value;
@@ -889,7 +1014,8 @@ var GENESIS_FORMATS = {
   state_root_format: "r2r-state-root/2",
   seal_format: "r2r-seal/2"
 };
-var RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5"];
+var RULES_VERSION_6 = "r2r-audit-rules/6";
+var RULES_VERSIONS = ["r2r-audit-rules/3", "r2r-audit-rules/4", "r2r-audit-rules/5", RULES_VERSION_6];
 var RULES_VERSION_4 = "r2r-audit-rules/4";
 var RULES_VERSION_5 = "r2r-audit-rules/5";
 var GENESIS_KEYS = [
@@ -979,8 +1105,8 @@ function isOutcomeForm(o) {
       return false;
   }
 }
-async function gitDocumentId(adapter, repo, commit, path, rawSha256) {
-  const preimage = jcs(["R2R-AUDIT-GIT-DOCUMENT/1", repo, commit, path, rawSha256]);
+async function gitDocumentId(adapter, repo, commit, path2, rawSha256) {
+  const preimage = jcs(["R2R-AUDIT-GIT-DOCUMENT/1", repo, commit, path2, rawSha256]);
   return "d_" + toHex(await adapter.sha256(utf8(preimage)));
 }
 async function requestHash(adapter, actor, command) {
@@ -1006,12 +1132,12 @@ var J2Checker = class {
     for (const k of ["state_root_format", "seal_format"]) {
       if (body.get(k) !== GENESIS_FORMATS[k]) return fail3("GENESIS_FORMAT", `${k} is not "${GENESIS_FORMATS[k]}"`);
     }
-    const field = (k, ok, what) => ok ? null : fail3("GENESIS_FIELD", `${k} is not ${what}`);
+    const field2 = (k, ok, what) => ok ? null : fail3("GENESIS_FIELD", `${k} is not ${what}`);
     const mode = body.get("source_mode");
     const docs = body.get("source_documents");
     const meta = body.get("operator_meta");
     const container = body.get("engine_container_hex");
-    const problem = field("run_id", isIdentifier(body.get("run_id")), "an identifier") ?? field("source_mode", mode === "opaque" || mode === "git_manifest", '"opaque" or "git_manifest"') ?? field("source_documents", isObject(docs), "an object") ?? field("questions", Array.isArray(body.get("questions")), "an array") ?? field("operator_meta", meta === null || isObject(meta) && utf8(jcs(meta)).length <= OPERATOR_META_MAX_BYTES, `null or an object of at most ${OPERATOR_META_MAX_BYTES} bytes in JCS`) ?? field("settings_hash", isHashText(body.get("settings_hash")), "a hash") ?? field("manifest_hash", isHashText(body.get("manifest_hash")), "a hash") ?? field("engine_root", isHashText(body.get("engine_root")), "a hash") ?? field("audit_root", isHashText(body.get("audit_root")), "a hash") ?? field("engine_container_hex", typeof container === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(container), "an even number of hex digits") ?? field("base_ontology", isObject(body.get("base_ontology")), "an object");
+    const problem = field2("run_id", isIdentifier(body.get("run_id")), "an identifier") ?? field2("source_mode", mode === "opaque" || mode === "git_manifest", '"opaque" or "git_manifest"') ?? field2("source_documents", isObject(docs), "an object") ?? field2("questions", Array.isArray(body.get("questions")), "an array") ?? field2("operator_meta", meta === null || isObject(meta) && utf8(jcs(meta)).length <= OPERATOR_META_MAX_BYTES, `null or an object of at most ${OPERATOR_META_MAX_BYTES} bytes in JCS`) ?? field2("settings_hash", isHashText(body.get("settings_hash")), "a hash") ?? field2("manifest_hash", isHashText(body.get("manifest_hash")), "a hash") ?? field2("engine_root", isHashText(body.get("engine_root")), "a hash") ?? field2("audit_root", isHashText(body.get("audit_root")), "a hash") ?? field2("engine_container_hex", typeof container === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(container), "an even number of hex digits") ?? field2("base_ontology", isObject(body.get("base_ontology")), "an object");
     if (problem !== null) return problem;
     const sources = docs;
     for (const key of [...sources.keys()].sort()) {
@@ -1099,131 +1225,6 @@ function batchProblem(command, result) {
   return null;
 }
 
-// src/cdc.ts
-var CDC_WINDOW = 512;
-var CDC_MAX_CHUNK = 2048;
-var MASK64 = (1n << 64n) - 1n;
-var GEAR_HI = new Uint32Array(256);
-var GEAR_LO = new Uint32Array(256);
-(() => {
-  let st = 0x5342474b43444301n;
-  for (let i = 0; i < 256; i++) {
-    st = st + 0x9e3779b97f4a7c15n & MASK64;
-    let z = st;
-    z = (z ^ z >> 30n) * 0xbf58476d1ce4e5b9n & MASK64;
-    z = (z ^ z >> 27n) * 0x94d049bb133111ebn & MASK64;
-    z = z ^ z >> 31n;
-    GEAR_HI[i] = Number(z >> 32n);
-    GEAR_LO[i] = Number(z & 0xffffffffn);
-  }
-})();
-function gearHex(i) {
-  return GEAR_HI[i].toString(16).padStart(8, "0") + GEAR_LO[i].toString(16).padStart(8, "0");
-}
-function cutPoints(bytes, w = CDC_WINDOW) {
-  const n = bytes.length;
-  if (n === 0) return [];
-  const hi = new Uint32Array(n);
-  const lo = new Uint32Array(n);
-  let fh = 0;
-  let fl = 0;
-  for (let p = 0; p < n; p++) {
-    const b = bytes[p];
-    let l = fl * 2 + GEAR_LO[b];
-    const carry = l >= 4294967296 ? l >= 8589934592 ? 2 : 1 : 0;
-    l -= carry * 4294967296;
-    const h = (fh << 1 >>> 0) + GEAR_HI[b] + carry >>> 0;
-    fh = h;
-    fl = l;
-    hi[p] = h;
-    lo[p] = l;
-  }
-  const greater = (a, b) => hi[a] > hi[b] || hi[a] === hi[b] && lo[a] > lo[b];
-  const queue = new Int32Array(n);
-  let head = 0;
-  let tail = 0;
-  let next = 0;
-  const cuts = [];
-  for (let c = 0; c < n; c++) {
-    const right = Math.min(n - 1, c + w);
-    while (next <= right) {
-      while (tail > head && greater(next, queue[tail - 1])) tail--;
-      queue[tail++] = next;
-      next++;
-    }
-    const left = c - w;
-    while (queue[head] < left) head++;
-    if (queue[head] === c) cuts.push(c + 1);
-  }
-  if (cuts[cuts.length - 1] !== n) cuts.push(n);
-  return cuts;
-}
-function chunksOf(bytes, w = CDC_WINDOW, max = CDC_MAX_CHUNK) {
-  const out = [];
-  let start = 0;
-  for (const t of cutPoints(bytes, w)) {
-    while (t - start > max) {
-      out.push({ start, end: start + max });
-      start += max;
-    }
-    if (t > start) {
-      out.push({ start, end: t });
-      start = t;
-    }
-  }
-  return out;
-}
-var VERSION_PREFIX = utf8("SBGK-DOCVER-v1");
-async function documentChunks(adapter, bytes) {
-  const chunks = chunksOf(bytes);
-  const hashes = [];
-  for (const c of chunks) hashes.push(await adapter.sha256(bytes.subarray(c.start, c.end)));
-  const version = await adapter.sha256(concatBytes([VERSION_PREFIX, ...hashes]));
-  return { chunks, hashes, version };
-}
-function segmentsOf(doc, start, end) {
-  const out = [];
-  doc.chunks.forEach((c, k) => {
-    if (c.start < end && c.end > start) {
-      out.push({ hash: doc.hashes[k], from: Math.max(start, c.start) - c.start, to: Math.min(end, c.end) - c.start });
-    }
-  });
-  return out;
-}
-function u16le(n) {
-  return new Uint8Array([n & 255, n >>> 8 & 255]);
-}
-function u32le(n) {
-  return new Uint8Array([n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255]);
-}
-var AnchorEncodingError = class extends Error {
-};
-async function anchorBytes(adapter, docId, quote, segments) {
-  const id = utf8(docId);
-  if (id.length > 65535) throw new AnchorEncodingError("doc_id longer than 65535 bytes");
-  if (segments.length > 255) throw new AnchorEncodingError("quote crosses more than 255 chunks");
-  if (quote.length > 4294967295) throw new AnchorEncodingError("quote longer than 2^32 - 1 bytes");
-  const parts = [new Uint8Array([1]), u16le(id.length), id, await adapter.sha256(quote), u32le(quote.length), new Uint8Array([segments.length])];
-  for (const s of segments) parts.push(s.hash, u32le(s.from), u32le(s.to));
-  return concatBytes(parts);
-}
-function occurrences(bytes, q, limit) {
-  const out = [];
-  if (q.length === 0 || q.length > bytes.length) return out;
-  const first = q[0];
-  let p = bytes.indexOf(first, 0);
-  while (p >= 0 && p + q.length <= bytes.length) {
-    let k = 1;
-    while (k < q.length && bytes[p + k] === q[k]) k++;
-    if (k === q.length) {
-      out.push(p);
-      if (out.length >= limit) break;
-    }
-    p = bytes.indexOf(first, p + 1);
-  }
-  return out;
-}
-
 // src/j4a.ts
 var PROJECTION_DOMAIN = { status: "R2R-PROJ-STATUS/2", dependencies: "R2R-PROJ-DEPS/2" };
 var LINK_DOMAIN = "R2R-AUDIT-LINK/1";
@@ -1285,20 +1286,27 @@ var Cascade = class {
     this.records.push(rec);
     this.byId.set(rec.id, rec);
     if (rec.obs !== null) {
-      const list = this.byDoc.get(rec.obs.docId);
-      if (list === void 0) this.byDoc.set(rec.obs.docId, [rec]);
-      else list.push(rec);
+      const list2 = this.byDoc.get(rec.obs.docId);
+      if (list2 === void 0) this.byDoc.set(rec.obs.docId, [rec]);
+      else list2.push(rec);
     }
     if (rec.kind === "relation" && rec.ends !== null) await this.createLink(rec.ends.from, rec.ends.rel, rec.ends.to, rec.grounds);
   }
   /** P6-3: a command other than submit and put_document that ran (as a frame, or as a batch operation with a result). */
-  async command(command) {
+  async command(command, externalExcerpts = false) {
     if (!isObject(command)) return;
     switch (command.get("kind")) {
       case "revoke":
         return this.revoke(command);
-      case "revoke_text":
+      case "revoke_text": {
+        const offsets = command.get("tape_offsets");
+        const id = command.get("doc_id");
+        if (externalExcerpts && typeof id === "string" && id.startsWith("tape:") && Array.isArray(offsets)) {
+          for (const at of offsets) await this.revokeText(new Map(command).set("quote_at", at));
+          return;
+        }
         return this.revokeText(command);
+      }
       case "add_link":
         return this.addLink(command);
       case "set_link_status":
@@ -1426,10 +1434,10 @@ var Cascade = class {
   resolve(ref) {
     if (HEX64.test(ref)) return ref.toLowerCase();
     if (!/^@[0-9a-fA-F]{16,64}$/.test(ref)) return null;
-    const prefix = ref.slice(1).toLowerCase();
+    const prefix2 = ref.slice(1).toLowerCase();
     let found = null;
     for (const r of this.records) {
-      if (r.id.startsWith(prefix)) {
+      if (r.id.startsWith(prefix2)) {
         if (found !== null) return null;
         found = r.id;
       }
@@ -1575,8 +1583,8 @@ var Cascade = class {
     }
     pairs.sort((a, b) => cmp(a[0] + a[1], b[0] + b[1]));
     const unique = pairs.filter((p, k) => k === 0 || p[0] !== pairs[k - 1][0] || p[1] !== pairs[k - 1][1]);
-    const hashes = await projectionHashes(this.adapter, rows, unique);
-    return { grounded, established, proof, rows, pairs: unique, ...hashes };
+    const hashes2 = await projectionHashes(this.adapter, rows, unique);
+    return { grounded, established, proof, rows, pairs: unique, ...hashes2 };
   }
   /** P6-7: a link is effective (the observation report calls it usable). */
   linkEffective(l, st) {
@@ -1722,10 +1730,11 @@ var STRING_FIELDS = ["doc_id", "exact_quote", "text", "subject", "object", "stan
 var MAX_QUOTE_BYTES = 16384;
 var STRING_ARRAY_FIELDS = ["terms", "based_on", "about", "answer_ids"];
 var RecordEngine = class {
-  constructor(adapter, files, rewrite = null, withCascade = false) {
+  constructor(adapter, files, rewrite = null, withCascade = false, tapeDocs) {
     this.adapter = adapter;
     this.files = files;
     this.rewrite = rewrite;
+    this.tapeDocs = tapeDocs;
     this.cascade = withCascade ? new Cascade(adapter, {
       bytes: (docId) => this.current.get(docId)?.bytes,
       version: async (docId) => {
@@ -1737,6 +1746,7 @@ var RecordEngine = class {
   adapter;
   files;
   rewrite;
+  tapeDocs;
   current = /* @__PURE__ */ new Map();
   records = [];
   byId = /* @__PURE__ */ new Map();
@@ -1749,6 +1759,7 @@ var RecordEngine = class {
   rules4 = false;
   /** The genesis record names the rules 5. */
   rules5 = false;
+  externalExcerpts = false;
   /** Amendment 6: the state of level J4a, kept when asked for. */
   cascade;
   /** The position of the frame being checked. */
@@ -1762,7 +1773,9 @@ var RecordEngine = class {
   }
   /** J3-0 on the genesis record (already checked by J2). */
   async genesis(body) {
-    this.rules5 = body.get("rules_version") === RULES_VERSION_5;
+    const meta = body.get("operator_meta");
+    this.externalExcerpts = body.get("rules_version") === RULES_VERSION_6 && isObject(meta) && meta.get("external_excerpt_bytes") === true;
+    this.rules5 = body.get("rules_version") === RULES_VERSION_5 || body.get("rules_version") === RULES_VERSION_6;
     this.rules4 = body.get("rules_version") === RULES_VERSION_4 || this.rules5;
     const sources = body.get("source_documents");
     for (const docId of [...sources.keys()].sort()) {
@@ -1806,7 +1819,7 @@ var RecordEngine = class {
         } else if (opKind === "put_document") {
           f = await this.putDocument(op, results[k], (v) => this.setVersion(results[k], v));
         } else if (this.cascade !== null) {
-          await this.cascade.command(op);
+          await this.cascade.command(op, this.externalExcerpts);
         }
         if (f !== null) return f;
       }
@@ -1814,7 +1827,7 @@ var RecordEngine = class {
       const f = await this.putDocument(command, outcome.get("result"), (v) => this.setVersion(outcome.get("result"), v));
       if (f !== null) return f;
     } else if (outcomeKind === "value" && this.cascade !== null) {
-      await this.cascade.command(command);
+      await this.cascade.command(command, this.externalExcerpts);
     }
     const root = toHex(await recordsRoot(this.adapter, leaves));
     if (root !== header.get("records_root")) {
@@ -1829,11 +1842,17 @@ var RecordEngine = class {
   /** J3-8: a new version of a document. */
   async putDocument(command, result, rewriteVersion) {
     const docId = command.get("doc_id");
-    const text = command.get("text");
-    if (!isIdentifier(docId) || typeof text !== "string" || !isObject(result)) {
+    const excerpt = this.tapeDocs?.get(command);
+    if (excerpt && isIdentifier(docId)) {
+      this.current.set(docId, excerpt);
+      if (this.cascade !== null) await this.cascade.reclose(docId);
+      return null;
+    }
+    const text2 = command.get("text");
+    if (!isIdentifier(docId) || typeof text2 !== "string" || !isObject(result)) {
       return { code: "DOCUMENT_VERSION_MISMATCH", detail: "put_document needs an identifier doc_id, a string text and an object result" };
     }
-    const bytes = utf8(text);
+    const bytes = utf8(text2);
     const chunks = await documentChunks(this.adapter, bytes);
     const version = toHex(chunks.version);
     if (result.get("document_version") !== version) {
@@ -1899,7 +1918,7 @@ var RecordEngine = class {
         if (!isPolarity(grounds[k].get("polarity"))) return fail3("INVALID_POLARITY", `grounds[${k}].polarity is not asserted, negated or excluded`);
       }
     }
-    const resolve = (name, where) => this.resolve(g.actor, directive, name, where);
+    const resolve = (name2, where) => this.resolve(g.actor, directive, name2, where);
     const supports = [];
     let from = null;
     let to = null;
@@ -1971,7 +1990,7 @@ var RecordEngine = class {
       if (doc === void 0) return fail3("UNKNOWN_DOCUMENT", `document ${quoted(docId)} is not among the current documents`);
       const q = utf8(l.get("exact_quote"));
       const pinned = l.has("quote_at") ? l.get("quote_at") : null;
-      const found = pinned !== null ? bytesAt(doc.bytes, q, pinned) ? [pinned] : [] : occurrences(doc.bytes, q, 2);
+      const found = doc.absentSize !== void 0 ? pinned !== null && q.length && pinned + q.length <= doc.absentSize ? [pinned] : [] : pinned !== null ? bytesAt(doc.bytes, q, pinned) ? [pinned] : [] : occurrences(doc.bytes, q, 2);
       let fallback;
       if (found.length !== 1 && pinned === null && this.rewrite?.originalEvidence !== void 0) fallback = this.rewrite.originalEvidence.get(g.accepted[j]);
       if (fallback !== void 0) {
@@ -1982,7 +2001,7 @@ var RecordEngine = class {
         if (found.length > 1) return fail3("QUOTE_AMBIGUOUS", `the quote occurs more than once in ${quoted(docId)}`);
         const start = found[0];
         const end = start + q.length;
-        if (!inScope(scope, docId, start, end, doc.bytes.length)) return fail3("QUOTE_OUTSIDE_SCOPE", `the quote [${start}, ${end}) of ${quoted(docId)} is outside the scope of the task`);
+        if (!inScope(scope, docId, start, end, doc.absentSize ?? doc.bytes.length)) return fail3("QUOTE_OUTSIDE_SCOPE", `the quote [${start}, ${end}) of ${quoted(docId)} is outside the scope of the task`);
         const chunks = await this.chunksOf(doc);
         let bytes;
         try {
@@ -2103,36 +2122,36 @@ var RecordEngine = class {
         if (grounds[k].get("polarity") !== "asserted") return { code: "SAME_AS_GROUND_POLARITY", detail: `grounds[${k}].polarity is ${String(grounds[k].get("polarity"))}` };
       }
       const scope = jcs(l.get("scope"));
-      for (const [name, e] of [
+      for (const [name2, e] of [
         ["from", from],
         ["to", to]
       ]) {
         const M = (e.conceptRefs ?? []).filter((r) => r.concept === concept.id);
-        if (M.length === 0) return { code: "SAME_AS_CONCEPT_UNREFERENCED", detail: `the claim of ${name} has no concept_refs entry for the concept` };
+        if (M.length === 0) return { code: "SAME_AS_CONCEPT_UNREFERENCED", detail: `the claim of ${name2} has no concept_refs entry for the concept` };
         const match = M.find((r) => r.scope === scope);
-        if (match === void 0) return { code: "SAME_AS_SCOPE_MISMATCH", detail: `no concept_refs entry of the claim of ${name} for the concept has the scope of the same_as` };
-        if (match.polarity !== "asserted") return { code: "SAME_AS_ENDPOINT_POLARITY", detail: `the matching concept_refs entry of the claim of ${name} is ${match.polarity}` };
+        if (match === void 0) return { code: "SAME_AS_SCOPE_MISMATCH", detail: `no concept_refs entry of the claim of ${name2} for the concept has the scope of the same_as` };
+        if (match.polarity !== "asserted") return { code: "SAME_AS_ENDPOINT_POLARITY", detail: `the matching concept_refs entry of the claim of ${name2} is ${match.polarity}` };
       }
     }
     return null;
   }
   /** P3-7: a reference by local name, else by "@" and 16 to 64 hex digits. */
-  resolve(actor, directive, name, rewriteRef) {
-    const byName = this.byName.get(jcs([actor, directive, name]));
+  resolve(actor, directive, name2, rewriteRef) {
+    const byName = this.byName.get(jcs([actor, directive, name2]));
     if (byName !== void 0) return byName;
-    const r = uniqueByPrefix(this.records, (x) => x.id, name);
+    const r = uniqueByPrefix(this.records, (x) => x.id, name2);
     if (r !== null || this.rewrite === null) return r;
-    const old = uniqueByPrefix(this.records, (x) => x.originalId, name);
+    const old = uniqueByPrefix(this.records, (x) => x.originalId, name2);
     if (old !== null) rewriteRef("@" + old.id);
     return old;
   }
 };
-function uniqueByPrefix(items, id, name) {
-  if (!/^@[0-9a-fA-F]{16,64}$/.test(name)) return null;
-  const prefix = name.slice(1).toLowerCase();
+function uniqueByPrefix(items, id, name2) {
+  if (!/^@[0-9a-fA-F]{16,64}$/.test(name2)) return null;
+  const prefix2 = name2.slice(1).toLowerCase();
   let found = null;
   for (const item of items) {
-    if (id(item).startsWith(prefix)) {
+    if (id(item).startsWith(prefix2)) {
       if (found !== null) return null;
       found = item;
     }
@@ -2206,9 +2225,9 @@ function termsOf(kind, line) {
 function recordValue(record, seq, actor, directive, line, body, supports, from, to) {
   const kind = record.kind;
   const str = (k) => line.has(k) ? line.get(k) : null;
-  let text = null;
-  if (kind === "claim" || kind === "hypothesis" || kind === "question" || kind === "definition") text = line.get("text");
-  else if (kind === "done") text = str("text");
+  let text2 = null;
+  if (kind === "claim" || kind === "hypothesis" || kind === "question" || kind === "definition") text2 = line.get("text");
+  else if (kind === "done") text2 = str("text");
   let stance = null;
   if (kind === "claim") stance = line.get("stance");
   else if (kind === "hypothesis") stance = str("stance");
@@ -2221,7 +2240,7 @@ function recordValue(record, seq, actor, directive, line, body, supports, from, 
     ["doc_id", kind === "observe" ? line.get("doc_id") : null],
     ["quote", kind === "observe" ? line.get("exact_quote") : null],
     ["terms", termsOf(kind, line)],
-    ["text", text],
+    ["text", text2],
     ["stance", stance],
     ["based_on", supports.map((s) => s.id)],
     ["ends", kind === "relation" ? [from.id, line.get("rel"), to.id] : kind === "same_as" ? [from.id, "same_as", to.id] : null],
@@ -2240,6 +2259,134 @@ function recordValue(record, seq, actor, directive, line, body, supports, from, 
   }
   return L;
 }
+
+// src/swarm-receipt.ts
+var prefix = "swarm-receipt/1:";
+function requirePart(ok) {
+  if (!ok) throw new Error("SWARM_RECEIPT_INVALID");
+}
+function field(v, key) {
+  return isObject(v) ? v.get(key) : void 0;
+}
+function name(o, k) {
+  const s = o.get(k);
+  requirePart(typeof s === "string" && s.trim().length > 0 && utf8(s).length <= 1024 && !/[\u0000-\u001f\u007f-\u009f]/u.test(s));
+  return s;
+}
+function reserved(v) {
+  const key = field(v, "key");
+  return typeof key === "string" && key.startsWith(prefix);
+}
+var SwarmReceipts = class {
+  constructor(adapter) {
+    this.adapter = adapter;
+  }
+  adapter;
+  enabled = false;
+  seen = /* @__PURE__ */ new Set();
+  open = null;
+  async digest(v) {
+    return toHex(await this.adapter.sha256(utf8(jcs(v))));
+  }
+  async frame(n, body) {
+    if (n === 0) {
+      this.enabled = body.get("rules_version") === "r2r-audit-rules/6" && field(body.get("operator_meta"), "swarm_receipts") === 1;
+      return;
+    }
+    if (!this.enabled) return;
+    const actor = name(body, "actor");
+    const id = name(body, "submission_id");
+    const cmd = body.get("command");
+    const ck = field(cmd, "checkpoint");
+    const ctx = field(ck, "context");
+    const ops = field(cmd, "operations");
+    const result = field(body.get("outcome"), "result");
+    requirePart(!reserved(cmd) && !(Array.isArray(ops) && ops.some(reserved)));
+    const r = this.open;
+    if (reserved(ck) || actor === "kernel" && id.startsWith(prefix)) {
+      requirePart(actor === "kernel" && field(ck, "key") === id && field(cmd, "kind") === "batch" && Array.isArray(ops) && ops.length === 0 && field(ck, "from") === 0 && field(ck, "to") === 0 && field(result, "checkpointed") === true && isObject(ctx));
+      const a = name(ctx, "actor");
+      const key = name(ctx, "id");
+      const task = name(ctx, "task");
+      const digest = ctx.get("digest");
+      requirePart(a !== "kernel" && isHashText(digest));
+      const identity = await this.digest([a, key]);
+      if (id === prefix + "begin:" + identity) {
+        requirePart(hasExactKeys(ctx, ["actor", "id", "task", "digest", "slots"]) && !this.seen.has(identity));
+        const slots = ctx.get("slots");
+        requirePart(Array.isArray(slots) && slots.every((s) => s === null || isHashText(s)));
+        this.seen.add(identity);
+        this.open = { actor: a, task, id: key, digest, first: n, slots, parts: [], ids: [], positions: [], completion: null, failed: null, scope: null };
+        return;
+      }
+      requirePart(id === prefix + "end:" + identity && r && r.id === key && r.actor === a && r.digest === digest && r.task === task);
+      requirePart(hasExactKeys(ctx, [
+        "actor",
+        "id",
+        "task",
+        "digest",
+        "begin_seq",
+        "frame_seqs",
+        "accepted_ids",
+        "accepted_line_indices",
+        "outcome",
+        "failed_index",
+        "repair_scope"
+      ]));
+      requirePart(ctx.get("begin_seq") === r.first && r.completion !== null && ctx.get("outcome") === r.completion);
+      for (const [k, v] of [["frame_seqs", r.parts], ["accepted_ids", r.ids], ["accepted_line_indices", r.positions]]) {
+        const stored = ctx.get(k);
+        requirePart(stored !== void 0 && jcs(stored) === jcs(v));
+      }
+      const failed = ctx.get("failed_index");
+      const scope = ctx.get("repair_scope");
+      requirePart(failed === r.failed && scope === r.scope && (failed === null || failed <= r.slots.length));
+      this.open = null;
+      return;
+    }
+    if (!r || r.completion !== null || !id.startsWith(r.task + "#") || actor !== r.actor && actor !== "kernel") return;
+    r.parts.push(n);
+    if (field(cmd, "kind") === "submit") {
+      requirePart(actor === r.actor && field(cmd, "directive") === r.task && Array.isArray(field(cmd, "allowed_records")));
+      const ids = field(result, "accepted");
+      const lines = field(cmd, "lines");
+      if (Array.isArray(ids)) {
+        requirePart(Array.isArray(lines) && ids.length <= lines.length);
+        for (const [i, record] of ids.entries()) {
+          requirePart(isHashText(record));
+          r.ids.push(record);
+          if (r.positions !== null) {
+            const local = field(lines[i], "local_id");
+            const slot = typeof local === "string" ? await this.digest(local) : null;
+            const pos = r.slots.indexOf(slot);
+            if (slot === null || pos < 0 || r.slots.lastIndexOf(slot) !== pos || r.positions.includes(pos)) r.positions = null;
+            else r.positions.push(pos);
+          }
+        }
+      }
+    }
+    if (field(result, "checkpointed") === true) {
+      const same = field(ctx, "task_id") === r.task;
+      if (id.startsWith(r.task + "#repair") && actor === "kernel" && same && field(ctx, "agent") === r.actor) {
+        for (const k of ["refused", "excluded"]) {
+          const marks = field(ctx, k);
+          requirePart(Array.isArray(marks));
+          for (const mark of marks) {
+            const index = field(mark, "index");
+            requirePart(typeof index === "number" && Number.isSafeInteger(index) && index >= 0);
+            r.failed = r.failed === null ? index : Math.min(r.failed, index);
+          }
+        }
+        requirePart(r.failed !== null);
+        const whole = field(ctx, "whole_answer");
+        requirePart(whole === void 0 || typeof whole === "boolean");
+        r.scope = whole === void 0 ? "rejected_items_only" : whole ? "whole_answer" : "accepted_prefix";
+        r.completion = "REPAIR_REQUIRED";
+      }
+      if (id.startsWith(r.task + "#done") && actor === r.actor && (same || field(field(ctx, "relate"), "task_id") === r.task)) r.completion = "COMMITTED";
+    }
+  }
+};
 
 // src/verify.ts
 var JOURNAL_FORMAT = "sbgk-session-log/3";
@@ -2335,7 +2482,9 @@ var FrameVerifier = class {
     this.maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
     this.tree = new LogTree(adapter);
     this.j2 = new J2Checker(adapter);
-    this.j3 = files === null ? null : new RecordEngine(adapter, files, null, true);
+    this.swarm = new SwarmReceipts(adapter);
+    this.tape = options.tapeJournal ?? new TapeJournal(adapter);
+    this.j3 = files === null ? null : new RecordEngine(adapter, files, null, true, this.tape.documents);
     this.quittances = (options.quittances ?? []).map((q) => parseQuittance(q.file, q.bytes));
   }
   adapter;
@@ -2350,6 +2499,8 @@ var FrameVerifier = class {
   // J1 state
   j1Failure = null;
   tree;
+  tape;
+  swarm;
   prevBodyAuditRoot = void 0;
   prevBodyEngineRoot = void 0;
   prevWasSeal = false;
@@ -2395,20 +2546,20 @@ var FrameVerifier = class {
     const i = this.i;
     const fail3 = (code, detail) => this.failJ0(i, code, detail);
     if (depthExceeds(bytes, this.maxDepth)) return fail3("LIMIT_EXCEEDED", `nesting deeper than ${this.maxDepth}`);
-    let text;
+    let text2;
     try {
-      text = this.decoder.decode(bytes);
+      text2 = this.decoder.decode(bytes);
     } catch {
       return fail3("INVALID_UTF8", "the line is not valid UTF-8");
     }
-    const parsed = parseJson(text);
+    const parsed = parseJson(text2);
     if (!parsed.ok) return fail3("INVALID_JSON", parsed.error);
     const frame = parsed.value;
     if (!isObject(frame)) return fail3("INVALID_JSON", "the line is not a JSON object");
     if (parsed.badNumber) return fail3("BAD_NUMBER", "a number that is not an integer from 0 to 2^53-1 in plain digits");
     const canonical = jcs(frame);
-    if (canonical !== text) {
-      return fail3("NOT_CANONICAL", `the line differs from its canonical form at character ${firstDifference(canonical, text)}`);
+    if (canonical !== text2) {
+      return fail3("NOT_CANONICAL", `the line differs from its canonical form at character ${firstDifference(canonical, text2)}`);
     }
     const header = frame.get("header");
     if (isObject(header)) {
@@ -2454,6 +2605,22 @@ var FrameVerifier = class {
     if (this.j1Failure === null && this.j2Failure === null) {
       const f = i === 0 ? await this.j2.frame0(header, body) : await this.j2.frame(body);
       if (f !== null) this.j2Failure = { level: "J2", frame: i, code: f.code, detail: f.detail };
+    }
+    if (this.j1Failure === null && this.j2Failure === null) {
+      try {
+        await this.swarm.frame(i, body);
+      } catch {
+        this.j2Failure = { level: "J2", frame: i, code: "SWARM_RECEIPT_INVALID", detail: "invalid Swarm submission checkpoint" };
+      }
+    }
+    if (this.j1Failure === null && this.j2Failure === null) {
+      try {
+        await this.tape.frame(i, body, this.tree, hash);
+      } catch (e) {
+        const code = e.message;
+        this.tape.failure = code;
+        this.j2Failure = { level: "J2", frame: i, code, detail: "invalid tape commitment or excerpt" };
+      }
     }
     if (this.j3 !== null && this.j1Failure === null && this.j2Failure === null && this.j3Failure === null && this.j3NotSupplied === null) {
       const r = i === 0 ? await this.j3.genesis(body) : await this.j3.frame(header, body, i);
@@ -2693,11 +2860,14 @@ var FrameVerifier = class {
     else if (cascade.unchecked_frames > 0) notVerified = ["withdrawal_cascade_after_last_seal", "signatures"];
     else notVerified = ["signatures"];
     if (this.quittances.length > 0) notVerified.splice(notVerified.indexOf("signatures"), 0, "quittance_inclusion");
+    if (this.tape.excerpts.some((e) => e.bundle_bytes === "absent_from_bundle")) {
+      notVerified.push("absent_excerpt_payloads", "host_storage_erasure");
+    }
     const j0Result = j0Pass ? "PASS" : "FAIL";
     const results = [j0Result, j1.result, j2.result, j3.result, j4a.result];
     const verdict = results.includes("FAIL") ? "FAIL" : this.j3NotSupplied !== null && j3.result === "NOT_CHECKABLE" ? "INCOMPLETE" : "PASS";
     return {
-      verifier: { name: VERIFIER_NAME, version: VERIFIER_VERSION, spec: SPEC_ID },
+      verifier: { name: VERIFIER_NAME, version: VERIFIER_VERSION, spec: this.tape.active ? "SPEC_INDEPENDENT_VERIFIER/11" : SPEC_ID },
       input: {
         journal_sha256: journalSha256,
         bytes,
@@ -2780,13 +2950,13 @@ function isOrigin(v) {
   return true;
 }
 function parseConsistencyProof(bytes) {
-  let text;
+  let text2;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    text2 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return "the file is not UTF-8";
   }
-  const parsed = parseJson(text);
+  const parsed = parseJson(text2);
   if (!parsed.ok) return `the file is not one JSON value: ${parsed.error}`;
   if (parsed.badNumber) return "a number that is not an integer from 0 to 2^53-1";
   if (parsed.duplicateKey) return "a key is repeated in an object";
@@ -2803,40 +2973,40 @@ function parseConsistencyProof(bytes) {
   if (typeof second === "string") return second;
   return { origin, first, second, proof };
 }
-function endpointForm(e, name) {
-  if (!isObject(e) || !hasExactKeys(e, ENDPOINT_KEYS)) return `${name} is not an object with exactly the keys ${ENDPOINT_KEYS.join(", ")}`;
+function endpointForm(e, name2) {
+  if (!isObject(e) || !hasExactKeys(e, ENDPOINT_KEYS)) return `${name2} is not an object with exactly the keys ${ENDPOINT_KEYS.join(", ")}`;
   const sealFrame = e.get("seal_frame");
-  if (!isInt(sealFrame, 1, MAX_INT - 1)) return `${name}.seal_frame is not an integer from 1 to 2^53-2`;
+  if (!isInt(sealFrame, 1, MAX_INT - 1)) return `${name2}.seal_frame is not an integer from 1 to 2^53-2`;
   const treeSize = e.get("tree_size");
-  if (treeSize !== sealFrame + 1) return `${name}.tree_size is not seal_frame + 1`;
+  if (treeSize !== sealFrame + 1) return `${name2}.tree_size is not seal_frame + 1`;
   const sealHash = e.get("seal_hash");
-  if (!isHashText(sealHash)) return `${name}.seal_hash is not a 64-digit hash`;
+  if (!isHashText(sealHash)) return `${name2}.seal_hash is not a 64-digit hash`;
   const treeRoot = e.get("tree_root");
-  if (!isHashText(treeRoot)) return `${name}.tree_root is not a 64-digit hash`;
+  if (!isHashText(treeRoot)) return `${name2}.tree_root is not a 64-digit hash`;
   const seal = e.get("seal");
-  if (!isObject(seal) || !hasExactKeys(seal, SEAL_EVIDENCE_KEYS)) return `${name}.seal is not an object with exactly the keys body, header, path`;
+  if (!isObject(seal) || !hasExactKeys(seal, SEAL_EVIDENCE_KEYS)) return `${name2}.seal is not an object with exactly the keys body, header, path`;
   const header = seal.get("header");
-  if (!isObject(header) || !hasExactKeys(header, HEADER_KEYS2)) return `${name}.seal.header is not an object with exactly the six keys of a header`;
+  if (!isObject(header) || !hasExactKeys(header, HEADER_KEYS2)) return `${name2}.seal.header is not an object with exactly the six keys of a header`;
   for (const k of ["body_hash", "previous", "records_root"]) {
-    if (!isHashText(header.get(k))) return `${name}.seal.header.${k} is not a 64-digit hash`;
+    if (!isHashText(header.get(k))) return `${name2}.seal.header.${k} is not a 64-digit hash`;
   }
-  if (typeof header.get("format") !== "string" || typeof header.get("wal_op") !== "string") return `${name}.seal.header.format or wal_op is not a string`;
-  if (!isInt(header.get("seq"), 0, MAX_INT)) return `${name}.seal.header.seq is not an integer from 0 to 2^53-1`;
+  if (typeof header.get("format") !== "string" || typeof header.get("wal_op") !== "string") return `${name2}.seal.header.format or wal_op is not a string`;
+  if (!isInt(header.get("seq"), 0, MAX_INT)) return `${name2}.seal.header.seq is not an integer from 0 to 2^53-1`;
   const body = seal.get("body");
-  if (!isObject(body) || !hasExactKeys(body, BODY_KEYS2)) return `${name}.seal.body is not an object with exactly the seven keys of a body`;
-  const path = seal.get("path");
-  if (!isHashList(path)) return `${name}.seal.path is not a list of 64-digit hashes`;
-  return { sealFrame, treeSize, treeRoot, sealHash, header, body, path };
+  if (!isObject(body) || !hasExactKeys(body, BODY_KEYS2)) return `${name2}.seal.body is not an object with exactly the seven keys of a body`;
+  const path2 = seal.get("path");
+  if (!isHashList(path2)) return `${name2}.seal.path is not a list of 64-digit hashes`;
+  return { sealFrame, treeSize, treeRoot, sealHash, header, body, path: path2 };
 }
 var half = (n) => Math.floor(n / 2);
 var odd = (n) => n % 2 === 1;
 var sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-async function verifyLogPath(adapter, frameHash, index, size, path, root) {
+async function verifyLogPath(adapter, frameHash, index, size, path2, root) {
   if (!(index >= 0 && index < size)) return false;
   let fn = index;
   let sn = size - 1;
   let r = await logLeaf(adapter, frameHash);
-  for (const p of path) {
+  for (const p of path2) {
     if (sn === 0) return false;
     if (odd(fn) || fn === sn) {
       r = await logNode(adapter, p, r);
@@ -2854,10 +3024,10 @@ async function verifyLogPath(adapter, frameHash, index, size, path, root) {
   }
   return sn === 0 && sameBytes(r, root);
 }
-async function logPrefixRoot(adapter, path) {
-  if (path.length === 0) return null;
-  let acc = path[0];
-  for (let i = 1; i < path.length; i++) acc = await logNode(adapter, path[i], acc);
+async function logPrefixRoot(adapter, path2) {
+  if (path2.length === 0) return null;
+  let acc = path2[0];
+  for (let i = 1; i < path2.length; i++) acc = await logNode(adapter, path2[i], acc);
   return acc;
 }
 async function verifyConsistencyPath(adapter, m, n, firstHash, secondHash, proof) {
@@ -2899,22 +3069,22 @@ async function verifyConsistencyPath(adapter, m, n, firstHash, secondHash, proof
   }
   return sn === 0 && sameBytes(fr, firstHash) && sameBytes(sr, secondHash);
 }
-async function checkEndpoint(adapter, e, origin, name) {
+async function checkEndpoint(adapter, e, origin, name2) {
   const s = e.sealFrame;
   const H = e.header;
   const B = e.body;
-  const invalid = (detail) => fail("CONSISTENCY_SEAL_INVALID", `${name}: ${detail}`);
+  const invalid = (detail) => fail("CONSISTENCY_SEAL_INVALID", `${name2}: ${detail}`);
   if (H.get("format") !== JOURNAL_FORMAT) invalid(`seal.header.format is not "${JOURNAL_FORMAT}"`);
   if (H.get("seq") !== s) invalid("seal.header.seq is not seal_frame");
   if (H.get("wal_op") !== "audit") invalid('seal.header.wal_op is not "audit"');
   const bodyHash = toHex(await domainHash(adapter, DOMAIN.frameBody, utf8(jcs(B))));
   if (bodyHash !== H.get("body_hash")) invalid(`seal.header.body_hash is not H("${DOMAIN.frameBody}", JCS(seal.body))`);
   const command = B.get("command");
-  if (B.get("actor") !== "kernel") fail("CONSISTENCY_NOT_A_SEAL", `${name}: seal.body.actor is not "kernel"`);
+  if (B.get("actor") !== "kernel") fail("CONSISTENCY_NOT_A_SEAL", `${name2}: seal.body.actor is not "kernel"`);
   if (!isObject(command) || !hasExactKeys(command, ["kind", "seal"]) || command.get("kind") !== "seal") {
-    fail("CONSISTENCY_NOT_A_SEAL", `${name}: seal.body.command is not a seal command`);
+    fail("CONSISTENCY_NOT_A_SEAL", `${name2}: seal.body.command is not a seal command`);
   }
-  if (B.get("submission_id") !== `seal-${s}`) fail("CONSISTENCY_NOT_A_SEAL", `${name}: seal.body.submission_id is not "seal-${s}"`);
+  if (B.get("submission_id") !== `seal-${s}`) fail("CONSISTENCY_NOT_A_SEAL", `${name2}: seal.body.submission_id is not "seal-${s}"`);
   const P2 = command.get("seal");
   if (!isObject(P2) || !hasExactKeys(P2, SEAL_KEYS2)) invalid("the seal object does not have exactly the eight keys of r2r-seal/2");
   const seal = P2;
@@ -2928,7 +3098,7 @@ async function checkEndpoint(adapter, e, origin, name) {
   if (seal.get("wal_head") !== H.get("previous")) invalid("seal.wal_head is not seal.header.previous");
   const runId = seal.get("run_id");
   if (typeof runId !== "string") invalid("seal.run_id is not a string");
-  if (`yuce/${runId}` !== origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `${name}: "yuce/" and seal.run_id is not the proof's origin`);
+  if (`yuce/${runId}` !== origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `${name2}: "yuce/" and seal.run_id is not the proof's origin`);
   const computed = toHex(await domainHash(adapter, DOMAIN.seal, utf8(jcs(seal))));
   const outcome = B.get("outcome");
   if (!isObject(outcome) || !hasExactKeys(outcome, ["kind", "result"]) || outcome.get("kind") !== "value") invalid('seal.body.outcome is not {kind: "value", result}');
@@ -2939,12 +3109,12 @@ async function checkEndpoint(adapter, e, origin, name) {
   if (res.get("seal_hash") !== computed) invalid('outcome.result.seal_hash is not H("R2R-SEAL/2", JCS(seal))');
   if (computed !== e.sealHash) invalid('the declared seal_hash is not H("R2R-SEAL/2", JCS(seal))');
   const frameHash = await domainHash(adapter, DOMAIN.frameHeader, utf8(jcs(H)));
-  const path = e.path.map(fromHex);
-  const onPath = await verifyLogPath(adapter, frameHash, s, e.treeSize, path, fromHex(e.treeRoot));
-  if (!onPath) fail("CONSISTENCY_SEAL_PATH_MISMATCH", `${name}: seal.path does not lead the seal frame at index ${s} of ${e.treeSize} leaves to tree_root`);
-  const prefix = await logPrefixRoot(adapter, path);
-  if (prefix === null || toHex(prefix) !== seal.get("log_root")) {
-    fail("CONSISTENCY_SEAL_PATH_MISMATCH", `${name}: the fold of seal.path is not seal.log_root`);
+  const path2 = e.path.map(fromHex);
+  const onPath = await verifyLogPath(adapter, frameHash, s, e.treeSize, path2, fromHex(e.treeRoot));
+  if (!onPath) fail("CONSISTENCY_SEAL_PATH_MISMATCH", `${name2}: seal.path does not lead the seal frame at index ${s} of ${e.treeSize} leaves to tree_root`);
+  const prefix2 = await logPrefixRoot(adapter, path2);
+  if (prefix2 === null || toHex(prefix2) !== seal.get("log_root")) {
+    fail("CONSISTENCY_SEAL_PATH_MISMATCH", `${name2}: the fold of seal.path is not seal.log_root`);
   }
 }
 function checkpointOf(bytes) {
@@ -2965,8 +3135,8 @@ function indexOfBlankLine(bytes) {
 async function journalFrames(adapter, wal) {
   const report = await verifyJournal([wal], {}, adapter);
   if (report.levels.J0.result !== "PASS" || report.levels.J1.result !== "PASS") return null;
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(wal);
-  const lines = text.split("\n");
+  const text2 = new TextDecoder("utf-8", { fatal: true }).decode(wal);
+  const lines = text2.split("\n");
   lines.pop();
   return lines.map((line) => {
     const p = parseJson(line);
@@ -3014,15 +3184,15 @@ async function verifyConsistency(input, adapter) {
     const secondHash = fromHex(proof.second.treeRoot);
     const consistent = await verifyConsistencyPath(adapter, proof.first.treeSize, proof.second.treeSize, firstHash, secondHash, proof.proof.map(fromHex));
     if (!consistent) fail("CONSISTENCY_PROOF_MISMATCH", `the proof does not show the tree of ${proof.first.treeSize} leaves inside the tree of ${proof.second.treeSize}`);
-    for (const [bytes, e, name] of [
+    for (const [bytes, e, name2] of [
       [input.firstCheckpoint, proof.first, "first"],
       [input.secondCheckpoint, proof.second, "second"]
     ]) {
       if (bytes === void 0) continue;
       const cp = checkpointOf(bytes);
-      if (cp.origin !== proof.origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `the ${name} checkpoint's origin is not the proof's origin`);
+      if (cp.origin !== proof.origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `the ${name2} checkpoint's origin is not the proof's origin`);
       if (cp.size !== e.treeSize || toHex(cp.root) !== e.treeRoot) {
-        fail("CONSISTENCY_CHECKPOINT_MISMATCH", `the ${name} checkpoint does not have ${name}.tree_size and ${name}.tree_root`);
+        fail("CONSISTENCY_CHECKPOINT_MISMATCH", `the ${name2} checkpoint does not have ${name2}.tree_size and ${name2}.tree_root`);
       }
     }
     if (input.wal !== void 0) await bindJournal(adapter, input.wal, proof);
@@ -3046,21 +3216,21 @@ async function bindJournal(adapter, wal, proof) {
   const runId = fs[0]?.body.get("run_id");
   if (typeof runId !== "string" || `yuce/${runId}` !== proof.origin) fail("CONSISTENCY_ORIGIN_MISMATCH", `the proof's origin is not "yuce/" and the journal's run_id`);
   const N = fs.length;
-  for (const [e, name] of [
+  for (const [e, name2] of [
     [proof.first, "first"],
     [proof.second, "second"]
   ]) {
-    if (e.treeSize > N) fail("CONSISTENCY_SIZE_EXCEEDS_JOURNAL", `${name}.tree_size ${e.treeSize} exceeds the ${N} frames of the journal`);
+    if (e.treeSize > N) fail("CONSISTENCY_SIZE_EXCEEDS_JOURNAL", `${name2}.tree_size ${e.treeSize} exceeds the ${N} frames of the journal`);
   }
-  for (const [e, name] of [
+  for (const [e, name2] of [
     [proof.first, "first"],
     [proof.second, "second"]
   ]) {
-    if (!isKernelSeal(fs[e.sealFrame], e.sealFrame)) fail("CONSISTENCY_NOT_A_SEAL", `frame ${e.sealFrame} of the journal (${name}) is not a kernel seal frame with outcome value`);
+    if (!isKernelSeal(fs[e.sealFrame], e.sealFrame)) fail("CONSISTENCY_NOT_A_SEAL", `frame ${e.sealFrame} of the journal (${name2}) is not a kernel seal frame with outcome value`);
   }
   const heads = [];
   for (const f of fs) heads.push(await domainHash(adapter, DOMAIN.frameHeader, utf8(jcs(f.header))));
-  for (const [e, name] of [
+  for (const [e, name2] of [
     [proof.first, "first"],
     [proof.second, "second"]
   ]) {
@@ -3068,7 +3238,7 @@ async function bindJournal(adapter, wal, proof) {
     const sealHash = toHex(await domainHash(adapter, DOMAIN.seal, utf8(jcs(f.body.get("command").get("seal")))));
     const root = toHex(await logRootRecursive(adapter, heads.slice(0, e.treeSize)));
     const same = sealHash === e.sealHash && root === e.treeRoot && jcs(f.header) === jcs(e.header) && jcs(f.body) === jcs(e.body);
-    if (!same) fail("CONSISTENCY_JOURNAL_MISMATCH", `the ${name} seal (frame ${e.sealFrame}) differs from the journal's frame`);
+    if (!same) fail("CONSISTENCY_JOURNAL_MISMATCH", `the ${name2} seal (frame ${e.sealFrame}) differs from the journal's frame`);
   }
 }
 async function consistencyProofHash(adapter, proof) {
@@ -3085,6 +3255,790 @@ function consistencyHumanLine(r) {
   const head = `Consistency PASS: the seal at frame ${r.first.seal_frame} (tree size ${r.first.tree_size}) is extended by the seal at frame ${r.second.seal_frame} (tree size ${r.second.tree_size}); proof of ${r.proof_len} hashes.`;
   const checked = against.length === 0 ? "Checked offline only." : `Checked against: ${against.join(", ")}.`;
   return `${head} ${checked} ${notVerified}`;
+}
+
+// src/ed25519.ts
+var ED25519_P = (1n << 255n) - 19n;
+var ED25519_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+var P = ED25519_P;
+var mod = (a) => {
+  const r = a % P;
+  return r < 0n ? r + P : r;
+};
+function pow(base, exp) {
+  let result = 1n;
+  let b = mod(base);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = result * b % P;
+    b = b * b % P;
+    e >>= 1n;
+  }
+  return result;
+}
+var inv = (a) => pow(a, P - 2n);
+var D = mod(-121665n * inv(121666n));
+var SQRT_M1 = pow(2n, (P - 1n) / 4n);
+function littleEndian(bytes) {
+  let n = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) n = n << 8n | BigInt(bytes[i]);
+  return n;
+}
+function decompress(bytes) {
+  if (bytes.length !== 32) return null;
+  const x0 = bytes[31] >> 7;
+  const copy = Uint8Array.from(bytes);
+  copy[31] = copy[31] & 127;
+  const y = littleEndian(copy);
+  if (y >= P) return null;
+  const y2 = y * y % P;
+  const u = mod(y2 - 1n);
+  const v = mod(D * y2 + 1n);
+  const x2 = u * inv(v) % P;
+  if (x2 === 0n) return x0 === 1 ? null : { x: 0n, y };
+  let x = pow(x2, (P + 3n) / 8n);
+  if (mod(x * x - x2) !== 0n) x = x * SQRT_M1 % P;
+  if (mod(x * x - x2) !== 0n) return null;
+  if (Number(x & 1n) !== x0) x = P - x;
+  return { x, y };
+}
+function double(p) {
+  const A = p.X * p.X % P;
+  const B = p.Y * p.Y % P;
+  const C = 2n * p.Z * p.Z % P;
+  const H = (A + B) % P;
+  const xy = (p.X + p.Y) % P;
+  const E = mod(H - xy * xy);
+  const G = mod(A - B);
+  const F = mod(C + G);
+  return { X: E * F % P, Y: G * H % P, Z: F * G % P, T: E * H % P };
+}
+function hasSmallOrder(pt) {
+  let q = { X: pt.x, Y: pt.y, Z: 1n, T: pt.x * pt.y % P };
+  for (let i = 0; i < 3; i++) q = double(q);
+  return mod(q.X) === 0n && mod(q.Y - q.Z) === 0n;
+}
+function publicKeyProblem(key) {
+  if (key.length !== 32) return "an Ed25519 public key is 32 bytes";
+  const copy = Uint8Array.from(key);
+  copy[31] = copy[31] & 127;
+  if (littleEndian(copy) >= P) return "the y coordinate is not below 2^255 - 19";
+  const pt = decompress(key);
+  if (pt === null) return "the bytes do not decompress to a point of the curve";
+  if (hasSmallOrder(pt)) return "the key is a point of small order (a weak key)";
+  return null;
+}
+var B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+function base64url(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = bytes[i] << 16 | (bytes[i + 1] ?? 0) << 8 | (bytes[i + 2] ?? 0);
+    const chars = Math.min(4, Math.ceil((bytes.length - i) * 8 / 6));
+    for (let k = 0; k < chars; k++) s += B64URL[n >> 18 - 6 * k & 63];
+  }
+  return s;
+}
+async function nodeEd25519Adapter() {
+  const crypto = await import("node:crypto");
+  return {
+    async verify(publicKey, message, signature) {
+      try {
+        const key = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: base64url(publicKey) }, format: "jwk" });
+        return crypto.verify(null, message, key, signature);
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+function subtleEd25519Adapter(subtle) {
+  const s = subtle ?? globalThis.crypto.subtle;
+  return {
+    async verify(publicKey, message, signature) {
+      try {
+        const key = await s.importKey("raw", publicKey, { name: "Ed25519" }, false, ["verify"]);
+        return await s.verify({ name: "Ed25519" }, key, signature, message);
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+async function defaultEd25519Adapter() {
+  const g = globalThis;
+  if (g.process?.versions?.node !== void 0) return nodeEd25519Adapter();
+  return subtleEd25519Adapter();
+}
+async function verifyStrict(ed, publicKey, message, signature) {
+  if (signature.length !== 64 || publicKeyProblem(publicKey) !== null) return false;
+  const r = decompress(signature.subarray(0, 32));
+  if (r === null || hasSmallOrder(r)) return false;
+  if (littleEndian(signature.subarray(32, 64)) >= ED25519_L) return false;
+  return ed.verify(publicKey, message, signature);
+}
+
+// src/tape.ts
+var ZERO = "0".repeat(64);
+var EVENT = ["actor_id", "direction", "event_hash", "event_kind", "format", "jsonrpc_id", "method", "payload_sha256", "payload_size", "prev_event_hash", "run_id", "tape_seq", "ts_mono_ns"];
+var CHANNELS = ["mcp.tools", "msg.in", "msg.out", "gate"];
+var ANCHOR = ["channel_counts", "open_requests", "tape_id", "consistency_from_prev", "format", "genesis_hash", "prev_tape_root", "prev_tape_size", "run_id", "scribe_id", "scribe_pubkey", "tape_root", "tape_size"];
+var PROOF = ["head_root", "head_size", "events", "format", "tape_id"];
+var decode = (b) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+function check(ok, code) {
+  if (!ok) throw new Error(code);
+}
+function nat(n) {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+function path(v) {
+  check(Array.isArray(v) && v.length <= 64 && v.every(isHashText), "TAPE_PROOF_FORM");
+  return v.map(fromHex);
+}
+async function flatEvent(a, row) {
+  const body = new Map(row);
+  const hash = row.get("event_hash"), prev = row.get("prev_event_hash"), run = row.get("run_id");
+  const seq = row.get("tape_seq"), size = row.get("payload_size"), ts = row.get("ts_mono_ns");
+  const payload = row.get("payload_sha256"), actor = row.get("actor_id"), method = row.get("method");
+  const kind = row.get("event_kind"), dir = row.get("direction"), id = row.get("jsonrpc_id");
+  check(hasExactKeys(row, EVENT) && row.get("format") === "yuce-tape/1" && isIdentifier(run) && isIdentifier(actor) && (method === null || isIdentifier(method)) && isHashText(hash) && isHashText(prev) && isHashText(payload) && nat(seq) && nat(size) && nat(ts) && (id === null || nat(id) || typeof id === "string" && utf8(id).length <= 1024 && !/[\x00-\x1f\x7f-\x9f]/.test(id)), "TAPE_EVENT_FORM");
+  check(kind === "request" && dir === "client_to_server" && id !== null || kind === "response" && dir === "server_to_client" && id !== null || kind === "no_response" && dir === "scribe_internal" && id !== null || kind === "gate_verdict" && dir === "scribe_internal" || kind === "message" && (dir === "client_to_server" || dir === "server_to_client"), "TAPE_EVENT_KIND");
+  body.delete("event_hash");
+  check(toHex(await a.sha256(utf8("YUCE-TAPE-EVENT/1\0" + jcs(body)))) === hash, "TAPE_EVENT_HASH_MISMATCH");
+  return { hash, prev, seq, run, size, payload, kind, dir, method, ts, key: jcs([actor, id]), chan: "", chanSeq: 0, corr: null, meta: /* @__PURE__ */ new Map() };
+}
+async function event(a, row, proof = false) {
+  if (!row.has("body") && !proof) return flatEvent(a, row);
+  const body = row.get("body");
+  check(hasExactKeys(row, ["body", proof ? "audit_path" : "event_hash"]) && isObject(body) && hasExactKeys(body, ["format", "chan", "chan_seq", "corr_id", "host_ts_ms", "kind", "meta", "payload_len", "payload_sha256", "prev_hash", "tape_id", "tape_seq"]), "TAPE_EVENT_FORM");
+  const run = body.get("tape_id"), prev = body.get("prev_hash"), meta = body.get("meta");
+  const seq = body.get("tape_seq"), size = body.get("payload_len"), ts = body.get("host_ts_ms");
+  const payload = body.get("payload_sha256"), chan = body.get("chan"), chanSeq = body.get("chan_seq");
+  const kind = body.get("kind"), corr = body.get("corr_id");
+  check(body.get("format") === "yuce-tape/1" && isIdentifier(run) && isObject(meta) && nat(seq) && nat(size) && nat(ts) && isHashText(prev) && isHashText(payload) && nat(chanSeq) && isIdentifier(chan) && isIdentifier(kind), "TAPE_EVENT_FORM");
+  const hash = toHex(await a.sha256(utf8("YUCE-TAPE-EVENT/1\0" + jcs(body))));
+  check(proof || row.get("event_hash") === hash, "TAPE_EVENT_HASH_MISMATCH");
+  const actor = meta.get("actor_id"), id = meta.get("jsonrpc_id"), dir = meta.get("direction"), method = meta.get("method");
+  if (seq === 0) {
+    check(kind === "genesis" && chan === "_tape" && chanSeq === 0 && corr === null && meta.get("run_id") === run && isHashText(meta.get("genesis_hash")) && jcs(meta.get("channels") ?? null) === jcs(CHANNELS), "TAPE_BAD_GENESIS");
+    const key = meta.get("scribe_pubkey");
+    check(key === null ? meta.get("scribe_key_id") === null : typeof key === "string" && (await parseKey(a, key)).id === meta.get("scribe_key_id"), "TAPE_BAD_GENESIS");
+  } else {
+    check(CHANNELS.includes(chan), "TAPE_CHAN_UNDECLARED");
+    check(isIdentifier(actor) && (method === null || isIdentifier(method)) && (id === null || nat(id) || typeof id === "string" && utf8(id).length <= 1024 && !/[\x00-\x1f\x7f-\x9f]/.test(id)), "TAPE_EVENT_FORM");
+    if (chan === "mcp.tools") {
+      check(isIdentifier(corr) && id !== null && (kind === "request" && dir === "client_to_server" && corr === `mcp.tools:${chanSeq}` || kind === "response" && dir === "server_to_client" || kind === "no_response" && dir === "scribe_internal"), "TAPE_EVENT_KIND");
+    } else check(kind === "message" && corr === null && dir === (chan === "gate" ? "scribe_internal" : chan === "msg.in" ? "client_to_server" : "server_to_client"), "TAPE_EVENT_KIND");
+  }
+  if (kind === "genesis" || kind === "no_response") {
+    check(size === 0 && payload === toHex(await a.sha256(utf8(""))), "TAPE_EVENT_FORM");
+  }
+  return { hash, prev, seq, run, size, payload, kind, dir, method, ts, key: jcs([actor ?? null, id ?? null]), chan, chanSeq, corr, meta };
+}
+async function readTape(a, file, read2, blobs) {
+  const isFile = /(^|[\\/])tape\.jsonl$/.test(file);
+  const folder = isFile ? file.slice(0, -10) || "." : file;
+  const text2 = decode(await read2(isFile ? file : folder + "/tape.jsonl"));
+  check(text2.endsWith("\n"), "TAPE_NON_CANONICAL_JSON");
+  const events = [], roots = [ZERO], missing = [];
+  const pending = /* @__PURE__ */ new Map();
+  const counts = /* @__PURE__ */ new Map();
+  const tree = new LogTree(a);
+  async function blob(seq) {
+    const ev = events[seq];
+    const shard = String(Math.floor(seq / 1e3)).padStart(4, "0");
+    let data;
+    try {
+      data = await read2(`${blobs ?? folder + "/blobs"}/${shard}/${seq}.blob`);
+    } catch (e) {
+      if (e.code === "ENOENT") return null;
+      throw e;
+    }
+    check(data.length === ev.size && toHex(await a.sha256(data)) === ev.payload, "TAPE_BLOB_HASH_MISMATCH");
+    return data;
+  }
+  for (const line of text2.slice(0, -1).split("\n")) {
+    const p = parseJson(line);
+    check(p.ok && !p.duplicateKey && !p.badNumber && isObject(p.value) && jcs(p.value) === line, "TAPE_NON_CANONICAL_JSON");
+    const ev = await event(a, p.value);
+    const last = events.at(-1);
+    check(ev.seq === events.length, "TAPE_SEQ_GAP");
+    check(ev.prev === (last?.hash ?? ZERO), "TAPE_PREV_HASH_MISMATCH");
+    check(!last || last.run === ev.run && !!last.chan === !!ev.chan && (ev.chan || last.ts <= ev.ts), "TAPE_RUN_OR_TIME");
+    if (ev.chan && ev.seq) {
+      check(ev.chanSeq === (counts.get(ev.chan) ?? 0), "TAPE_CHAN_SEQ_GAP");
+      counts.set(ev.chan, ev.chanSeq + 1);
+    }
+    if (ev.kind === "request") {
+      check(pending.size < 64 && !pending.has(ev.key), "TAPE_DUPLICATE_CORR_ID");
+      pending.set(ev.key, ev);
+    } else if (ev.kind === "response" || ev.kind === "no_response") {
+      const req = pending.get(ev.key);
+      check(req && req.method === ev.method && req.corr === ev.corr, "TAPE_ORPHAN_RESPONSE");
+      pending.delete(ev.key);
+    }
+    events.push(ev);
+    if (await blob(ev.seq) === null) missing.push(ev.seq);
+    await tree.push(fromHex(ev.hash));
+    roots.push(toHex(await tree.root()));
+  }
+  check(pending.size === 0, "TAPE_DANGLING_REQUEST");
+  return { run: events[0].run, roots, missing, events, blob };
+}
+async function parseKey(a, key) {
+  const m = /^([^+]+)\+([0-9a-f]{8})\+(.+)$/.exec(key);
+  check(m && isKeyName(m[1]), "TAPE_KEY_FORM");
+  const bytes = decodeCanonicalBase64(m[3]);
+  check(bytes && bytes.length === 33 && bytes[0] === 1 && !publicKeyProblem(bytes.slice(1)), "TAPE_KEY_FORM");
+  const id = toHex(await a.sha256(concatBytes([utf8(m[1] + "\n"), bytes]))).slice(0, 8);
+  check(id === m[2], "TAPE_KEY_ID");
+  return { name: m[1], id, pk: bytes.slice(1) };
+}
+async function signed(a, key, bytes) {
+  const k = await parseKey(a, key), note = openSignedNote(bytes);
+  check(note.ok, "TAPE_SIGNATURE_FORM");
+  const ed = await defaultEd25519Adapter();
+  let verified = false;
+  for (const line of note.lines) {
+    if (line.name !== k.name || toHex(line.id) !== k.id) continue;
+    check(await verifyStrict(ed, k.pk, note.body, line.payload), "TAPE_SIGNATURE_INVALID");
+    verified = true;
+  }
+  check(verified, "TAPE_SIGNATURE_MISSING");
+  return note.body;
+}
+var TapeJournal = class _TapeJournal {
+  constructor(a, tape) {
+    this.a = a;
+    this.tape = tape;
+  }
+  a;
+  tape;
+  keys = [];
+  run = "";
+  get active() {
+    return this.genesis !== "";
+  }
+  genesis = "";
+  external = false;
+  size = 0;
+  counts = new Map(CHANNELS.map((k) => [k, 0]));
+  pending = /* @__PURE__ */ new Set();
+  roots = /* @__PURE__ */ new Map([[0, ZERO]]);
+  lastAction = 0;
+  docs = /* @__PURE__ */ new Map();
+  observations = /* @__PURE__ */ new Map();
+  seals = /* @__PURE__ */ new Map();
+  documents = /* @__PURE__ */ new WeakMap();
+  excerpts = [];
+  level = "L2";
+  failure = null;
+  /** Only for already authenticated receipt frames. The checkpoint pins
+   * the head containing the scribe key. This never changes a live journal. */
+  static async receipt(a, run, genesis, frames) {
+    const journal = new _TapeJournal(a);
+    journal.genesis = genesis;
+    journal.run = run;
+    journal.external = true;
+    for (const [i, body] of frames) {
+      const cmd = body.get("command"), outcome = body.get("outcome");
+      check(isObject(cmd) && isObject(outcome) && outcome.get("kind") === "value", "TAPE_FRAME");
+      const h = cmd.get("anchor");
+      if (cmd.get("kind") === "tape_head" && isObject(h)) {
+        const key = h.get("scribe_pubkey");
+        check(typeof key === "string", "TAPE_KEY_FORM");
+        journal.keys = [key];
+      } else check(cmd.get("kind") === "put_document" && cmd.has("tape_proof"), "TAPE_FRAME");
+      await journal.apply(i, cmd, outcome.get("result"), false);
+    }
+  }
+  async frame(i, body, log, frameHash) {
+    if (i === 0) {
+      if (body.get("rules_version") !== RULES_VERSION_6) {
+        check(!this.tape, "TAPE_RULES_VERSION");
+        return;
+      }
+      this.genesis = frameHash;
+      this.run = body.get("run_id");
+      check(!this.tape || this.run === this.tape.run, "TAPE_WRONG_RUN");
+      const meta = body.get("operator_meta");
+      if (isObject(meta)) {
+        const keys = meta.get("scribe_pubkeys") ?? [];
+        check(Array.isArray(keys) && keys.every(isIdentifier), "TAPE_KEY_FORM");
+        for (const k of keys) await parseKey(this.a, k);
+        this.keys = keys;
+        check(!meta.has("external_excerpt_bytes") || typeof meta.get("external_excerpt_bytes") === "boolean", "TAPE_META_FORM");
+        this.external = meta.get("external_excerpt_bytes") === true;
+      }
+      if (this.tape) {
+        const genesis = this.tape.events[0];
+        check(genesis.kind === "genesis" && genesis.meta.get("genesis_hash") === frameHash, "TAPE_BAD_GENESIS");
+      }
+      const sources = body.get("source_documents");
+      for (const id of sources.keys()) check(!id.startsWith("tape:"), "TAPE_GENESIS_SOURCE");
+      return;
+    }
+    const cmd = body.get("command"), out = body.get("outcome");
+    if (!isObject(cmd) || out.get("kind") !== "value" && out.get("kind") !== "records") return;
+    if (!this.run && cmd.get("kind") !== "tape_head" && !cmd.has("tape_proof")) return;
+    const result = out.get("result");
+    if (cmd.get("kind") === "seal" && this.active) this.seals.set(i + 1, toHex(await log.root()));
+    if (cmd.get("kind") === "batch") {
+      const cp = cmd.get("checkpoint");
+      const key = isObject(cp) && cp.get("key");
+      check(typeof key !== "string" || !key.startsWith("tape:"), "TAPE_RESERVED_CHECKPOINT");
+      const ops = cmd.get("operations");
+      const results = result.get("results");
+      for (const [k, v] of results.entries()) if (isObject(ops[k])) await this.apply(i, ops[k], v, true);
+    } else await this.apply(i, cmd, result, false);
+  }
+  async apply(i, cmd, result, batch) {
+    const kind = cmd.get("kind");
+    if (kind === "checkpoint") {
+      const key = cmd.get("key");
+      check(typeof key !== "string" || !key.startsWith("tape:"), "TAPE_RESERVED_CHECKPOINT");
+    } else if (kind === "tape_head") {
+      this.level = "L2";
+      this.lastAction = i;
+      const h = cmd.get("anchor"), sig = cmd.get("scribe_sig");
+      check(!batch && hasExactKeys(cmd, ["kind", "anchor", "scribe_sig"]) && isObject(h) && hasExactKeys(h, ANCHOR) && h.get("format") === "yuce-tape-head/1" && h.get("run_id") === this.run && h.get("tape_id") === this.run && h.get("genesis_hash") === this.genesis && isIdentifier(h.get("scribe_id")), "TAPE_HEAD_FORM");
+      const key = h.get("scribe_pubkey"), n = h.get("tape_size"), root = h.get("tape_root");
+      check(typeof sig === "string" && typeof key === "string" && this.keys.includes(key), "TAPE_UNPINNED_KEY");
+      check(decode(await signed(this.a, key, utf8(sig))) === "YUCE-TAPE-HEAD/1\n" + jcs(h) + "\n", "TAPE_HEAD_SIGNATURE");
+      const prev = this.roots.get(this.size);
+      check(nat(n) && n > 0 && n >= this.size && isHashText(root) && h.get("prev_tape_size") === this.size && h.get("prev_tape_root") === prev, "TAPE_HEAD_ORDER");
+      const counts = h.get("channel_counts"), open = h.get("open_requests");
+      check(isObject(counts) && hasExactKeys(counts, CHANNELS) && [...counts.values()].every(nat) && 1 + CHANNELS.reduce((sum, k) => sum + counts.get(k), 0) === n && Array.isArray(open) && open.length <= 64 && open.every(isIdentifier) && open.every((s, i2) => i2 === 0 || open[i2 - 1] < s), "TAPE_HEAD_SCHEMA_INVALID");
+      const proof = path(h.get("consistency_from_prev"));
+      check(n === this.size ? root === prev && proof.length === 0 : this.size === 0 ? proof.length === 0 : await verifyConsistencyPath(this.a, this.size, n, fromHex(prev), fromHex(root), proof), "TAPE_CONSISTENCY");
+      check(!this.tape || this.tape.roots[n] === root, "TAPE_ROOT_MISMATCH");
+      if (this.tape) {
+        check(this.tape.events[0].meta.get("scribe_pubkey") === key, "TAPE_UNPINNED_KEY");
+        for (let j = Math.max(1, this.size); j < n; j++) {
+          const ev = this.tape.events[j];
+          this.counts.set(ev.chan, ev.chanSeq + 1);
+          if (ev.kind === "request") this.pending.add(ev.corr);
+          else if (ev.corr) this.pending.delete(ev.corr);
+        }
+        check(jcs(counts) === jcs(this.counts) && jcs(open) === jcs([...this.pending].sort()), "TAPE_HEAD_REPLAY_MISMATCH");
+      }
+      check(isObject(result) && result.get("tape_size") === n && result.get("tape_root") === root, "TAPE_HEAD_RESULT");
+      this.roots.set(n, root);
+      this.size = n;
+    } else if (kind === "put_document") {
+      const id = cmd.get("doc_id"), text2 = cmd.get("text"), proof = cmd.get("tape_proof");
+      if (!this.run && proof === void 0) return;
+      this.level = "L3";
+      check(isIdentifier(id), "TAPE_DOCUMENT_ID");
+      if (proof === void 0) {
+        check(!id.startsWith("tape:") && typeof text2 === "string" && !text2.startsWith("yuce-excerpt/1"), "TAPE_PROOF_REQUIRED");
+        return;
+      }
+      this.lastAction = i;
+      check(isObject(proof) && hasExactKeys(proof, PROOF) && proof.get("format") === "yuce-tape-proof/1", "TAPE_PROOF_FORM");
+      const n = proof.get("head_size"), root = proof.get("head_root"), entries = proof.get("events");
+      check(proof.get("tape_id") === this.run && nat(n) && n > 0 && isHashText(root) && this.roots.get(n) === root, "TAPE_UNANCHORED");
+      check(Array.isArray(entries) && entries.length === 2, "TAPE_PAIR_REQUIRED");
+      const events = [];
+      for (const entry of entries) {
+        check(isObject(entry), "TAPE_PROOF_FORM");
+        const ev = await event(this.a, entry, true);
+        check(ev.run === this.run && (!this.tape || this.tape.events[ev.seq]?.hash === ev.hash), "TAPE_EVENT_MISMATCH");
+        check(await verifyLogPath(this.a, fromHex(ev.hash), ev.seq, n, path(entry.get("audit_path")), fromHex(root)), "TAPE_INCLUSION");
+        events.push(ev);
+      }
+      const req = events[0], res = events[1];
+      check(req.kind === "request" && (res.kind === "response" || res.kind === "no_response") && req.key === res.key && req.corr === res.corr && req.method === res.method && req.seq < res.seq && req.chanSeq < res.chanSeq && id === `tape:${this.run}:${req.seq}-${res.seq}`, "TAPE_PAIR_MISMATCH");
+      const doc = await this.excerpt(cmd, n, root, events);
+      check(isObject(result) && result.get("document_version") === toHex(doc.chunks.version), "TAPE_DOCUMENT_VERSION");
+      check(!this.docs.has(id), "TAPE_DUPLICATE_DOCUMENT");
+      this.documents.set(cmd, doc);
+      this.docs.set(id, doc);
+      this.excerpts.push({ doc_id: id, support_status: "uncited", bundle_bytes: doc.absentSize !== void 0 ? "absent_from_bundle" : this.external ? "present_verified" : "retained_inline_in_wal" });
+    } else if (kind === "submit" && isObject(result)) {
+      const accepted = result.get("accepted"), lines = cmd.get("lines");
+      if (!Array.isArray(accepted) || !Array.isArray(lines)) return;
+      for (const [k, id] of accepted.entries()) {
+        const line = lines[k];
+        if (!isObject(line) || line.get("kind") !== "observe") continue;
+        const doc = line.get("doc_id"), text2 = line.get("exact_quote");
+        if (typeof doc !== "string" || !this.docs.has(doc)) continue;
+        check(isHashText(id) && typeof text2 === "string" && text2.length > 0, "TAPE_BAD_OBSERVATION");
+        const d = this.docs.get(doc), quote = utf8(text2), pin = line.get("quote_at");
+        const positions = nat(pin) ? [pin] : occurrences(d.bytes, quote, 2);
+        const start = positions[0];
+        check(positions.length === 1 && (!this.external || nat(pin)) && start + quote.length <= (d.absentSize ?? d.bytes.length) && (d.absentSize !== void 0 || decode(d.bytes.subarray(start, start + quote.length)) === text2), "TAPE_BAD_OBSERVATION");
+        this.observations.set(id, { doc, start, end: start + quote.length, withdrawn: false });
+      }
+    } else if (kind === "revoke_text") {
+      const doc = cmd.get("doc_id"), text2 = cmd.get("exact_quote"), pin = cmd.get("quote_at");
+      if (typeof doc !== "string" || !this.docs.has(doc)) return;
+      const d = this.docs.get(doc), offsets = cmd.get("tape_offsets");
+      check(typeof text2 === "string" && text2.length > 0, "TAPE_BAD_WITHDRAWAL");
+      const quote = utf8(text2);
+      if (offsets !== void 0) {
+        check(this.external && pin === void 0 && Array.isArray(offsets) && offsets.length > 0 && offsets.every(nat) && offsets.every((at, j) => j === 0 || offsets[j - 1] < at) && (d.absentSize !== void 0 || jcs(offsets) === jcs(occurrences(d.bytes, quote, offsets.length + 1))), "TAPE_BAD_WITHDRAWAL");
+      }
+      const positions = nat(pin) ? [pin] : offsets ?? occurrences(d.bytes, quote, d.bytes.length);
+      check(!this.external || positions.length > 0, "TAPE_BAD_WITHDRAWAL");
+      for (const at of positions) {
+        check(at + quote.length <= (d.absentSize ?? d.bytes.length) && (d.absentSize !== void 0 || decode(d.bytes.subarray(at, at + quote.length)) === text2), "TAPE_BAD_WITHDRAWAL");
+        this.withdraw(doc, at, at + quote.length);
+      }
+    } else if (kind === "revoke") {
+      const id = cmd.get("record");
+      const o = typeof id === "string" && this.observations.get(id.toLowerCase());
+      if (o) this.withdraw(o.doc, o.start, o.end);
+    }
+  }
+  withdraw(doc, start, end) {
+    for (const o of this.observations.values()) {
+      if (o.doc === doc && o.start < end && start < o.end) o.withdrawn = true;
+    }
+  }
+  async excerpt(cmd, n, root, events) {
+    const text2 = cmd.get("text");
+    const keys = ["kind", "doc_id", "tape_proof"];
+    check(hasExactKeys(cmd, keys.concat(this.external ? ["chunks", "chunk_starts", "document_version", "raw_sha256", "size_bytes"] : ["text"])), "TAPE_DOCUMENT_FORM");
+    check(this.external ? text2 === void 0 : typeof text2 === "string", "TAPE_STORAGE_MODE");
+    const inline = typeof text2 === "string" ? utf8(text2) : null;
+    const parts = [utf8(`yuce-excerpt/1 tape=${this.run} head_size=${n} head_root=${root}
+
+`)];
+    let len = parts[0].length, missing = false;
+    for (const e of events) {
+      const hdr = utf8(`Event ${e.seq} [${e.chan}#${e.chanSeq}] kind=${e.kind} corr=${e.corr} ts=${e.ts} sha256=${e.payload} len=${e.size}
+Payload:
+`);
+      len += hdr.length;
+      const blob = inline ? inline.subarray(len, len + e.size) : await this.tape?.blob(e.seq);
+      if (blob) {
+        check(blob.length === e.size && toHex(await this.a.sha256(blob)) === e.payload, "TAPE_PAYLOAD_MISMATCH");
+        decode(blob);
+        parts.push(hdr, blob, utf8("\n"));
+      } else missing = true;
+      len += e.size + 1;
+    }
+    if (inline) {
+      check(decode(concatBytes(parts)) === text2, "TAPE_EXCERPT_MISMATCH");
+      return { bytes: inline, chunks: await documentChunks(this.a, inline) };
+    }
+    const raw = cmd.get("raw_sha256"), starts = cmd.get("chunk_starts"), hex2 = cmd.get("chunks");
+    check(isHashText(raw) && nat(len) && cmd.get("size_bytes") === len && Array.isArray(starts) && Array.isArray(hex2) && starts.length === hex2.length && starts[0] === 0 && hex2.every(isHashText) && starts.every(nat), "TAPE_DESCRIPTOR");
+    const hashes2 = hex2.map(fromHex);
+    const chunks = starts.map((start, k) => {
+      const end = starts[k + 1] ?? len;
+      check(start < end && end - start <= CDC_MAX_CHUNK, "TAPE_CHUNK_RANGE");
+      return { start, end };
+    });
+    const version = await this.a.sha256(concatBytes([utf8("SBGK-DOCVER-v1"), ...hashes2]));
+    check(toHex(version) === cmd.get("document_version"), "TAPE_DOCUMENT_VERSION");
+    if (missing) return { bytes: new Uint8Array(), absentSize: len, chunks: { chunks, hashes: hashes2, version } };
+    const bytes = concatBytes(parts);
+    const actual = await documentChunks(this.a, bytes);
+    check(toHex(await this.a.sha256(bytes)) === raw && toHex(actual.version) === toHex(version) && actual.chunks.length === starts.length && actual.chunks.every((c, k) => c.start === starts[k]), "TAPE_DESCRIPTOR_MISMATCH");
+    return { bytes, chunks: actual };
+  }
+  async finish(checkpoint, key) {
+    this.level = "L2";
+    check(this.size !== 0 && (!this.tape || this.size === this.tape.events.length), "TAPE_UNANCHORED_TAIL");
+    check([...this.seals.keys()].some((n) => n - 1 > this.lastAction), "TAPE_HEAD_UNSEALED");
+    const cited = /* @__PURE__ */ new Map();
+    for (const o of this.observations.values()) cited.set(o.doc, !!cited.get(o.doc) || !o.withdrawn);
+    for (const ex of this.excerpts) if (cited.has(ex.doc_id)) ex.support_status = cited.get(ex.doc_id) ? "standing" : "withdrawn";
+    if (checkpoint && key) {
+      const cp = parseCheckpointBody(await signed(this.a, key, checkpoint));
+      check(cp && cp.origin === "yuce/" + this.run && cp.size - 1 > this.lastAction && this.seals.get(cp.size) === toHex(cp.root), "TAPE_CHECKPOINT_MISMATCH");
+    }
+  }
+};
+
+// src/inclusion.ts
+function need(v) {
+  if (!v) throw new Error("PROOF_INVALID");
+}
+function obj(x, fields) {
+  need(isObject(x) && (!fields || hasExactKeys(x, fields.split(" "))));
+  return x;
+}
+function list(x) {
+  need(Array.isArray(x));
+  return x;
+}
+function text(x) {
+  need(typeof x === "string");
+  return x;
+}
+function hex(x) {
+  need(isHashText(x));
+  return x;
+}
+function num(x) {
+  need(typeof x === "number" && Number.isSafeInteger(x) && x >= 0);
+  return x;
+}
+function hashes(x) {
+  return list(x).map((h) => fromHex(hex(h)));
+}
+var bodyKeys = "actor audit_root command engine_root outcome request_hash submission_id";
+async function recordPath(a, leaves, j) {
+  need(j < leaves.length);
+  if (leaves.length === 1) return [];
+  let mid = 1;
+  while (mid * 2 < leaves.length) mid *= 2;
+  const l = leaves.slice(0, mid), r = leaves.slice(mid);
+  const path2 = j < mid ? await recordPath(a, l, j) : await recordPath(a, r, j - mid);
+  path2.push(toHex(await recordsRoot(a, j < mid ? r : l)));
+  return path2;
+}
+async function verifyReceipt(a, bytes, key) {
+  const parsed = parseJson(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  need(parsed.ok && !parsed.badNumber && !parsed.duplicateKey);
+  const p = obj(parsed.value);
+  const full = p.get("mode") === "self-contained";
+  const keys = full ? "checkpoint documents evidence format frames mode records seal target" + (p.has("status") ? " status" : "") : "bytes_mode checkpoint format frames inclusion mode records seal status support_status target";
+  obj(p, keys + (p.has("verifier_key") ? " verifier_key" : ""));
+  need(p.get("format") === "yuce-proof/1" && (full || p.get("mode") === "inclusion"));
+  need(!p.has("verifier_key") || p.get("verifier_key") === key);
+  need(full || p.get("bytes_mode") === "absent_scrubbed" || p.get("bytes_mode") === "absent_from_bundle");
+  const cp = parseCheckpointBody(await signed(a, key, utf8(text(p.get("checkpoint")))));
+  need(cp);
+  const n = cp.size - 1;
+  const sealed = obj(p.get("seal"), "body header path"), body = obj(sealed.get("body"), bodyKeys);
+  const cmd = obj(body.get("command")), out = obj(body.get("outcome"));
+  need(body.get("actor") === "kernel" && body.get("submission_id") === "seal-" + n && cmd.get("kind") === "seal" && !sealFormProblem(cmd, out));
+  const seal = obj(cmd.get("seal")), result = obj(out.get("result")), run = text(seal.get("run_id"));
+  const H = (d, v) => domainHash(a, d, utf8(jcs(v)));
+  need(cp.origin === "yuce/" + run && seal.get("format") === "r2r-seal/2" && n === seal.get("log_size"));
+  need(jcs(seal) === jcs(obj(result.get("seal"))) && toHex(await H(DOMAIN.seal, seal)) === result.get("seal_hash"));
+  const hdr = obj(sealed.get("header"), "body_hash format previous records_root seq wal_op");
+  need(hdr.get("previous") === seal.get("wal_head") && hdr.get("format") === "sbgk-session-log/3" && hdr.get("wal_op") === "audit" && hdr.get("seq") === n);
+  need(hdr.get("body_hash") === toHex(await H(DOMAIN.frameBody, body)) && hdr.get("records_root") === toHex(await recordsRoot(a, [])));
+  need(await verifyLogPath(a, await H(DOMAIN.frameHeader, hdr), n, cp.size, hashes(sealed.get("path")), cp.root));
+  const prefix2 = await logPrefixRoot(a, hashes(sealed.get("path")));
+  need(prefix2 && toHex(prefix2) === seal.get("log_root"));
+  if (full) return verifyFull(a, p, cp.root, n, seal);
+  const inc = obj(p.get("inclusion"), "dependencies index quotes tape_frames");
+  const rows = list(p.get("status")), deps = list(inc.get("dependencies")), projections = obj(seal.get("projections"));
+  need(toHex(await H("R2R-PROJ-STATUS/2", rows)) === projections.get("status"));
+  need(toHex(await H("R2R-PROJ-DEPS/2", deps)) === projections.get("dependencies"));
+  const index = list(inc.get("index")), frames = obj(p.get("frames")), tapes = obj(inc.get("tape_frames"));
+  need(n === index.length);
+  const heads = [], offsets = [], groups = [];
+  const evidence = [];
+  let previous = "0".repeat(64), count = 0;
+  for (const [k, entry] of index.entries()) {
+    const pair = list(entry);
+    need(pair.length === 2);
+    const leaves = hashes(pair[1]), body_hash = hex(pair[0]);
+    const header = fromPlain({
+      body_hash,
+      format: "sbgk-session-log/3",
+      previous,
+      records_root: toHex(await recordsRoot(a, leaves)),
+      seq: k,
+      wal_op: k ? "audit" : "genesis"
+    });
+    const head = await H(DOMAIN.frameHeader, header);
+    heads.push(head);
+    previous = toHex(head);
+    offsets.push(count);
+    count += leaves.length;
+    groups.push(leaves);
+    if (frames.has(String(k))) {
+      const f = obj(frames.get(String(k)), "header leaves path");
+      need(k > 0 && leaves.length === f.get("leaves") && jcs(obj(f.get("header"))) === jcs(header));
+      need(await verifyLogPath(a, head, k, cp.size, hashes(f.get("path")), cp.root));
+    }
+    if (tapes.has(String(k))) {
+      const b = obj(tapes.get(String(k)), bodyKeys);
+      need(k > 0 && toHex(await H(DOMAIN.frameBody, b)) === body_hash);
+      evidence.push([k, b]);
+    }
+  }
+  need(count === rows.length && previous === seal.get("wal_head") && toHex(await logRootRecursive(a, heads)) === seal.get("log_root"));
+  need(tapes.size === evidence.length);
+  await TapeJournal.receipt(a, run, toHex(heads[0]), evidence);
+  const target = hex(p.get("target")), edges = /* @__PURE__ */ new Map();
+  for (const pair of deps) {
+    const [u, v] = list(pair);
+    const id = hex(u);
+    if (!edges.has(id)) edges.set(id, []);
+    edges.get(id).push(hex(v));
+  }
+  const closure = /* @__PURE__ */ new Set([target]);
+  for (const id of closure) for (const g of edges.get(id) ?? []) closure.add(g);
+  const used = /* @__PURE__ */ new Set(), observations = /* @__PURE__ */ new Map();
+  let support = "";
+  for (const item of list(p.get("records"))) {
+    const r = obj(item, "id frame index leaf_hash path");
+    const k = num(r.get("frame")), j = num(r.get("index")), id = hex(r.get("id"));
+    const leaves = groups[k];
+    need(closure.delete(id) && k > 0 && leaves && j < leaves.length && frames.has(String(k)));
+    need(toHex(leaves[j]) === r.get("leaf_hash") && jcs(list(r.get("path"))) === jcs(await recordPath(a, leaves, j)));
+    const row = list(rows[offsets[k] + j]);
+    need(id === row[0] && row[1] !== "hypothesis" && typeof row[2] === "boolean");
+    if (id === target) support = row[2] ? "standing" : "withdrawn";
+    if (row[1] === "observe") observations.set(id, k);
+    used.add(k);
+  }
+  need(closure.size === 0 && used.size === frames.size && !!support && support === p.get("support_status"));
+  const docs = /* @__PURE__ */ new Map();
+  for (const [k, b] of evidence) {
+    const op = obj(b.get("command"));
+    if (op.get("kind") === "put_document") docs.set(text(op.get("doc_id")), [k, num(op.get("size_bytes"))]);
+  }
+  const cited = /* @__PURE__ */ new Set();
+  for (const quote of list(inc.get("quotes"))) {
+    const q = obj(quote, "doc_id id quote_sha256 span"), id = hex(q.get("id")), doc = text(q.get("doc_id"));
+    const d = docs.get(doc), span = list(q.get("span"));
+    hex(q.get("quote_sha256"));
+    const frame = observations.get(id);
+    need(doc.length > 0 && frame !== void 0 && observations.delete(id));
+    need(span.length === 2 && num(span[0]) < num(span[1]));
+    if (doc.startsWith("tape:")) {
+      need(d && frame > d[0] && num(span[1]) <= d[1]);
+      cited.add(doc);
+    }
+  }
+  need(observations.size === 0 && list(inc.get("quotes")).length > 0 && cited.size === docs.size);
+  need(docs.size > 0 || tapes.size === 0 && p.get("bytes_mode") === "absent_from_bundle");
+  return {
+    verdict: "PROOF_VALID",
+    target,
+    run_id: run,
+    seal: n,
+    support_status: support,
+    bundle_bytes: "absent_from_bundle",
+    quote_span_verified: false,
+    not_verified: ["host_storage_erasure", "redacted_quote_span_binding"]
+  };
+}
+async function verifyFull(a, p, root, n, seal) {
+  const frames = obj(p.get("frames")), recs = list(p.get("records"));
+  const checked = /* @__PURE__ */ new Map();
+  for (const [k, f] of frames) {
+    const seq = Number(k), frame = obj(f, "header leaves path"), count = num(frame.get("leaves"));
+    need(Number.isSafeInteger(seq) && seq > 0 && seq < n && k === String(seq) && count > 0);
+    const h = obj(frame.get("header"), "format wal_op seq previous records_root body_hash");
+    need(h.get("format") === "sbgk-session-log/3" && h.get("wal_op") === "audit" && h.get("seq") === seq);
+    hex(h.get("previous"));
+    hex(h.get("body_hash"));
+    const head = await domainHash(a, DOMAIN.frameHeader, utf8(jcs(h)));
+    need(await verifyLogPath(a, head, seq, n + 1, hashes(frame.get("path")), root));
+    checked.set(seq, [hex(h.get("records_root")), count]);
+  }
+  const byId = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Set(), places = /* @__PURE__ */ new Set();
+  for (const item of recs) {
+    const r = obj(item, "value frame index path"), v = obj(r.get("value"));
+    const k = num(r.get("frame")), i = num(r.get("index")), id = hex(v.get("id")), frame = checked.get(k);
+    need(frame && i < frame[1] && !places.has(k + "/" + i) && !byId.has(id) && v.get("kind") !== "hypothesis");
+    let hash = await domainHash(a, DOMAIN.recordLeaf, utf8(jcs(v)));
+    let pos = i, last = frame[1] - 1;
+    for (const sibling of hashes(r.get("path"))) {
+      need(last > 0);
+      if (pos % 2 || pos === last) {
+        hash = await domainHash(a, DOMAIN.recordNode, sibling, hash);
+        while (pos !== 0 && pos % 2 === 0) {
+          pos /= 2;
+          last = Math.floor(last / 2);
+        }
+      } else hash = await domainHash(a, DOMAIN.recordNode, hash, sibling);
+      pos = Math.floor(pos / 2);
+      last = Math.floor(last / 2);
+    }
+    need(last === 0 && toHex(hash) === frame[0]);
+    used.add(k);
+    places.add(k + "/" + i);
+    byId.set(id, v);
+  }
+  need(used.size === frames.size);
+  const target = hex(p.get("target")), reach = /* @__PURE__ */ new Set([target]);
+  for (const id of reach) {
+    const v = obj(byId.get(id)), based = list(v.get("based_on"));
+    const grounds = v.has("grounds") ? list(v.get("grounds")) : [];
+    need(grounds.length === based.length);
+    for (const [i, g] of based.entries()) {
+      const binding = obj(byId.get(hex(g))).get("evidence");
+      const expected = /* @__PURE__ */ new Map([["id", g]]);
+      if (binding !== void 0) expected.set("evidence", binding);
+      need(jcs(obj(grounds[i])) === jcs(expected));
+      reach.add(hex(g));
+    }
+    const ends = v.get("ends");
+    if (ends !== null) {
+      const e = list(ends);
+      need(e.length === 3);
+      reach.add(hex(e[0]));
+      reach.add(hex(e[2]));
+    }
+  }
+  need(reach.size === byId.size);
+  let support = "not_checked";
+  if (p.has("status")) {
+    const rows = list(p.get("status"));
+    need(toHex(await domainHash(a, "R2R-PROJ-STATUS/2", utf8(jcs(rows)))) === obj(seal.get("projections")).get("status"));
+    const seen = /* @__PURE__ */ new Set();
+    for (const row of rows) {
+      const cells = list(row), id = hex(cells[0]);
+      if (byId.has(id)) {
+        need(typeof cells[2] === "boolean" && !seen.has(id));
+        if (id === target) support = cells[2] ? "standing" : "withdrawn";
+        seen.add(id);
+      }
+    }
+    need(seen.size === byId.size);
+  }
+  const docs = obj(p.get("documents")), evidence = obj(p.get("evidence"));
+  const versions = /* @__PURE__ */ new Set(), nodes = /* @__PURE__ */ new Set();
+  let quotes = 0;
+  for (const v of byId.values()) {
+    if (!v.has("evidence")) continue;
+    const binding = obj(v.get("evidence"), "id version span");
+    const version = hex(binding.get("version")), node = hex(binding.get("id"));
+    const doc = obj(docs.get(version), "chunks pieces"), chunks = hashes(doc.get("chunks"));
+    need(toHex(await a.sha256(concatBytes([utf8("SBGK-DOCVER-v1"), ...chunks]))) === version);
+    const encoded = text(evidence.get(node));
+    need(encoded.length % 2 === 0 && /^[a-f0-9]+$/.test(encoded));
+    const bytes = fromHex(encoded);
+    need(toHex(await a.sha256(bytes)) === node);
+    await verifyQuote(a, bytes, v, list(binding.get("span")), chunks.map(toHex), obj(doc.get("pieces")));
+    nodes.add(node);
+    versions.add(version);
+    quotes++;
+  }
+  need(versions.size === docs.size && nodes.size === evidence.size);
+  return {
+    verdict: "PROOF_VALID",
+    target,
+    run_id: text(seal.get("run_id")),
+    seal: n,
+    support_status: support,
+    bundle_bytes: "present_verified",
+    quotes_checked_against_documents: quotes,
+    not_verified: ["host_storage_erasure"]
+  };
+}
+async function verifyQuote(a, b, v, span, chunks, pieces) {
+  const view = new DataView(b.buffer, b.byteOffset, b.length);
+  need(b[0] === 1 && span.length === 2);
+  const offset = 3 + view.getUint16(1, true);
+  need(offset + 37 <= b.length && toHex(b.subarray(3, offset)) === toHex(utf8(text(v.get("doc_id")))));
+  const qhash = toHex(b.subarray(offset, offset + 32)), len = view.getUint32(offset + 32, true);
+  const count = b[offset + 36];
+  need(count > 0 && b.length === offset + 37 + count * 40 && num(span[1]) - num(span[0]) === len);
+  const segments = [], parts = [];
+  for (let i = 0; i < count; i++) {
+    const at = offset + 37 + i * 40, h = toHex(b.subarray(at, at + 32));
+    const start = view.getUint32(at + 32, true), end = view.getUint32(at + 36, true);
+    const piece = decodeCanonicalBase64(text(pieces.get(h)));
+    need(piece && toHex(await a.sha256(piece)) === h && start < end && end <= piece.length);
+    need((!i || !start) && (i + 1 === count || end === piece.length));
+    segments.push(h);
+    parts.push(piece.subarray(start, end));
+  }
+  need(chunks.some((_, k) => segments.every((h, i) => chunks[k + i] === h)));
+  const quote = concatBytes(parts);
+  need(quote.length === len && toHex(await a.sha256(quote)) === qhash && toHex(quote) === toHex(utf8(text(v.get("quote")))));
 }
 
 // src/cut.ts
@@ -3123,17 +4077,17 @@ ${p}
 }
 var PARAGRAPH = /^Record ([0-9a-f]{64}): /;
 function exportParagraphs(bytes) {
-  let text;
+  let text2;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text2 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return null;
   }
   const out = [];
-  const firstLf = text.indexOf("\n");
+  const firstLf = text2.indexOf("\n");
   if (firstLf < 0) return null;
-  let offset = utf8(text.slice(0, firstLf + 1)).length;
-  const rest = text.slice(firstLf + 1);
+  let offset = utf8(text2.slice(0, firstLf + 1)).length;
+  const rest = text2.slice(firstLf + 1);
   const lines = rest.split("\n");
   for (let k = 0; k < lines.length; k++) {
     const line = lines[k];
@@ -3147,13 +4101,13 @@ function exportParagraphs(bytes) {
   return out;
 }
 function parseManifest(bytes) {
-  let text;
+  let text2;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    text2 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return null;
   }
-  const p = parseJson(text);
+  const p = parseJson(text2);
   return p.ok ? { value: p.value, badNumber: p.badNumber, duplicateKey: p.duplicateKey } : null;
 }
 var isInt2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -3169,28 +4123,28 @@ function checkManifest(m) {
   const journals = [];
   for (const j of js) {
     if (!isObject(j) || !hasExactKeys(j, JOURNAL_KEYS)) return null;
-    const name = j.get("name");
+    const name2 = j.get("name");
     const runId = j.get("run_id");
     const rules = j.get("rules_version");
     const seal = j.get("seal_hash");
     const size = j.get("log_size");
     const head = j.get("wal_head");
     const closed = j.get("closed");
-    if (typeof name !== "string" || !NAME.test(name) || typeof runId !== "string" || typeof rules !== "string") return null;
+    if (typeof name2 !== "string" || !NAME.test(name2) || typeof runId !== "string" || typeof rules !== "string") return null;
     if (!isHashText(seal) || !isInt2(size) || !isHashText(head) || typeof closed !== "boolean") return null;
-    journals.push({ name, run_id: runId, rules_version: rules, seal_hash: seal, log_size: size, wal_head: head, closed });
+    journals.push({ name: name2, run_id: runId, rules_version: rules, seal_hash: seal, log_size: size, wal_head: head, closed });
   }
   const exports = [];
   for (const e of es) {
     if (!isObject(e) || !hasExactKeys(e, EXPORT_KEYS)) return null;
-    const name = e.get("name");
+    const name2 = e.get("name");
     const journal = e.get("journal");
     const seal = e.get("seal_hash");
     const sha = e.get("sha256");
     const records = e.get("records");
-    if (typeof name !== "string" || !NAME.test(name) || typeof journal !== "string" || !NAME.test(journal)) return null;
+    if (typeof name2 !== "string" || !NAME.test(name2) || typeof journal !== "string" || !NAME.test(journal)) return null;
     if (!isHashText(seal) || !isHashText(sha) || !isInt2(records)) return null;
-    exports.push({ name, journal, seal_hash: seal, sha256: sha, records });
+    exports.push({ name: name2, journal, seal_hash: seal, sha256: sha, records });
   }
   const deliveries = [];
   for (const d of ds) {
@@ -3235,9 +4189,9 @@ function journalPart(file, n, closed) {
   }
   return { frames, bytes: file.subarray(0, end) };
 }
-var get = (o, ...path) => {
+var get = (o, ...path2) => {
   let v = o;
-  for (const k of path) v = isObject(v) ? v.get(k) : void 0;
+  for (const k of path2) v = isObject(v) ? v.get(k) : void 0;
   return v;
 };
 function putsOf(frame) {
@@ -3289,7 +4243,7 @@ async function verifyCut(bundle, adapter) {
   const genesisDocs = /* @__PURE__ */ new Map();
   for (const j of manifest.journals) {
     const files = bundle.journals.get(j.name);
-    const jf = (field) => void failures.push({ code: "CUT_JOURNAL_MISMATCH", journal: j.name, field });
+    const jf = (field2) => void failures.push({ code: "CUT_JOURNAL_MISMATCH", journal: j.name, field: field2 });
     const n = j.log_size;
     const part = journalPart(files?.journal ?? new Uint8Array(), n, j.closed);
     parts.set(j.name, part);
@@ -3421,9 +4375,9 @@ async function verifyCut(bundle, adapter) {
     } else if (inPart) {
       const body = get(part.frames[d.frame], "body");
       const command = get(body, "command");
-      const text = get(command, "text");
-      if (get(command, "kind") === "put_document" && get(body, "outcome", "kind") === "value" && get(command, "doc_id") === d.doc_id && typeof text === "string") {
-        const b = utf8(text);
+      const text2 = get(command, "text");
+      if (get(command, "kind") === "put_document" && get(body, "outcome", "kind") === "value" && get(command, "doc_id") === d.doc_id && typeof text2 === "string") {
+        const b = utf8(text2);
         const v = toHex((await documentChunks(adapter, b)).version);
         if (toHex(await adapter.sha256(b)) === e.sha256 && get(body, "outcome", "result", "document_version") === v) {
           bytes = b;
@@ -3519,126 +4473,6 @@ function cutHumanLine(r) {
   return `Cut FAIL: ${first.code}${fields === "" ? "" : ` (${fields})`}${more}. ${nv}`;
 }
 
-// src/ed25519.ts
-var ED25519_P = (1n << 255n) - 19n;
-var ED25519_L = (1n << 252n) + 27742317777372353535851937790883648493n;
-var P = ED25519_P;
-var mod = (a) => {
-  const r = a % P;
-  return r < 0n ? r + P : r;
-};
-function pow(base, exp) {
-  let result = 1n;
-  let b = mod(base);
-  let e = exp;
-  while (e > 0n) {
-    if (e & 1n) result = result * b % P;
-    b = b * b % P;
-    e >>= 1n;
-  }
-  return result;
-}
-var inv = (a) => pow(a, P - 2n);
-var D = mod(-121665n * inv(121666n));
-var SQRT_M1 = pow(2n, (P - 1n) / 4n);
-function littleEndian(bytes) {
-  let n = 0n;
-  for (let i = bytes.length - 1; i >= 0; i--) n = n << 8n | BigInt(bytes[i]);
-  return n;
-}
-function decompress(bytes) {
-  if (bytes.length !== 32) return null;
-  const x0 = bytes[31] >> 7;
-  const copy = Uint8Array.from(bytes);
-  copy[31] = copy[31] & 127;
-  const y = littleEndian(copy);
-  if (y >= P) return null;
-  const y2 = y * y % P;
-  const u = mod(y2 - 1n);
-  const v = mod(D * y2 + 1n);
-  const x2 = u * inv(v) % P;
-  if (x2 === 0n) return x0 === 1 ? null : { x: 0n, y };
-  let x = pow(x2, (P + 3n) / 8n);
-  if (mod(x * x - x2) !== 0n) x = x * SQRT_M1 % P;
-  if (mod(x * x - x2) !== 0n) return null;
-  if (Number(x & 1n) !== x0) x = P - x;
-  return { x, y };
-}
-function double(p) {
-  const A = p.X * p.X % P;
-  const B = p.Y * p.Y % P;
-  const C = 2n * p.Z * p.Z % P;
-  const H = (A + B) % P;
-  const xy = (p.X + p.Y) % P;
-  const E = mod(H - xy * xy);
-  const G = mod(A - B);
-  const F = mod(C + G);
-  return { X: E * F % P, Y: G * H % P, Z: F * G % P, T: E * H % P };
-}
-function hasSmallOrder(pt) {
-  let q = { X: pt.x, Y: pt.y, Z: 1n, T: pt.x * pt.y % P };
-  for (let i = 0; i < 3; i++) q = double(q);
-  return mod(q.X) === 0n && mod(q.Y - q.Z) === 0n;
-}
-function publicKeyProblem(key) {
-  if (key.length !== 32) return "an Ed25519 public key is 32 bytes";
-  const copy = Uint8Array.from(key);
-  copy[31] = copy[31] & 127;
-  if (littleEndian(copy) >= P) return "the y coordinate is not below 2^255 - 19";
-  const pt = decompress(key);
-  if (pt === null) return "the bytes do not decompress to a point of the curve";
-  if (hasSmallOrder(pt)) return "the key is a point of small order (a weak key)";
-  return null;
-}
-var B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-function base64url(bytes) {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = bytes[i] << 16 | (bytes[i + 1] ?? 0) << 8 | (bytes[i + 2] ?? 0);
-    const chars = Math.min(4, Math.ceil((bytes.length - i) * 8 / 6));
-    for (let k = 0; k < chars; k++) s += B64URL[n >> 18 - 6 * k & 63];
-  }
-  return s;
-}
-async function nodeEd25519Adapter() {
-  const crypto = await import("node:crypto");
-  return {
-    async verify(publicKey, message, signature) {
-      try {
-        const key = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: base64url(publicKey) }, format: "jwk" });
-        return crypto.verify(null, message, key, signature);
-      } catch {
-        return false;
-      }
-    }
-  };
-}
-function subtleEd25519Adapter(subtle) {
-  const s = subtle ?? globalThis.crypto.subtle;
-  return {
-    async verify(publicKey, message, signature) {
-      try {
-        const key = await s.importKey("raw", publicKey, { name: "Ed25519" }, false, ["verify"]);
-        return await s.verify({ name: "Ed25519" }, key, signature, message);
-      } catch {
-        return false;
-      }
-    }
-  };
-}
-async function defaultEd25519Adapter() {
-  const g = globalThis;
-  if (g.process?.versions?.node !== void 0) return nodeEd25519Adapter();
-  return subtleEd25519Adapter();
-}
-async function verifyStrict(ed, publicKey, message, signature) {
-  if (signature.length !== 64 || publicKeyProblem(publicKey) !== null) return false;
-  const r = decompress(signature.subarray(0, 32));
-  if (r === null || hasSmallOrder(r)) return false;
-  if (littleEndian(signature.subarray(32, 64)) >= ED25519_L) return false;
-  return ed.verify(publicKey, message, signature);
-}
-
 // src/obs.ts
 var OBS_REPORT_FORMAT = "yuce-observation-report/1";
 var OBS_REPORT_DOMAIN = "YUCE-OBS-REPORT/1";
@@ -3685,9 +4519,9 @@ async function observationReport(input, adapter) {
     });
     const declared = new Set(records.filter((r) => r.kind === "relation" && r.ends !== null).map((r) => jcs([r.ends.from, r.ends.rel, r.ends.to])));
     const push = (m, k, v) => {
-      const list = m.get(k);
-      if (list === void 0) m.set(k, [v]);
-      else list.push(v);
+      const list2 = m.get(k);
+      if (list2 === void 0) m.set(k, [v]);
+      else list2.push(v);
     };
     const questionsAbout = /* @__PURE__ */ new Map();
     const supersedingRelations = /* @__PURE__ */ new Map();
@@ -3832,15 +4666,15 @@ async function observationReport(input, adapter) {
   return reportOfText(pieces.join(""));
 }
 var encoder2 = new TextEncoder();
-function sameUtf8(text, bytes) {
+function sameUtf8(text2, bytes) {
   const window = new Uint8Array(65536);
   let read2 = 0;
   let at = 0;
-  while (read2 < text.length) {
-    let end = Math.min(read2 + 16384, text.length);
-    const c = text.charCodeAt(end - 1);
-    if (end < text.length && c >= 55296 && c <= 56319) end--;
-    const r = encoder2.encodeInto(text.slice(read2, end), window);
+  while (read2 < text2.length) {
+    let end = Math.min(read2 + 16384, text2.length);
+    const c = text2.charCodeAt(end - 1);
+    if (end < text2.length && c >= 55296 && c <= 56319) end--;
+    const r = encoder2.encodeInto(text2.slice(read2, end), window);
     if (at + r.written > bytes.length) return false;
     for (let k = 0; k < r.written; k++) if (window[k] !== bytes[at + k]) return false;
     at += r.written;
@@ -3848,12 +4682,12 @@ function sameUtf8(text, bytes) {
   }
   return at === bytes.length;
 }
-function reportOfText(text) {
+function reportOfText(text2) {
   let value = null;
   return {
-    text,
+    text: text2,
     get value() {
-      if (value === null) value = parseJson(text).value;
+      if (value === null) value = parseJson(text2).value;
       return value;
     }
   };
@@ -3867,13 +4701,13 @@ async function checkReport(given, computed, adapter) {
 }
 async function checkReportText(given, computedText, computedValue, adapter) {
   if (sameUtf8(computedText, given)) return { verdict: "PASS", code: null, path: null };
-  let text;
+  let text2;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(given);
+    text2 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(given);
   } catch {
     return { verdict: "FAIL", code: "REPORT_FORM", path: null };
   }
-  const parsed = parseJson(text);
+  const parsed = parseJson(text2);
   if (!parsed.ok || parsed.badNumber || !isObject(parsed.value) || !sameBytes2(utf8(jcs(parsed.value)), given) || !isHashText(parsed.value.get("report_hash"))) {
     return { verdict: "FAIL", code: "REPORT_FORM", path: null };
   }
@@ -3885,24 +4719,24 @@ function sameBytes2(a, b) {
   for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false;
   return true;
 }
-function firstDifference2(a, b, path) {
-  if (a === void 0 || b === void 0) return path;
+function firstDifference2(a, b, path2) {
+  if (a === void 0 || b === void 0) return path2;
   if (isObject(a) && isObject(b)) {
     const keys = [.../* @__PURE__ */ new Set([...a.keys(), ...b.keys()])].sort(cmp);
     for (const k of keys) {
-      const d = firstDifference2(a.get(k), b.get(k), path === "" ? k : `${path}.${k}`);
+      const d = firstDifference2(a.get(k), b.get(k), path2 === "" ? k : `${path2}.${k}`);
       if (d !== null) return d;
     }
     return null;
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
-      const d = firstDifference2(a[i], b[i], `${path}[${i}]`);
+      const d = firstDifference2(a[i], b[i], `${path2}[${i}]`);
       if (d !== null) return d;
     }
     return null;
   }
-  return jcs(a) === jcs(b) ? null : path;
+  return jcs(a) === jcs(b) ? null : path2;
 }
 function partThroughSeal(journal, n) {
   let at = 0;
@@ -3992,9 +4826,9 @@ async function runConceptTrace(vector, adapter) {
   if (!isObject(documents) || !Array.isArray(frames)) throw new Error("a vector needs documents and frames");
   const files = /* @__PURE__ */ new Map();
   const sources = /* @__PURE__ */ new Map();
-  for (const [docId, text] of documents) {
-    if (typeof text !== "string") throw new Error(`document ${docId} is not text`);
-    const bytes = utf8(text);
+  for (const [docId, text2] of documents) {
+    if (typeof text2 !== "string") throw new Error(`document ${docId} is not text`);
+    const bytes = utf8(text2);
     const sha = toHex(await adapter.sha256(bytes));
     files.set(sha, bytes);
     sources.set(docId, /* @__PURE__ */ new Map([["doc_id", docId], ["kind", "opaque"], ["raw_sha256", sha]]));
@@ -4083,35 +4917,35 @@ async function checkVectors(file, adapter) {
   if (!isObject(vectors)) throw new Error('the vectors file has no "vectors" object');
   const out = [];
   const used = /* @__PURE__ */ new Set();
-  const get2 = (name) => {
-    used.add(name);
-    return vectors.get(name);
+  const get2 = (name2) => {
+    used.add(name2);
+    return vectors.get(name2);
   };
-  const str = (name) => {
-    const v = get2(name);
-    if (typeof v !== "string") throw new VectorShapeError(`${name} is missing or not a string`);
+  const str = (name2) => {
+    const v = get2(name2);
+    if (typeof v !== "string") throw new VectorShapeError(`${name2} is missing or not a string`);
     return v;
   };
-  const strList = (name) => {
-    const v = get2(name);
-    if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) throw new VectorShapeError(`${name} is not a list of strings`);
+  const strList = (name2) => {
+    const v = get2(name2);
+    if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) throw new VectorShapeError(`${name2} is not a list of strings`);
     return v;
   };
-  const check = async (name, run, key = name) => {
+  const check2 = async (name2, run, key = name2) => {
     if (!vectors.has(key)) return;
     used.add(key);
     try {
       const problem = await run();
-      out.push({ name, status: problem === null ? "PASS" : "FAIL", detail: problem ?? "" });
+      out.push({ name: name2, status: problem === null ? "PASS" : "FAIL", detail: problem ?? "" });
     } catch (e) {
-      out.push({ name, status: "FAIL", detail: e instanceof Error ? e.message : String(e) });
+      out.push({ name: name2, status: "FAIL", detail: e instanceof Error ? e.message : String(e) });
     }
   };
   const H = async (domain, ...parts) => toHex(await domainHash(adapter, domain, ...parts));
   const eq = (what, got, want) => got === want ? null : `${what}: got ${got}, expected ${want}`;
-  await check("V1_rec_empty", async () => eq("H(R2R-REC-EMPTY/2)", await H(DOMAIN.recordEmpty), str("V1_rec_empty")));
+  await check2("V1_rec_empty", async () => eq("H(R2R-REC-EMPTY/2)", await H(DOMAIN.recordEmpty), str("V1_rec_empty")));
   const v2Leaves = [];
-  await check("V2_leaf", async () => {
+  await check2("V2_leaf", async () => {
     const ls = strList("V2_L_jcs");
     const want = strList("V2_leaf");
     if (ls.length !== want.length) return "V2_L_jcs and V2_leaf differ in length";
@@ -4126,13 +4960,13 @@ async function checkVectors(file, adapter) {
     return null;
   });
   for (const n of [1, 2, 3]) {
-    await check(`V2_root_n${n}`, async () => {
+    await check2(`V2_root_n${n}`, async () => {
       if (v2Leaves.length < n) return "V2 leaves unavailable";
       return eq(`records root over ${n} leaves`, toHex(await recordsRoot(adapter, v2Leaves.slice(0, n))), str(`V2_root_n${n}`));
     });
   }
   const realLeaves = [];
-  await check("V2_real_leaf", async () => {
+  await check2("V2_real_leaf", async () => {
     const values = strList("V2_real_leaf_value_jcs");
     const want = strList("V2_real_leaf");
     if (values.length !== want.length) return "V2_real_leaf_value_jcs and V2_real_leaf differ in length";
@@ -4146,15 +4980,15 @@ async function checkVectors(file, adapter) {
     }
     return null;
   });
-  await check("V2_real_records_root", async () => {
+  await check2("V2_real_records_root", async () => {
     if (realLeaves.length === 0) return "V2_real leaves unavailable";
     return eq("records root", toHex(await recordsRoot(adapter, realLeaves)), str("V2_real_records_root"));
   });
-  await check("V3_body_hash", async () => {
+  await check2("V3_body_hash", async () => {
     const b = str("V3_B_jcs");
     return canonicalProblem(b, "V3_B_jcs") ?? eq("H(R2R-FRAME-BODY/2, B)", await H(DOMAIN.frameBody, utf8(b)), str("V3_body_hash"));
   });
-  await check("V3_h", async () => {
+  await check2("V3_h", async () => {
     const hd = str("V3_Hd_jcs");
     const c = canonicalProblem(hd, "V3_Hd_jcs");
     if (c !== null) return c;
@@ -4162,7 +4996,7 @@ async function checkVectors(file, adapter) {
     if (header.get("body_hash") !== str("V3_body_hash")) return "V3_Hd_jcs does not name V3_body_hash";
     return eq("H(R2R-FRAME-HDR/2, Hd)", await H(DOMAIN.frameHeader, utf8(hd)), str("V3_h"));
   });
-  await check("V3_line", async () => {
+  await check2("V3_line", async () => {
     const line = str("V3_line");
     const built = /* @__PURE__ */ new Map([
       ["body", parseObject(str("V3_B_jcs"))],
@@ -4177,64 +5011,64 @@ async function checkVectors(file, adapter) {
     }
     return null;
   });
-  await check("V3_line_sha256", async () => eq("SHA-256(V3_line)", toHex(await adapter.sha256(utf8(str("V3_line")))), str("V3_line_sha256")));
-  await check("V3_line_len", async () => {
+  await check2("V3_line_sha256", async () => eq("SHA-256(V3_line)", toHex(await adapter.sha256(utf8(str("V3_line")))), str("V3_line_sha256")));
+  await check2("V3_line_len", async () => {
     const want = get2("V3_line_len");
     return eq("byte length of V3_line", String(utf8(str("V3_line")).length), String(want));
   });
   for (const n of [1, 2, 3]) {
-    await check(`V4_log_root_n${n}`, async () => {
-      const hashes = strList("V4_frame_hashes");
-      if (hashes.length < n) return "V4_frame_hashes too short";
+    await check2(`V4_log_root_n${n}`, async () => {
+      const hashes2 = strList("V4_frame_hashes");
+      if (hashes2.length < n) return "V4_frame_hashes too short";
       const tree = new LogTree(adapter);
-      for (const h of hashes.slice(0, n)) await tree.push(fromHex(h));
+      for (const h of hashes2.slice(0, n)) await tree.push(fromHex(h));
       return eq(`log root over ${n} frames`, toHex(await tree.root()), str(`V4_log_root_n${n}`));
     });
   }
   if (vectors.has("V4_frame_hashes")) {
-    await check("V4_frame_hashes", async () => eq("V4_frame_hashes[0] is V3_h", strList("V4_frame_hashes")[0] ?? "", str("V3_h")));
+    await check2("V4_frame_hashes", async () => eq("V4_frame_hashes[0] is V3_h", strList("V4_frame_hashes")[0] ?? "", str("V3_h")));
   }
-  await check("V7_seal_hash", async () => {
+  await check2("V7_seal_hash", async () => {
     const p = str("V7_P_jcs");
     return canonicalProblem(p, "V7_P_jcs") ?? eq("H(R2R-SEAL/2, JCS(P))", await H(DOMAIN.seal, utf8(p)), str("V7_seal_hash"));
   });
   let pair = null;
   const v9 = async () => pair ??= await loadV9(adapter, str, get2);
-  await check("V9_frame_hash_n_minus_1", async () => {
+  await check2("V9_frame_hash_n_minus_1", async () => {
     const p = await v9();
     return frameProblem(p.before, p.n - 1, str("V9_frame_hash_n_minus_1"));
   });
-  await check("V9_frame_hash_n", async () => {
+  await check2("V9_frame_hash_n", async () => {
     const p = await v9();
     const f = frameProblem(p.seal, p.n, str("V9_frame_hash_n"));
     if (f !== null) return f;
     return p.seal.header.get("previous") === p.before.hash ? null : "the seal frame does not name the frame before it";
   });
-  await check("V9_seal_hash", async () => {
+  await check2("V9_seal_hash", async () => {
     const p = await v9();
     if (p.seal.body.get("actor") !== "kernel" || p.seal.body.get("submission_id") !== `seal-${p.n}`) return "not a kernel seal-n frame";
     if (jcs(p.result.get("seal") ?? null) !== jcs(p.P)) return "the seal differs between command and outcome";
     return eq("H(R2R-SEAL/2, JCS(P))", p.sealHash, str("V9_seal_hash")) ?? eq("outcome.result.seal_hash", String(p.result.get("seal_hash")), p.sealHash);
   });
-  await check("V9_checks", async () => {
+  await check2("V9_checks", async () => {
     const p = await v9();
     const names = strList("V9_checks");
     if (names.length === 0) return "no checks listed";
     const problems = [];
-    for (const name of names) {
-      const run = V9_CHECKS[name];
-      if (run === void 0) problems.push(`unknown check ${JSON.stringify(name)}`);
-      else if (!await run(p, adapter)) problems.push(`fails: ${name}`);
+    for (const name2 of names) {
+      const run = V9_CHECKS[name2];
+      if (run === void 0) problems.push(`unknown check ${JSON.stringify(name2)}`);
+      else if (!await run(p, adapter)) problems.push(`fails: ${name2}`);
     }
     return problems.length === 0 ? null : problems.join("; ");
   });
-  await check("V10_request_hash", async () => {
+  await check2("V10_request_hash", async () => {
     const command = parseObject(str("V10_request_command_jcs"));
     const actor = str("V10_request_actor");
     const preimage = jcs(["r2r-audit-request/1", actor, command]);
     return eq("the request preimage", JSON.stringify(preimage), JSON.stringify(str("V10_request_preimage_jcs"))) ?? eq("request_hash", await requestHash(adapter, actor, command), str("V10_request_hash"));
   });
-  await check("V11_gear_hex", async () => {
+  await check2("V11_gear_hex", async () => {
     const idx = get2("V11_gear_index");
     const want = strList("V11_gear_hex");
     if (!Array.isArray(idx) || idx.length !== want.length) return "V11_gear_index and V11_gear_hex differ in length";
@@ -4244,7 +5078,7 @@ async function checkVectors(file, adapter) {
     }
     return null;
   });
-  await check("V11_cdc", async () => {
+  await check2("V11_cdc", async () => {
     const cdc = get2("V11_cdc");
     if (!isObject(cdc)) return "V11_cdc is not an object";
     return eq("window w", String(cdc.get("window_w")), String(CDC_WINDOW)) ?? eq("maximum chunk", String(cdc.get("max_chunk")), String(CDC_MAX_CHUNK));
@@ -4255,13 +5089,13 @@ async function checkVectors(file, adapter) {
     for (let k = 0; k < docs.length; k++) {
       const d = docs[k];
       const docId = isObject(d) && typeof d.get("doc_id") === "string" ? d.get("doc_id") : String(k);
-      await check(
+      await check2(
         `V11_documents[${docId}]`,
         async () => {
           if (!isObject(d) || typeof d.get("text") !== "string") return "not an object with a text";
-          const text = d.get("text");
-          v11Texts.set(docId, text);
-          const bytes = utf8(text);
+          const text2 = d.get("text");
+          v11Texts.set(docId, text2);
+          const bytes = utf8(text2);
           const c = await documentChunks(adapter, bytes);
           const ranges = JSON.stringify(c.chunks.map((x) => [x.start, x.end]));
           return eq("bytes", String(bytes.length), String(d.get("bytes"))) ?? eq("raw_sha256", toHex(await adapter.sha256(bytes)), String(d.get("raw_sha256"))) ?? eq("chunk_ranges", ranges, jcs(d.get("chunk_ranges") ?? null)) ?? eq("chunk_hashes", jcs(c.hashes.map(toHex)), jcs(d.get("chunk_hashes") ?? null)) ?? eq("version", toHex(c.version), String(d.get("version")));
@@ -4270,14 +5104,14 @@ async function checkVectors(file, adapter) {
       );
     }
   }
-  await check(
+  await check2(
     "V11_version_empty_document",
     async () => eq("version of the empty document", toHex((await documentChunks(adapter, new Uint8Array(0))).version), str("V11_version_empty_document"))
   );
   const shorts = get2("V11_short_documents");
   if (Array.isArray(shorts)) {
     for (let k = 0; k < shorts.length; k++) {
-      await check(
+      await check2(
         `V11_short_documents[${k}]`,
         async () => {
           const d = shorts[k];
@@ -4289,7 +5123,7 @@ async function checkVectors(file, adapter) {
       );
     }
   }
-  await check("V11_version_one_chunk", async () => {
+  await check2("V11_version_one_chunk", async () => {
     const v = get2("V11_version_one_chunk");
     if (!isObject(v) || typeof v.get("text") !== "string") return "not an object with a text";
     const c = await documentChunks(adapter, utf8(v.get("text")));
@@ -4298,15 +5132,15 @@ async function checkVectors(file, adapter) {
   const evidence = get2("V12_evidence");
   if (Array.isArray(evidence)) {
     for (let k = 0; k < evidence.length; k++) {
-      await check(
+      await check2(
         `V12_evidence[${k}]`,
         async () => {
           const e = evidence[k];
           if (!isObject(e)) return "not an object";
           const docId = e.get("doc_id");
-          const text = v11Texts.get(docId);
-          if (text === void 0) return `no V11 document ${docId}`;
-          const bytes = utf8(text);
+          const text2 = v11Texts.get(docId);
+          if (text2 === void 0) return `no V11 document ${docId}`;
+          const bytes = utf8(text2);
           const q = utf8(e.get("quote"));
           const span = e.get("span");
           const found = occurrences(bytes, q, 2);
@@ -4321,13 +5155,13 @@ async function checkVectors(file, adapter) {
       );
     }
   }
-  await check("V13_record_id", async () => {
+  await check2("V13_record_id", async () => {
     const body = parseObject(str("V13_record_body_jcs"));
     const preimage = jcs(["r2r.audit.record.v1", str("V13_record_author"), str("V13_record_directive"), get2("V13_record_ordinal") ?? null, body]);
     return eq("the record preimage", JSON.stringify(preimage), JSON.stringify(str("V13_record_preimage_jcs"))) ?? eq("record id", toHex(await adapter.sha256(utf8(preimage))), str("V13_record_id"));
   });
   const byFrame = /* @__PURE__ */ new Map();
-  await check("V14_records", async () => {
+  await check2("V14_records", async () => {
     const recs = get2("V14_records");
     if (!Array.isArray(recs)) return "not an array";
     for (let k = 0; k < recs.length; k++) {
@@ -4344,7 +5178,7 @@ async function checkVectors(file, adapter) {
     }
     return null;
   });
-  await check("V14_records_roots", async () => {
+  await check2("V14_records_roots", async () => {
     const roots = strList("V14_records_roots");
     if (get2("V14_frames") !== roots.length) return "V14_frames is not the number of roots";
     if (byFrame.size === 0) return "V14 leaves unavailable";
@@ -4354,13 +5188,13 @@ async function checkVectors(file, adapter) {
     }
     return null;
   });
-  await check("V15_settings_hash", async () => {
+  await check2("V15_settings_hash", async () => {
     const settingsJcs = str("V15_settings_jcs");
     return canonicalProblem(settingsJcs, "V15_settings_jcs") ?? eq("settings hash", await H(SETTINGS_DOMAIN, utf8(settingsJcs)), str("V15_settings_hash"));
   });
-  await check("V15_settings_hash_empty", async () => eq("settings hash of {}", await H(SETTINGS_DOMAIN, utf8("{}")), str("V15_settings_hash_empty")));
-  await check("V8_settings_hash_empty", async () => eq("settings hash of {}", await H(SETTINGS_DOMAIN, utf8("{}")), str("V8_settings_hash_empty")));
-  await check("V16_git_document_id", async () => {
+  await check2("V15_settings_hash_empty", async () => eq("settings hash of {}", await H(SETTINGS_DOMAIN, utf8("{}")), str("V15_settings_hash_empty")));
+  await check2("V8_settings_hash_empty", async () => eq("settings hash of {}", await H(SETTINGS_DOMAIN, utf8("{}")), str("V8_settings_hash_empty")));
+  await check2("V16_git_document_id", async () => {
     const identity = get2("V16_git_identity");
     if (!isObject(identity)) return "V16_git_identity is not an object";
     const bytes = utf8(str("V16_git_document_text"));
@@ -4369,25 +5203,25 @@ async function checkVectors(file, adapter) {
     return eq("raw_sha256 of the text", toHex(await adapter.sha256(bytes)), s("raw_sha256")) ?? eq("size_bytes", String(bytes.length), s("size_bytes")) ?? eq("the identity preimage", JSON.stringify(preimage), JSON.stringify(str("V16_git_id_preimage_jcs"))) ?? eq("doc_id", await gitDocumentId(adapter, s("repo"), s("commit"), s("path"), s("raw_sha256")), str("V16_git_document_id"));
   });
   const covered = new Set(out.map((o) => o.name));
-  for (const name of [...vectors.keys()].sort()) {
-    if (used.has(name) || covered.has(name) || INPUTS.has(name)) continue;
-    if (NOT_RECOMPUTED.test(name)) out.push({ name, status: "SKIP", detail: NOT_RECOMPUTED_REASON });
-    else out.push({ name, status: "SKIP", detail: "not known to this verifier" });
+  for (const name2 of [...vectors.keys()].sort()) {
+    if (used.has(name2) || covered.has(name2) || INPUTS.has(name2)) continue;
+    if (NOT_RECOMPUTED.test(name2)) out.push({ name: name2, status: "SKIP", detail: NOT_RECOMPUTED_REASON });
+    else out.push({ name: name2, status: "SKIP", detail: "not known to this verifier" });
   }
   return out;
 }
 var VectorShapeError = class extends Error {
 };
-function parseObject(text) {
-  const r = parseJson(text);
+function parseObject(text2) {
+  const r = parseJson(text2);
   if (!r.ok || !isObject(r.value)) throw new VectorShapeError("not a JSON object: " + (r.ok ? "" : r.error));
   return r.value;
 }
-function canonicalProblem(text, what) {
-  const r = parseJson(text);
+function canonicalProblem(text2, what) {
+  const r = parseJson(text2);
   if (!r.ok) return `${what} is not JSON: ${r.error}`;
   if (r.badNumber) return `${what} has a number outside the journal's integer range`;
-  return jcs(r.value) === text ? null : `${what} is not canonical`;
+  return jcs(r.value) === text2 ? null : `${what} is not canonical`;
 }
 async function loadFrame(adapter, line, what) {
   const c = canonicalProblem(line, what);
@@ -4471,18 +5305,18 @@ var Failed2 = class extends Error {
 var fail2 = (code, detail) => {
   throw new Failed2(code, detail);
 };
-async function witnessKeyId(adapter, name, publicKey) {
-  const digest = await adapter.sha256(concatBytes([utf8(name), new Uint8Array([10, COSIGNATURE_ALG]), publicKey]));
+async function witnessKeyId(adapter, name2, publicKey) {
+  const digest = await adapter.sha256(concatBytes([utf8(name2), new Uint8Array([10, COSIGNATURE_ALG]), publicKey]));
   return digest.subarray(0, 4);
 }
 async function parseWitnessKey(adapter, vkey) {
   const a = vkey.indexOf("+");
   const b = a < 0 ? -1 : vkey.indexOf("+", a + 1);
   if (a < 0 || b < 0) return "a verifier key is <name>+<key_id>+<base64(0x04 || key)>";
-  const name = vkey.slice(0, a);
+  const name2 = vkey.slice(0, a);
   const idText = vkey.slice(a + 1, b);
   const keyText = vkey.slice(b + 1);
-  if (!isKeyName(name)) return "the name is empty or has whitespace, a control character or '+'";
+  if (!isKeyName(name2)) return "the name is empty or has whitespace, a control character or '+'";
   if (!/^[0-9a-fA-F]{8}$/.test(idText)) return "the key id is not 8 hex digits";
   const decoded = keyText.length === 44 ? decodeCanonicalBase64(keyText) : null;
   if (decoded === null || decoded.length !== 33) return "the key is not 44 characters of canonical Base64 of 33 bytes";
@@ -4490,11 +5324,11 @@ async function parseWitnessKey(adapter, vkey) {
   const publicKey = decoded.slice(1);
   const problem = publicKeyProblem(publicKey);
   if (problem !== null) return problem;
-  const keyId = await witnessKeyId(adapter, name, publicKey);
+  const keyId = await witnessKeyId(adapter, name2, publicKey);
   if (toHex(keyId) !== idText.toLowerCase()) return "the key id is not SHA-256(name || LF || 0x04 || key)[0..4]";
-  return { name, keyId, publicKey };
+  return { name: name2, keyId, publicKey };
 }
-var mapKey = (name, id) => `${name}
+var mapKey = (name2, id) => `${name2}
 ${toHex(id)}`;
 var sameBytes3 = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 var TWO_53 = 2n ** 53n;
@@ -4600,12 +5434,14 @@ var USAGE = [
   "  yuce-verify journal <file> [--docs <folder>] [--expect-seal <hex>] [--expect-head <hex>]",
   "                             [--quittance <file>]... [--dump-projections <file>]",
   "                             [--max-line-bytes <n>] [--max-depth <n>] [--json] [--quiet]",
+  "  yuce-verify tape <folder> [--blobs <dir>] [--wal <journal> [--expect-checkpoint <file> --key <vkey>]] [--json] [--quiet]",
   "  yuce-verify cut <folder> [--json] [--quiet]",
   "  yuce-verify report <journal> --seal-frame <n> [--docs <folder>] [--check <report>] [--json] [--quiet]",
   "  yuce-verify report <cut folder> [--check <report>] [--json] [--quiet]",
   "  yuce-verify vectors <file.json> [--json] [--quiet]",
   "  yuce-verify consistency <proof.json> [--first-checkpoint <file>] [--second-checkpoint <file>]",
   "                                       [--wal <file>] [--json] [--quiet]",
+  "  yuce-verify proof <receipt.json> --key <verifier-key> [--json] [--quiet]",
   "  yuce-verify witness <checkpoint.txt> [--witness-key <vkey>]... [--witness-keys <file>]",
   "                                       [--quorum <k>] [--expect-origin <origin>] [--expect-size <n>]",
   "                                       [--expect-root <hex>] [--now <unix_sec>] [--max-skew <sec>]",
@@ -4613,9 +5449,11 @@ var USAGE = [
 ].join("\n");
 var UsageError = class extends Error {
 };
-var COMMANDS = ["journal", "vectors", "cut", "report", "consistency", "witness"];
+var COMMANDS = ["proof", "tape", "journal", "vectors", "cut", "report", "consistency", "witness"];
 var VALUE_FLAGS = {
-  journal: /* @__PURE__ */ new Set(["--docs", "--expect-seal", "--expect-head", "--max-line-bytes", "--max-depth", "--quittance", "--dump-projections"]),
+  proof: /* @__PURE__ */ new Set(["--key"]),
+  tape: /* @__PURE__ */ new Set(["--wal", "--expect-checkpoint", "--key", "--blobs"]),
+  journal: /* @__PURE__ */ new Set(["--tape", "--checkpoint", "--witness-key", "--tape-dir", "--docs", "--expect-seal", "--expect-head", "--max-line-bytes", "--max-depth", "--quittance", "--dump-projections"]),
   vectors: /* @__PURE__ */ new Set(),
   cut: /* @__PURE__ */ new Set(),
   report: /* @__PURE__ */ new Set(["--docs", "--seal-frame", "--check"]),
@@ -4642,22 +5480,22 @@ function parseArgs(argv) {
       continue;
     }
     const eqAt = arg.indexOf("=");
-    const name = eqAt < 0 ? arg : arg.slice(0, eqAt);
-    if (VALUE_FLAGS[command].has(name)) {
+    const name2 = eqAt < 0 ? arg : arg.slice(0, eqAt);
+    if (VALUE_FLAGS[command].has(name2)) {
       let value;
       if (eqAt >= 0) value = arg.slice(eqAt + 1);
       else value = rest[++k];
-      if (value === void 0) throw new UsageError(`${name} needs a value`);
-      const list = values.get(name) ?? [];
-      if (list.length > 0 && !REPEATABLE.has(name)) throw new UsageError(`${name} given twice`);
-      list.push(value);
-      values.set(name, list);
-    } else if ((name === "--json" || name === "--quiet") && eqAt < 0) {
-      switches.add(name);
+      if (value === void 0) throw new UsageError(`${name2} needs a value`);
+      const list2 = values.get(name2) ?? [];
+      if (list2.length > 0 && !REPEATABLE.has(name2)) throw new UsageError(`${name2} given twice`);
+      list2.push(value);
+      values.set(name2, list2);
+    } else if ((name2 === "--json" || name2 === "--quiet") && eqAt < 0) {
+      switches.add(name2);
     } else throw new UsageError(`unknown option ${JSON.stringify(arg)}`);
   }
   if (positional.length !== 1) throw new UsageError(`expected exactly one ${command === "cut" ? "folder" : "file"}, got ${positional.length}`);
-  const one = (name) => values.get(name)?.[0];
+  const one = (name2) => values.get(name2)?.[0];
   const parsed = {
     command,
     file: positional[0],
@@ -4687,21 +5525,39 @@ function parseArgs(argv) {
   }
   const sf = one("--seal-frame");
   if (sf !== void 0) parsed.sealFrame = positiveInt("--seal-frame", sf);
-  const check = one("--check");
-  if (check !== void 0) {
-    if (check === "") throw new UsageError("--check needs a file");
-    parsed.check = check;
+  const check2 = one("--check");
+  if (check2 !== void 0) {
+    if (check2 === "") throw new UsageError("--check needs a file");
+    parsed.check = check2;
   }
   for (const [flag, key] of [
     ["--first-checkpoint", "firstCheckpoint"],
     ["--second-checkpoint", "secondCheckpoint"],
     ["--wal", "wal"],
+    ["--tape-dir", "tapeDir"],
+    ["--blobs", "blobs"],
+    ["--expect-checkpoint", "checkpoint"],
+    ["--key", "key"],
     ["--witness-keys", "witnessKeysFile"]
   ]) {
     const v = one(flag);
     if (v === void 0) continue;
     if (v === "") throw new UsageError(`${flag} needs a file`);
     parsed[key] = v;
+  }
+  if (command === "journal") {
+    const tape = one("--tape"), cp = one("--checkpoint");
+    if (tape !== void 0) {
+      const sep = tape.indexOf("=");
+      if (sep < 1 || sep === tape.length - 1 || parsed.tapeDir) throw new UsageError("give --tape <id>=<file> or --tape-dir <folder>");
+      parsed.tapeId = tape.slice(0, sep);
+      parsed.tapeDir = tape.slice(sep + 1);
+    }
+    if (cp !== void 0 || parsed.witnessKeys.length) {
+      if (!cp || parsed.witnessKeys.length !== 1) throw new UsageError("give --checkpoint and one --witness-key");
+      parsed.checkpoint = cp;
+      parsed.key = parsed.witnessKeys[0];
+    }
   }
   const quorum = one("--quorum");
   if (quorum !== void 0) parsed.quorum = nonNegativeInt("--quorum", quorum);
@@ -4717,20 +5573,20 @@ function parseArgs(argv) {
   if (skew !== void 0) parsed.maxSkew = nonNegativeInt("--max-skew", skew);
   return parsed;
 }
-function nonNegativeInt(name, value) {
+function nonNegativeInt(name2, value) {
   if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value))) {
-    throw new UsageError(`${name} must be an integer from 0 to 2^53-1`);
+    throw new UsageError(`${name2} must be an integer from 0 to 2^53-1`);
   }
   return Number(value);
 }
-function hashArg(name, value) {
+function hashArg(name2, value) {
   const v = value.toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(v)) throw new UsageError(`${name} must be 64 hex characters`);
+  if (!/^[0-9a-f]{64}$/.test(v)) throw new UsageError(`${name2} must be 64 hex characters`);
   return v;
 }
-function positiveInt(name, value) {
+function positiveInt(name2, value) {
   if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value))) {
-    throw new UsageError(`${name} must be a positive integer`);
+    throw new UsageError(`${name2} must be a positive integer`);
   }
   return Number(value);
 }
@@ -4738,11 +5594,11 @@ var InputError = class extends Error {
 };
 async function runCli(argv, io, adapter, ed) {
   const quiet = argv.includes("--quiet");
-  const say = (text) => {
-    if (!quiet) io.stdout(text + "\n");
+  const say = (text2) => {
+    if (!quiet) io.stdout(text2 + "\n");
   };
-  const complain = (text) => {
-    if (!quiet) io.stderr(`yuce-verify: ${text}
+  const complain = (text2) => {
+    if (!quiet) io.stderr(`yuce-verify: ${text2}
 `);
   };
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help")) {
@@ -4759,6 +5615,19 @@ ${USAGE}`);
     return EXIT.usage;
   }
   try {
+    if (args.command === "proof") {
+      if (!args.key) throw new InputError("proof requires an independent --key");
+      const bytes = await read(io, args.file);
+      try {
+        const result = await verifyReceipt(adapter, bytes, args.key);
+        say(args.json ? jcs(fromPlain(result)) : result.verdict);
+        return EXIT.pass;
+      } catch {
+        say(args.json ? '{"verdict":"PROOF_INVALID"}' : "PROOF_INVALID");
+        return 1;
+      }
+    }
+    if (args.command === "tape") return await runTape(args, io, adapter, say);
     if (args.command === "vectors") return await runVectors(args, io, adapter, say, complain);
     if (args.command === "cut") return await runCut(args, io, adapter, say);
     if (args.command === "report") return await runReport(args, io, adapter, say, complain, quiet);
@@ -4773,31 +5642,49 @@ ${USAGE}`);
     throw e;
   }
 }
-var read = async (io, path, what = path) => {
+var read = async (io, path2, what = path2) => {
   try {
-    return await io.readFile(path);
+    return await io.readFile(path2);
   } catch (e) {
     throw new InputError(`cannot read ${what}: ${e.message}`);
   }
 };
-var readDocs = async (io, path) => {
+var readDocs = async (io, path2) => {
   try {
-    return await io.readDocs(path);
+    return await io.readDocs(path2);
   } catch (e) {
-    throw new InputError(`cannot read the documents folder ${path}: ${e.message}`);
+    throw new InputError(`cannot read the documents folder ${path2}: ${e.message}`);
   }
 };
 async function runJournal(args, io, adapter, say) {
   const documents = args.docs === void 0 ? void 0 : await readDocs(io, args.docs);
   const quittances = [];
   for (const q of args.quittances) quittances.push({ file: q, bytes: await read(io, q) });
+  const failTape = (level, error, prior) => {
+    const code = error.message;
+    const failure = { ...prior, verdict: "FAIL", first_failure: { level, code } };
+    say(args.json ? jcs(fromPlain(failure)) : `FAIL at ${level}: ${code}.`);
+    return EXIT.fail;
+  };
   const points = [];
   let report;
   try {
     const source = await io.openJournal(args.file);
+    let tapeJournal;
+    if (args.tapeDir) {
+      try {
+        const tape = await readTape(adapter, args.tapeDir, (p) => io.readFile(p));
+        if (args.tapeId !== void 0 && tape.run !== args.tapeId) throw new Error("TAPE_WRONG_RUN");
+        tapeJournal = new TapeJournal(adapter, tape);
+      } catch (e) {
+        return failTape("L1", e);
+      }
+    }
+    if (args.checkpoint && !tapeJournal) tapeJournal = new TapeJournal(adapter);
     report = await verifyJournal(
       source,
       {
+        ...tapeJournal ? { tapeJournal } : {},
         expectSeal: args.expectSeal,
         expectHead: args.expectHead,
         maxLineBytes: args.maxLineBytes,
@@ -4808,6 +5695,15 @@ async function runJournal(args, io, adapter, say) {
       },
       adapter
     );
+    if (tapeJournal && report.verdict === "PASS") {
+      try {
+        await tapeJournal.finish(args.checkpoint ? await io.readFile(args.checkpoint) : void 0, args.key);
+      } catch (e) {
+        return failTape(tapeJournal.level, e, report);
+      }
+      Object.assign(report, { excerpts: tapeJournal.excerpts, checkpoint_verified: !!args.key });
+      if (!args.key) report.not_verified.push("external_checkpoint");
+    }
   } catch (e) {
     if (e instanceof ReadError || isNodeFsError(e)) throw new InputError(`cannot read ${args.file}: ${e.message}`);
     throw e;
@@ -4876,11 +5772,11 @@ async function runReport(args, io, adapter, say, complain, quiet) {
     return EXIT.pass;
   }
   const computed = out;
-  const check = await checkReportText(given, computed.text, () => computed.value, adapter);
-  if (args.json) say(jcs(fromPlain(check)));
-  else if (check.verdict === "PASS") say("Report PASS: the given report equals the report recomputed from the journals.");
-  else say(`Report FAIL: ${check.code}${check.path === null ? "" : ` at ${check.path}`}.`);
-  return check.verdict === "PASS" ? EXIT.pass : EXIT.fail;
+  const check2 = await checkReportText(given, computed.text, () => computed.value, adapter);
+  if (args.json) say(jcs(fromPlain(check2)));
+  else if (check2.verdict === "PASS") say("Report PASS: the given report equals the report recomputed from the journals.");
+  else say(`Report FAIL: ${check2.code}${check2.path === null ? "" : ` at ${check2.path}`}.`);
+  return check2.verdict === "PASS" ? EXIT.pass : EXIT.fail;
 }
 async function runConsistency(args, io, adapter, say) {
   const proof = await read(io, args.file);
@@ -4891,21 +5787,21 @@ async function runConsistency(args, io, adapter, say) {
   say(args.json ? jcs(fromPlain(report)) : consistencyHumanLine(report));
   return report.verdict === "PASS" ? EXIT.pass : EXIT.fail;
 }
-function witnessKeysOf(text) {
-  return text.split("\n").map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, "")).filter((l) => l !== "" && !l.startsWith("#"));
+function witnessKeysOf(text2) {
+  return text2.split("\n").map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, "")).filter((l) => l !== "" && !l.startsWith("#"));
 }
 async function runWitness(args, io, adapter, ed, say, complain) {
   const note = await read(io, args.file);
   const witnesses = [...args.witnessKeys];
   if (args.witnessKeysFile !== void 0) {
     const bytes = await read(io, args.witnessKeysFile);
-    let text;
+    let text2;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      text2 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
       throw new InputError(`${args.witnessKeysFile} is not UTF-8`);
     }
-    witnesses.push(...witnessKeysOf(text));
+    witnesses.push(...witnessKeysOf(text2));
   }
   const expect = { origin: args.expectOrigin, size: args.expectSize, root: args.expectRoot };
   const out = await verifyWitness({ note, witnesses, quorum: args.quorum, expect, now: args.now, maxSkew: args.maxSkew }, adapter, ed);
@@ -4918,14 +5814,14 @@ ${USAGE}`);
   return out.report.verdict === "PASS" ? EXIT.pass : EXIT.fail;
 }
 async function runVectors(args, io, adapter, say, complain) {
-  let text;
+  let text2;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(await io.readFile(args.file));
+    text2 = new TextDecoder("utf-8", { fatal: true }).decode(await io.readFile(args.file));
   } catch (e) {
     complain(`cannot read ${args.file}: ${e.message}`);
     return EXIT.usage;
   }
-  const parsed = parseJson(text);
+  const parsed = parseJson(text2);
   if (!parsed.ok) {
     complain(`${args.file} is not JSON: ${parsed.error}`);
     return EXIT.usage;
@@ -4961,6 +5857,50 @@ async function runVectors(args, io, adapter, say, complain) {
 function isNodeFsError(e) {
   return e instanceof Error && typeof e.code === "string" && "syscall" in e;
 }
+async function runTape(args, io, adapter, say) {
+  if (!!args.key !== !!args.checkpoint || args.key && !args.wal) {
+    throw new InputError("--expect-checkpoint and --key require one another and --wal");
+  }
+  const levels = { L1: { result: "NOT_CHECKED" }, L2: { result: "NOT_CHECKED" }, L3: { result: "NOT_CHECKED" } };
+  const not_verified = ["host_storage_erasure"];
+  let level = "L1";
+  let journal;
+  try {
+    const tape = await readTape(adapter, args.file, (path2) => io.readFile(path2), args.blobs);
+    const folder = /(^|[\\/])tape\.jsonl$/.test(args.file) ? args.file.slice(0, -10) || "." : args.file;
+    const names = await io.quarantineNames?.(folder);
+    levels.L1 = {
+      result: "PASS",
+      events: tape.events.length,
+      tape_root: tape.roots.at(-1),
+      scrubbed_blobs: tape.missing,
+      absent_blob_events: tape.missing,
+      ...names ? { quarantined_uncommitted_blobs: names } : {}
+    };
+    if (args.wal) {
+      level = "L2";
+      journal = new TapeJournal(adapter, tape);
+      const report = await verifyJournal(await io.openJournal(args.wal), { tapeJournal: journal }, adapter);
+      if (report.verdict !== "PASS") throw new Error(report.first_failure?.code ?? "TAPE_WAL_FAILED");
+      await journal.finish(args.checkpoint ? await io.readFile(args.checkpoint) : void 0, args.key);
+      levels.L2 = { result: "PASS", checkpoint_verified: !!args.key };
+      levels.L3 = { result: "PASS", excerpts: journal.excerpts };
+      if (journal.excerpts.some((e) => e.bundle_bytes === "absent_from_bundle")) not_verified.push("absent_excerpt_payloads");
+    } else not_verified.push("journal_anchors", "excerpt_proofs");
+    if (!args.key) not_verified.push("external_checkpoint");
+    say(args.json ? jcs(fromPlain({ verdict: "PASS", levels, not_verified })) : "PASS. Tape events checked: " + tape.events.length);
+    return EXIT.pass;
+  } catch (e) {
+    if (journal?.failure) {
+      level = journal.level;
+      if (level === "L3") levels.L2 = { result: "NOT_CHECKED" };
+    }
+    const code = e.message;
+    levels[level] = { result: "FAIL", code };
+    say(args.json ? jcs(fromPlain({ verdict: "FAIL", levels, not_verified, first_failure: { level, code } })) : "FAIL " + level + " " + code);
+    return EXIT.fail;
+  }
+}
 
 // src/index.ts
 async function nodeMain(proc2) {
@@ -4971,14 +5911,23 @@ async function nodeMain(proc2) {
     {
       stdout: (t) => void proc2.stdout.write(t),
       stderr: (t) => void proc2.stderr.write(t),
-      readFile: async (path) => fs.promises.readFile(path),
-      openJournal: async (path) => {
-        const st = await fs.promises.stat(path);
-        if (!st.isFile()) throw new ReadError("not a regular file");
-        return fs.createReadStream(path, { highWaterMark: 1 << 16 });
+      readFile: async (path2) => fs.promises.readFile(path2),
+      quarantineNames: async (folder) => {
+        try {
+          const entries = await fs.promises.readdir(folder + "/quarantine", { withFileTypes: true });
+          return entries.filter((e) => e.isFile() && /^\d+\.uncommitted-[0-9a-f]{64}\.blob$/.test(e.name)).map((e) => e.name).sort();
+        } catch (e) {
+          if (e.code === "ENOENT") return [];
+          throw e;
+        }
       },
-      readDocs: async (path) => {
-        const st = await fs.promises.stat(path);
+      openJournal: async (path2) => {
+        const st = await fs.promises.stat(path2);
+        if (!st.isFile()) throw new ReadError("not a regular file");
+        return fs.createReadStream(path2, { highWaterMark: 1 << 16 });
+      },
+      readDocs: async (path2) => {
+        const st = await fs.promises.stat(path2);
         if (!st.isDirectory()) throw new ReadError("not a folder");
         const out = [];
         const walk = async (dir) => {
@@ -4990,10 +5939,10 @@ async function nodeMain(proc2) {
             else if (e.isFile()) out.push(await fs.promises.readFile(full));
           }
         };
-        await walk(path);
+        await walk(path2);
         return out;
       },
-      writeFile: async (path, text) => fs.promises.writeFile(path, text)
+      writeFile: async (path2, text2) => fs.promises.writeFile(path2, text2)
     },
     adapter
   );

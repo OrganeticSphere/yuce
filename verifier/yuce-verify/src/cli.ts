@@ -14,6 +14,8 @@
 //                                        [--json] [--quiet]
 // (consistency and witness: SPEC_SEAL_CONSISTENCY_AND_WITNESS_v1, section 7.2)
 
+import { verifyReceipt } from "./inclusion.ts";
+import { readTape, TapeJournal } from "./tape.ts";
 import { consistencyHumanLine, verifyConsistency } from "./consistency.ts";
 import type { CutBundle } from "./cut.ts";
 import { checkManifest, cutHumanLine, parseManifest, verifyCut } from "./cut.ts";
@@ -24,7 +26,7 @@ import { fromPlain, jcs, parseJson } from "./json.ts";
 import type { Plain } from "./json.ts";
 import type { ObsOutcome } from "./obs.ts";
 import { checkReportText, observationReportForCut, observationReportForJournal } from "./obs.ts";
-import { EXIT, exitCodeFor, humanLine, reportToJcs } from "./report.ts";
+import { EXIT, exitCodeFor, humanLine, reportToJcs, type Report } from "./report.ts";
 import { checkVectors } from "./vectors.ts";
 import type { ByteSource, ProjectionPoint } from "./verify.ts";
 import { ReadError, verifyJournal } from "./verify.ts";
@@ -35,6 +37,7 @@ export interface CliIo {
   stderr(text: string): void;
   /** Whole file (the vectors file, a quittance, a cut's files, a report). */
   readFile(path: string): Promise<Uint8Array>;
+  quarantineNames?(folder: string): Promise<string[]>;
   /** Streaming read of a journal. May throw; errors become exit code 2. */
   openJournal(path: string): Promise<ByteSource>;
   /** Every regular file of a folder and its subfolders (`--docs`). May throw; errors become exit code 2. */
@@ -48,12 +51,14 @@ export const USAGE = [
   "  yuce-verify journal <file> [--docs <folder>] [--expect-seal <hex>] [--expect-head <hex>]",
   "                             [--quittance <file>]... [--dump-projections <file>]",
   "                             [--max-line-bytes <n>] [--max-depth <n>] [--json] [--quiet]",
+  "  yuce-verify tape <folder> [--blobs <dir>] [--wal <journal> [--expect-checkpoint <file> --key <vkey>]] [--json] [--quiet]",
   "  yuce-verify cut <folder> [--json] [--quiet]",
   "  yuce-verify report <journal> --seal-frame <n> [--docs <folder>] [--check <report>] [--json] [--quiet]",
   "  yuce-verify report <cut folder> [--check <report>] [--json] [--quiet]",
   "  yuce-verify vectors <file.json> [--json] [--quiet]",
   "  yuce-verify consistency <proof.json> [--first-checkpoint <file>] [--second-checkpoint <file>]",
   "                                       [--wal <file>] [--json] [--quiet]",
+  "  yuce-verify proof <receipt.json> --key <verifier-key> [--json] [--quiet]",
   "  yuce-verify witness <checkpoint.txt> [--witness-key <vkey>]... [--witness-keys <file>]",
   "                                       [--quorum <k>] [--expect-origin <origin>] [--expect-size <n>]",
   "                                       [--expect-root <hex>] [--now <unix_sec>] [--max-skew <sec>]",
@@ -62,13 +67,18 @@ export const USAGE = [
 
 class UsageError extends Error {}
 
-type Command = "journal" | "vectors" | "cut" | "report" | "consistency" | "witness";
-const COMMANDS: readonly string[] = ["journal", "vectors", "cut", "report", "consistency", "witness"];
+type Command = "proof" | "tape" | "journal" | "vectors" | "cut" | "report" | "consistency" | "witness";
+const COMMANDS: readonly string[] = ["proof", "tape", "journal", "vectors", "cut", "report", "consistency", "witness"];
 
 interface ParsedArgs {
   command: Command;
   file: string;
   docs?: string;
+  tapeDir?: string;
+  tapeId?: string;
+  blobs?: string;
+  checkpoint?: string;
+  key?: string;
   expectSeal?: string;
   expectHead?: string;
   maxLineBytes?: number;
@@ -94,7 +104,9 @@ interface ParsedArgs {
 
 /** The options that take a value, per command; `--quittance` may be repeated. */
 const VALUE_FLAGS: Record<Command, ReadonlySet<string>> = {
-  journal: new Set(["--docs", "--expect-seal", "--expect-head", "--max-line-bytes", "--max-depth", "--quittance", "--dump-projections"]),
+  proof: new Set(["--key"]),
+  tape: new Set(["--wal", "--expect-checkpoint", "--key", "--blobs"]),
+  journal: new Set(["--tape", "--checkpoint", "--witness-key", "--tape-dir", "--docs", "--expect-seal", "--expect-head", "--max-line-bytes", "--max-depth", "--quittance", "--dump-projections"]),
   vectors: new Set(),
   cut: new Set(),
   report: new Set(["--docs", "--seal-frame", "--check"]),
@@ -177,12 +189,30 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     ["--first-checkpoint", "firstCheckpoint"],
     ["--second-checkpoint", "secondCheckpoint"],
     ["--wal", "wal"],
+    ["--tape-dir", "tapeDir"],
+    ["--blobs", "blobs"],
+    ["--expect-checkpoint", "checkpoint"],
+    ["--key", "key"],
     ["--witness-keys", "witnessKeysFile"],
   ] as const) {
     const v = one(flag);
     if (v === undefined) continue;
     if (v === "") throw new UsageError(`${flag} needs a file`);
     parsed[key] = v;
+  }
+  if (command === "journal") {
+    const tape = one("--tape"), cp = one("--checkpoint");
+    if (tape !== undefined) {
+      const sep = tape.indexOf("=");
+      if (sep < 1 || sep === tape.length - 1 || parsed.tapeDir) throw new UsageError("give --tape <id>=<file> or --tape-dir <folder>");
+      parsed.tapeId = tape.slice(0, sep);
+      parsed.tapeDir = tape.slice(sep + 1);
+    }
+    if (cp !== undefined || parsed.witnessKeys.length) {
+      if (!cp || parsed.witnessKeys.length !== 1) throw new UsageError("give --checkpoint and one --witness-key");
+      parsed.checkpoint = cp;
+      parsed.key = parsed.witnessKeys[0]!;
+    }
   }
   const quorum = one("--quorum");
   if (quorum !== undefined) parsed.quorum = nonNegativeInt("--quorum", quorum);
@@ -249,6 +279,19 @@ export async function runCli(argv: readonly string[], io: CliIo, adapter: HashAd
   }
 
   try {
+    if (args.command === "proof") {
+      if (!args.key) throw new InputError("proof requires an independent --key");
+      const bytes = await read(io, args.file);
+      try {
+        const result = await verifyReceipt(adapter, bytes, args.key);
+        say(args.json ? jcs(fromPlain(result)) : result.verdict);
+        return EXIT.pass;
+      } catch {
+        say(args.json ? '{"verdict":"PROOF_INVALID"}' : "PROOF_INVALID");
+        return 1;
+      }
+    }
+    if (args.command === "tape") return await runTape(args, io, adapter, say);
     if (args.command === "vectors") return await runVectors(args, io, adapter, say, complain);
     if (args.command === "cut") return await runCut(args, io, adapter, say);
     if (args.command === "report") return await runReport(args, io, adapter, say, complain, quiet);
@@ -284,13 +327,31 @@ async function runJournal(args: ParsedArgs, io: CliIo, adapter: HashAdapter, say
   const documents = args.docs === undefined ? undefined : await readDocs(io, args.docs);
   const quittances: { file: string; bytes: Uint8Array }[] = [];
   for (const q of args.quittances) quittances.push({ file: q, bytes: await read(io, q) });
+  const failTape = (level: string, error: unknown, prior?: Report) => {
+    const code = (error as Error).message;
+    const failure = { ...prior, verdict: "FAIL", first_failure: { level, code } };
+    say(args.json ? jcs(fromPlain(failure as unknown as Plain)) : `FAIL at ${level}: ${code}.`);
+    return EXIT.fail;
+  };
   const points: ProjectionPoint[] = [];
   let report;
   try {
     const source = await io.openJournal(args.file);
+    let tapeJournal: TapeJournal | undefined;
+    if (args.tapeDir) {
+      try {
+        const tape = await readTape(adapter, args.tapeDir, p => io.readFile(p));
+        if (args.tapeId !== undefined && tape.run !== args.tapeId) throw new Error("TAPE_WRONG_RUN");
+        tapeJournal = new TapeJournal(adapter, tape);
+      } catch (e) {
+        return failTape("L1", e);
+      }
+    }
+    if (args.checkpoint && !tapeJournal) tapeJournal = new TapeJournal(adapter);
     report = await verifyJournal(
       source,
       {
+        ...(tapeJournal ? {tapeJournal} : {}),
         expectSeal: args.expectSeal,
         expectHead: args.expectHead,
         maxLineBytes: args.maxLineBytes,
@@ -301,6 +362,15 @@ async function runJournal(args: ParsedArgs, io: CliIo, adapter: HashAdapter, say
       },
       adapter,
     );
+    if (tapeJournal && report.verdict === "PASS") {
+      try {
+        await tapeJournal.finish(args.checkpoint ? await io.readFile(args.checkpoint) : undefined, args.key);
+      } catch (e) {
+        return failTape(tapeJournal.level, e, report);
+      }
+      Object.assign(report, { excerpts: tapeJournal.excerpts, checkpoint_verified: !!args.key });
+      if (!args.key) report.not_verified.push("external_checkpoint");
+    }
   } catch (e) {
     if (e instanceof ReadError || isNodeFsError(e)) throw new InputError(`cannot read ${args.file}: ${(e as Error).message}`);
     throw e;
@@ -491,4 +561,43 @@ async function runVectors(
 
 function isNodeFsError(e: unknown): boolean {
   return e instanceof Error && typeof (e as { code?: unknown }).code === "string" && "syscall" in e;
+}
+
+async function runTape(args: ParsedArgs, io: CliIo, adapter: HashAdapter, say: (line: string) => void): Promise<number> {
+  if (!!args.key !== !!args.checkpoint || (args.key && !args.wal)) {
+    throw new InputError("--expect-checkpoint and --key require one another and --wal");
+  }
+  const levels: Record<string, Plain> = { L1: {result:"NOT_CHECKED"}, L2: {result:"NOT_CHECKED"}, L3: {result:"NOT_CHECKED"} };
+  const not_verified = ["host_storage_erasure"];
+  let level = "L1";
+  let journal: TapeJournal | undefined;
+  try {
+    const tape = await readTape(adapter, args.file, path => io.readFile(path), args.blobs);
+    const folder = /(^|[\\/])tape\.jsonl$/.test(args.file) ? args.file.slice(0,-10) || "." : args.file;
+    const names = await io.quarantineNames?.(folder);
+    levels.L1 = {result:"PASS", events:tape.events.length, tape_root:tape.roots.at(-1)!, scrubbed_blobs:tape.missing,
+      absent_blob_events:tape.missing, ...(names ? {quarantined_uncommitted_blobs:names} : {})};
+    if (args.wal) {
+      level = "L2";
+      journal = new TapeJournal(adapter, tape);
+      const report = await verifyJournal(await io.openJournal(args.wal), { tapeJournal: journal }, adapter);
+      if (report.verdict !== "PASS") throw new Error(report.first_failure?.code ?? "TAPE_WAL_FAILED");
+      await journal.finish(args.checkpoint ? await io.readFile(args.checkpoint) : undefined, args.key);
+      levels.L2 = {result:"PASS", checkpoint_verified: !!args.key};
+      levels.L3 = {result:"PASS", excerpts: journal.excerpts};
+      if (journal.excerpts.some(e => e.bundle_bytes === "absent_from_bundle")) not_verified.push("absent_excerpt_payloads");
+    } else not_verified.push("journal_anchors", "excerpt_proofs");
+    if (!args.key) not_verified.push("external_checkpoint");
+    say(args.json ? jcs(fromPlain({verdict:"PASS", levels, not_verified})) : "PASS. Tape events checked: " + tape.events.length);
+    return EXIT.pass;
+  } catch (e) {
+    if (journal?.failure) {
+      level = journal.level;
+      if (level === "L3") levels.L2 = {result:"NOT_CHECKED"};
+    }
+    const code = (e as Error).message;
+    levels[level] = {result:"FAIL", code};
+    say(args.json ? jcs(fromPlain({verdict:"FAIL", levels, not_verified, first_failure:{level,code}})) : "FAIL " + level + " " + code);
+    return EXIT.fail;
+  }
 }

@@ -56,7 +56,7 @@ test("journal --json: the report is JCS, deterministic, without paths", () => {
   assert.ok(!text.includes(".wal") && !text.includes("inputs") && !text.includes("\\"));
   const report = JSON.parse(text);
   assert.deepEqual(Object.keys(report).sort(), ["anchor", "cascade", "computed", "first_failure", "input", "levels", "not_verified", "quittances", "verdict", "verifier"]);
-  assert.deepEqual(report.verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/10", version: "0.3.4" });
+  assert.deepEqual(report.verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/10", version: "0.3.5" });
   // amendment 6: without documents J3 does not run, so neither does J4a
   assert.deepEqual(report.levels.J4a, { result: "NOT_RUN", reason: "J3 not run" });
   assert.equal(report.cascade, null);

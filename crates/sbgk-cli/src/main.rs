@@ -41,6 +41,7 @@ mod docs_input;
 mod mcp;
 #[path = "one_command.rs"]
 mod one_command;
+mod submission;
 
 // ------------------------------------------------------------------ allocation accounting
 
@@ -111,12 +112,17 @@ const SWITCHES: &[&str] = &[
     "summary-companions",
     "concept-functions",
     "self-contained",
+    "require-uncited",
     "with-status",
     "rebuild",
     "check",
     "empty-start",
     "exclude-on-failure",
     "include-withdrawn-text",
+    "excerpt-all-tools",
+    "external-excerpt-bytes",
+    "recover-unclean",
+    "no-recover-unclean",
 ];
 
 /// The flags each command reads. `parse_args` takes any `--name value`, so a typo such as `--expct` or `--allow-tool` would
@@ -185,6 +191,9 @@ const AUDIT_SERVE_FLAGS: &[&str] = &[
     "section-bytes",
     "select",
     "settings",
+    "scribe-pubkey",
+    "tape-dir",
+    "external-excerpt-bytes",
     "signing-key",
     "stale-suspect",
     "subjects",
@@ -219,14 +228,37 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         "apply" => &["continue-on-error", "oracle", "out", "pretty", "stream", "timings", "track-roots"],
         "serve" => &["ack", "targets", "wal-path"],
         "mcp-serve" => &["allow-remote", "listen", "max-connections", "max-message-bytes", "targets", "token", "wal-path"],
-        "mcp-bridge" => &["agent-id", "allow-shutdown", "allow-tools", "connect", "connect-timeout-ms", "tier", "token"],
+        "mcp-bridge" => &[
+            "agent-id",
+            "allow-shutdown",
+            "allow-tools",
+            "connect",
+            "connect-timeout-ms",
+            "tier",
+            "token",
+            "gate-cmd",
+            "gate-tools",
+            "gate-timeout-ms",
+            "anchor-every",
+            "excerpt-tools",
+            "excerpt-all-tools",
+            "recover-unclean",
+            "no-recover-unclean",
+            "tape-dir",
+            "run-id",
+            "scribe-token",
+            "scribe-key",
+            "audit-connect",
+        ],
+        "tape-scrub" => &["tape-dir", "tape", "seq", "payload-sha256", "wal", "require-uncited"],
         "mcp" => &["about", "ask", "docs", "max-result-chars", "owner-tools", "questions", "run-id", "select", "wal"],
         "audit-snapshot" => audit_snapshot::FLAGS,
+        "bundle" => &["wal", "tape-dir", "out"],
         "audit-serve" => AUDIT_SERVE_FLAGS,
         "audit-verify" => &["anchored-at", "at-end", "checkpoint", "expect", "key", "trusted-keys", "wal"],
         "keygen" => &["name", "out"],
         "audit-sign" => &["out", "signing-key", "wal"],
-        "audit-proof" => &["checkpoint", "out", "record", "seal", "self-contained", "wal", "with-status"],
+        "audit-proof" => &["proof-mode", "checkpoint", "out", "record", "seal", "self-contained", "tape-dir", "wal", "with-status"],
         "audit-proof-verify" => &["anchored-at", "expect-seal", "key", "proof", "trusted-keys"],
         "audit-consistency" => &["from-seal", "out", "to-seal", "wal"],
         "audit-consistency-verify" => &["first-checkpoint", "proof", "second-checkpoint", "wal"],
@@ -240,6 +272,8 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         "audit-observation" => &["bundle", "cut", "docs", "out", "seal", "wal"],
         "audit-watch" | "watch" => &["docs", "every-ms", "listen", "note", "wal"],
         "audit-read" => &[
+            "actor",
+            "submission-id",
             "doc-id",
             "end",
             "epoch",
@@ -260,6 +294,7 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         ],
         "audit-stream" => &[
             "actor",
+            "submission-id",
             "base-ontology",
             "doc-id",
             "exact-quote",
@@ -277,6 +312,8 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
             "sources",
             "steps",
             "sync",
+            "tape-dir",
+            "tape-proof",
             "task",
             "wal",
         ],
@@ -1119,8 +1156,12 @@ Audit server for a team of agents:
                 reason, a code such as ALL_ANSWERS_REFUSED): the attempt is counted and the journal keeps that reason.
                 --exclude-on-failure (off by default) leaves a reader of a ring out until the next shift after such a
                 report, as after a timeout; it is a setting of the server process, not of the journal.
+                --scribe-pubkey <vkey[,vkey...]> opts into rules 6, --external-excerpt-bytes keeps excerpt payloads outside the journal
+  tape-scrub    --tape-dir <dir> (--seq <n[,n...]> or --payload-sha256 <hex>) [--wal <journal>] [--require-uncited]
   mcp-bridge    joins one MCP client (stdio) to a running audit-serve as one agent: --connect <addr> --agent-id <id>
                 --allow-tools <list>; the token comes from SBGK_MCP_TOKEN
+                --tape-dir <dir> --run-id <id> [--audit-connect <addr> --scribe-key <file> --excerpt-all-tools]
+                SBGK_SCRIBE_TOKEN authenticates the scribe. --gate-cmd <command> [--gate-tools <names>] [--gate-timeout-ms <n>]
   audit-verify  replays a recorded audit journal without a model: --wal <run.wal> [--expect <receipt.json> [--at-end]]; prints the
                 audit, engine and session roots, exit 1 if the journal is refused or the receipt names no state of it; `not_checked`
                 says what no check covers (without --checkpoint: a journal cut back to an earlier frame boundary verifies too)
@@ -1129,7 +1170,7 @@ Audit server for a team of agents:
                 (default folder <run.wal>.checkpoints); audit-verify --checkpoint <file> [--trusted-keys <file>] [--key <verifier>]
                 [--anchored-at YYYY-MM-DD] checks one with the journal; audit-serve --signing-key <file> signs every new seal
   audit-proof   a quittance of one record and all it rests on, down to its quotes, under the signed checkpoint of a seal:
-                --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--self-contained] [--with-status] [--out <file>]
+                --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--proof-mode self-contained|inclusion-only] [--self-contained] [--tape-dir <dir>] [--with-status] [--out <file>]
   audit-proof-verify  checks a quittance alone, without the journal: --proof <file> [--trusted-keys <file>] [--key <verifier>]
                 [--expect-seal <seal hash>] [--anchored-at YYYY-MM-DD]; exit 1 if refused
   audit-consistency  builds an RFC 6962 / RFC 9162 consistency proof (yuce-consistency/1) between two seals of a journal:
@@ -1151,10 +1192,13 @@ Audit server for a team of agents:
   audit-watch   (also: watch) YuCe Live, the page of a journal while a server writes it, on this computer: --wal <run.wal>
                 [--listen 127.0.0.1:7117] [--docs <folder>] [--note <text>]; reads the journal alone, from its start once and then
                 only the frames written since, each checked as audit-verify checks it; prints the address and runs until stopped
+  bundle        --wal <run.wal> --tape-dir <dir> --out <new directory> (local verified copy, never seals the input)
   audit-snapshot --wal <run.wal> [--target <id>]... [--expect-run-id <id>] [--expect-wal-head <64 lower hex>]
+                [--expect-tape-roots <id>=<root>[,<id>=<root>...]] [--tape-dir <local payload store>]
                  [--max-records <n>] [--max-bytes <n>]  one verified journal snapshot, full or targeted. Withdrawn observations stay masked.
                  Before acting, recheck the run and head with --expect-run-id and --expect-wal-head.
   audit-read    the reading tools over a recorded journal, checked first as audit-verify checks it: audit-read <tool> --wal <run.wal>;
+                submission-status <run.wal> --actor <actor> --submission-id <id> reads the original result and the current head;
                 tools: status, dependents (--record <id> or --doc-id <id> [--start --end]), active-claims [--doc-id], diff --from <n>
                 [--to <n>], record --record <id> [--expect-run-id <id>] [--expect-wal-head <hex>] [--include-withdrawn-text] (withdrawn observe text is redacted by default; the journal is not erased), fallen [--since <n>] (what fell, and on what it stood), withdrawn-anchor (standing claims naming a hash, version, number, code or path only withdrawn text held), coverage [--doc-id]
                 [--unit-status <status>] (what each list item, paragraph and table row came to, and the packs of the gap pass);
@@ -1163,8 +1207,8 @@ Audit server for a team of agents:
                 its object), keys [--required <file of keys>] (every key, the value conflicts and the required keys no claim
                 says), checkpoint [--epoch <n>] (a context checkpoint as it reads now: only its records that are still active)
   audit-stream  a journal that takes its sources as they come, one step at a time or in a single batch without a server:
-                audit-stream <step> --wal <run.wal> [--actor <id>]; steps: start --run-id <id> (a genesis without a document),
-                put --doc-id <id> --file <file> (a source, or a new version of one), submit --task <id> --lines <file>
+                audit-stream <step> --wal <run.wal> [--actor <id>] [--tape-dir <dir>]; steps: start --run-id <id> (a genesis without a document),
+                put --doc-id <id> --file <file> (a source, or a new version of one), submit --task <id> --lines <file> [--submission-id <id>]
                 (records over the sources the lines quote), checkpoint [--records <file>] [--sources <a,b>] [--raw-context <doc>]
                 [--manifest <file>] (a context checkpoint of records active now; without --records every claim active now),
                 withdraw --reason-source-id <doc> with --record <id> or --doc-id <id> --exact-quote <text> (or --file)
@@ -1257,7 +1301,7 @@ pub fn main() {
         if let Some(unknown) = given.into_iter().find(|f| !known.contains(f)) {
             fail(&format!("unknown flag --{unknown} for {cmd}: sbgk --help lists the commands"));
         }
-        let takes = positional_args(&cmd);
+        let takes = if cmd == "audit-read" && a.pos.first().is_some_and(|s| s == "submission-status") { 2 } else { positional_args(&cmd) };
         let stray = a.pos.iter().find(|p| p.starts_with(['-', '\u{2013}', '\u{2014}'])).or(a.pos.get(takes));
         if let Some(stray) = stray {
             fail(&format!("unexpected argument {stray} for {cmd}: sbgk --help lists the commands"));
@@ -1274,9 +1318,52 @@ pub fn main() {
             mcp::cmd_mcp_serve(&a);
             return;
         }
-        "mcp-bridge" => {
-            bridge::cmd_mcp_bridge(&a);
+        "bundle" => {
+            if !a.duplicates.is_empty() || !a.sw.is_empty() {
+                fail("bundle expects exactly one --wal, --tape-dir and --out");
+            }
+            let path = |k: &str| std::path::Path::new(a.get(k).filter(|v| !v.is_empty()).unwrap_or_else(|| fail(&format!("give --{k}"))));
+            match sbgk_core::audit::bundle::export(path("wal"), path("tape-dir"), path("out")) {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    println!("{}", json!({"status":"error","code":error.code(),"error":{"code":error.code()}}));
+                    std::process::exit(error.exit_code())
+                }
+            }
+        }
+        "tape-scrub" => {
+            let dir = match (a.get("tape-dir"), a.get("tape")) {
+                (Some(s), None) | (None, Some(s)) => std::path::Path::new(s),
+                _ => fail("give one --tape-dir"),
+            };
+            let seqs = match (a.get("seq"), a.get("payload-sha256")) {
+                (Some(list), None) => {
+                    list.split(',').map(|s| s.parse::<u64>().unwrap_or_else(|_| fail("--seq expects comma-separated sequence numbers"))).collect::<Vec<_>>()
+                }
+                (None, Some(hash)) => {
+                    let h = sbgk_core::hash::from_hex(hash).unwrap_or_else(|| fail("expected a payload SHA-256"));
+                    sbgk_core::audit::tape::read_tape_events(&dir.join("tape.jsonl"))
+                        .unwrap_or_else(|e| fail(&e.message))
+                        .iter()
+                        .filter(|e| e.payload_sha256 == h)
+                        .map(|e| e.tape_seq)
+                        .collect()
+                }
+                _ => fail("give either --seq or --payload-sha256"),
+            };
+            let report =
+                sbgk_core::audit::tape::scrub_with_report(dir, &seqs, a.get("wal").map(std::path::Path::new), a.sw("require-uncited")).unwrap_or_else(|err| {
+                    println!("{}", serde_json::json!({"status":"SCRUB_REFUSED","error":err.to_json()}));
+                    std::process::exit(1)
+                });
+            println!("{report}");
+            if report["code"] == "SCRUB_CITED_EVENT_BLOCKED" {
+                std::process::exit(1);
+            }
             return;
+        }
+        "mcp-bridge" => {
+            std::process::exit(bridge::cmd_mcp_bridge(&a));
         }
         "mcp" => {
             one_command::cmd_mcp(&a);
@@ -1420,6 +1507,8 @@ mod flag_tests {
             "serve",
             "mcp-serve",
             "mcp-bridge",
+            "tape-scrub",
+            "bundle",
             "mcp",
             "audit-serve",
             "audit-verify",
@@ -1593,7 +1682,7 @@ mod flag_tests {
 
     #[test]
     fn repeated_value_flags_are_recorded_as_duplicates() {
-        let a = try_parse_args(vec!["--rules".into(), "r2r-audit-rules/5".into(), "--rules=r2r-audit-rules/4".into(), "--wal".into(), "a.wal".into()]).unwrap();
+        let a = try_parse_args(vec!["--rules".into(), "r2r-audit-rules/6".into(), "--rules=r2r-audit-rules/5".into(), "--wal".into(), "a.wal".into()]).unwrap();
         assert_eq!(a.duplicates, vec!["rules".to_string()]);
     }
 }

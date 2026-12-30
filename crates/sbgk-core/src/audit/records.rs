@@ -640,6 +640,13 @@ impl<'a> RepeatedKeys<'a> {
     }
 }
 
+/// Use only after the JSON parser has accepted the input. An ambiguous request
+/// or gate response must not be interpreted differently on the two sides.
+pub fn unique_json_keys(text: &str) -> bool {
+    let mut walk = RepeatedKeys::new(text, true);
+    walk.value(0).is_some() && walk.found.is_empty() && !walk.has_reserved_serde_key
+}
+
 /// Reject any JSON document or JSONL stream that contains a reserved `serde_json` private key
 /// (`$serde_json::private::*`, including `RawValue`, `Number`, and RFC 8259 `\uXXXX` escapes) at any nesting depth
 /// and at any position within an object.

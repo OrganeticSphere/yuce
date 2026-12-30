@@ -31,13 +31,13 @@ you cannot do reliably yourself:
 
 Run `yuce --version`. If it prints 0.3.3 or later, go on. If the command is not found or the version is older, install it as shown here.
 
-Then ask the user first, in words like these: "This needs the open-source program YuCe (package organetic-yuce 0.3.4 from PyPI). May
+Then ask the user first, in words like these: "This needs the open-source program YuCe (package organetic-yuce 0.3.5 from PyPI). May
 I install it into a separate Python environment in this folder?" After a yes:
 
 ```bash
 python -m venv .yuce-env
-.yuce-env/bin/python -m pip install "organetic-yuce==0.3.4"      # macOS, Linux
-.yuce-env/Scripts/python -m pip install "organetic-yuce==0.3.4"  # Windows
+.yuce-env/bin/python -m pip install "organetic-yuce==0.3.5"      # macOS, Linux
+.yuce-env/Scripts/python -m pip install "organetic-yuce==0.3.5"  # Windows
 ```
 
 The program is then `.yuce-env/bin/yuce`, on Windows `.yuce-env/Scripts/yuce`. The commands below say `yuce`: put this

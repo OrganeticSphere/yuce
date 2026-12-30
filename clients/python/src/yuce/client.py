@@ -211,12 +211,14 @@ class Client:
                                                                  redact_withdrawn=None if redact_withdrawn else False))
 
     def snapshot(self, targets: Iterable[str] | None = None, *, expect_run_id: str | None = None,
-                 expect_wal_head: str | None = None, max_records: int | None = None, max_bytes: int | None = None) -> dict:
+                 expect_wal_head: str | None = None, expect_tape_roots: dict[str, str] | None = None,
+                 max_records: int | None = None, max_bytes: int | None = None) -> dict:
         """Read a single verified journal state. None selects the whole journal. A refusal has status 'error' and no data."""
         if isinstance(targets, (str, bytes)):
             raise TypeError("pass an iterable of record IDs, for example [record_id]")
         return self.call("audit_snapshot", **_given(targets=None if targets is None else list(targets), expect_run_id=expect_run_id,
-                                                    expect_wal_head=expect_wal_head, max_records=max_records, max_bytes=max_bytes))
+                                                    expect_wal_head=expect_wal_head, expect_tape_roots=expect_tape_roots,
+                                                    max_records=max_records, max_bytes=max_bytes))
 
     def dependents(self, record: str | None = None, *, doc_id: str | None = None, start: int | None = None, end: int | None = None,
                    limit: int | None = None) -> dict:

@@ -22,9 +22,30 @@ In the unpacked directory, run `./yuce --version` on Linux or macOS, or `.\yuce.
 The English, Chinese and Japanese guides and [Limitations](LIMITATIONS.md) are available offline. For the sample journals,
 examples and links to other directories, use the [source tree](https://github.com/OrganeticSphere/yuce) for the same version.
 
+## Check what a tool actually returned (0.3.5)
+
+A tool call can end without a reply. With an event tape enabled, the MCP bridge pairs the request with a
+`response` or records `no_response` and its cause. A missing response leaves the effect of the call **unknown**.
+Check the receiving system before retrying an action with side effects.
+
+New journals still default to `r2r-audit-rules/5`. Start a new audit server with a scribe public key
+(`--scribe-pubkey`) or external excerpt storage (`--external-excerpt-bytes`) to opt into `r2r-audit-rules/6`.
+Follow the [setup and verification example](verifier/spec/SPEC_INDEPENDENT_VERIFIER_v3_AMENDMENT8.md)
+to connect the bridge, anchor the tape and seal the journal. From the source checkout, check the recorded pair
+and its link to the sealed journal with your own paths in place of `tape` and `run.wal`.
+
+```sh
+node verifier/yuce-verify/dist/yuce-verify.mjs tape tape --wal run.wal --json
+```
+
+Keep a trusted checkpoint and verification key separately to check the expected history. For a Swarm submission
+with an explicit ID on a new rules 6 server, inspect `audit_submission_status` after an interruption.
+An `INCOMPLETE` attempt can already have recorded effects. Inspect them before deciding what remains to do.
+See [storage and proof limits](LIMITATIONS.md).
+
 ## Check a conclusion after a withdrawal (0.3.4)
 
-Run this from a source checkout with YuCe 0.3.4 on your path. The example reads a synthetic journal.
+Run this from a source checkout with YuCe 0.3.5 on your path. The example reads a synthetic journal.
 
 ```sh
 yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536
@@ -77,9 +98,9 @@ journal and cannot remove copies or paraphrases. [Limits and trust boundaries](L
   `yuce audit-observation` gives every claim three separate axes (support, dispute, time), never merged into one score.
 * **A journal that takes its sources as they come (0.3.0).** `yuce audit-stream` writes a journal one step at a time without a
   server; a source may arrive later, or again in a new version under its name, and is then read again. Under the rules
-  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.4), a claim may also rest on
+  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.5), a claim may also rest on
   other claims.
-* **`yuce-verify` 0.3.4.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
+* **`yuce-verify` 0.3.5.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
   amendment 7), the concept records, consistency proofs, witness cosignatures, a bundle and an observation report, and it
   recomputes the cascade of withdrawals at every seal.
 * **The server through pip.** `pip install organetic-yuce` installs the `yuce` command on Windows, Linux and macOS
@@ -455,7 +476,7 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
   team without the kernel for comparison. `python benchmarks/run_pilot_ac.py --help` lists its options.
 * **Next to the tools you use.** An MCP client such as Claude Code joins as one agent through `yuce mcp-bridge` ([Quick start](#an-audit-server-on-the-open-corpus)).
   An orchestrator calls the same MCP tools from its own steps: the runner's native Temporal and LangGraph sides show the
-  same team on those frameworks (`benchmarks/sbgk_bench/arm_a_temporal.py`, `arm_a_langgraph.py`; their packages:
+  same team on those frameworks (see the Temporal and LangGraph runners under `benchmarks/` and their packages in
   `benchmarks/requirements-baselines.txt`). There is no dedicated adapter yet.
 
 ## Repository
@@ -472,7 +493,7 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
 * `skills/exact-quote-evidence-journal/`: a skill for coding agents (1.0.5) that keeps an evidence journal with
   `yuce audit-stream`, without a server, and writes a report from it.
 * `benchmarks/`: the benchmark runner and its tests, and the open corpus in `benchmarks/corpora/`.
-* `verifier/`: `yuce-verify` 0.3.4, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
+* `verifier/`: `yuce-verify` 0.3.5, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
   consistency proofs and witness cosignatures, a bundle of several journals and the observation report): a standalone
   implementation in TypeScript, written from the open specifications and sharing no code and no dependencies with the kernel,
   with those specifications and their test journals. It runs under Node.js; what has been checked in a browser is in its README.

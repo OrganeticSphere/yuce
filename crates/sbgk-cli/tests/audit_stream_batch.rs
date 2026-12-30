@@ -3,7 +3,7 @@
 //!   checked by `audit-verify` and the independent `yuce-verify.mjs` verifier (rules 4).
 //! - All step types (`start`, `put` via `text`/`bytes_b64`/`file`, `submit` via inline `lines`/`lines_file` including concept
 //!   records, `checkpoint`, `withdraw` via `doc_id`+`exact_quote`/`file`/`quote_at` and via `record`, `seal`, `close`).
-//! - Fail-closed error handling: duplicate axis keys in inline `submit.lines` (`repeated_key`),
+//! - Fail-closed error handling: `tape:*` without proof (rules 6), duplicate axis keys in inline `submit.lines` (`repeated_key`),
 //!   mutually exclusive source fields, mid-batch `REPAIR_REQUIRED` durability and fail-fast exit, and resuming an existing WAL.
 
 use serde_json::{json, Value};
@@ -121,6 +121,59 @@ fn quote(local_id: &str, doc: &str, text: &str) -> Value {
 
 fn fact(local_id: &str, key: &str, value: &str, based_on: &[&str]) -> Value {
     json!({"kind": "claim", "local_id": local_id, "text": format!("{key} is {value}."), "subject": key, "object": value, "stance": "reported", "based_on": based_on})
+}
+
+#[test]
+fn submission_receipt_is_stable_across_processes_and_newer_seals() {
+    let dir = Folder::new("receipt");
+    let wal = dir.wal("run.wal");
+    step_ok(&wal, "start", &["--run-id", "receipts"]);
+    let src = dir.file("source.txt", "A. B. C. D. E. F.");
+    step_ok(&wal, "put", &["--doc-id", "doc", "--file", &src]);
+    let lines: Vec<_> = ["A.", "B.", "C.", "D.", "E.", "F."].iter().enumerate().map(|(i, q)| quote(&format!("r{i}"), "doc", q).to_string()).collect();
+    let mut bad = lines.clone();
+    bad[2] = quote("r2", "doc", "missing").to_string();
+    let first = dir.file("partial.jsonl", &bad.join("\n"));
+    let tail = dir.file("tail.jsonl", &lines[2..].join("\n"));
+    let send =
+        |id: &str, path: &str| sbgk(&["audit-stream", "submit", "--wal", &wal, "--task", "t", "--actor", "agent", "--submission-id", id, "--lines", path]);
+    let (rc, a) = send("first", &first);
+    assert_eq!(rc, 1, "{a}");
+    assert_eq!(a["status"], "REPAIR_REQUIRED");
+    assert_eq!(a["replayed"], false);
+    assert_eq!(a["accepted_prefix_len"], 2);
+    assert_eq!(a["failed_index"], 2);
+    let before = std::fs::read(&wal).unwrap();
+    let (rc, retry) = send("first", &first);
+    assert_eq!(rc, 1);
+    assert_eq!(retry["replayed"], true);
+    assert_eq!(retry["accepted_ids"], a["accepted"]);
+    let (rc, conflict) = send("first", &tail);
+    assert_eq!(rc, 1);
+    assert_eq!(conflict["code"], "IDEMPOTENCY_KEY_CONFLICT");
+    assert_eq!(std::fs::read(&wal).unwrap(), before);
+    let (rc, b) = send("second", &tail);
+    assert_eq!(rc, 0, "{b}");
+    assert_eq!(b["accepted_prefix_len"], 4);
+    let seal = step_ok(&wal, "seal", &[]);
+    let before = std::fs::read(&wal).unwrap();
+    let (rc, status) = sbgk(&["audit-read", "submission-status", &wal, "--actor", "agent", "--submission-id", "first"]);
+    assert_eq!(rc, 0);
+    assert_eq!(status["status"], "PARTIAL");
+    assert_eq!(status["committed_wal_head"], a["wal_head"]);
+    assert_eq!(status["current_wal_head"], seal["wal_head"]);
+    assert_eq!(status["accepted_ids"], a["accepted_ids"]);
+    let (rc, last) = send("second", &tail);
+    assert_eq!(rc, 0);
+    assert_eq!(last["replayed"], true);
+    assert_eq!(last["committed_wal_head"], b["wal_head"]);
+    assert_eq!(last["wal_head"], seal["wal_head"]);
+    assert_eq!(last["records"], 6);
+    assert_eq!(std::fs::read(&wal).unwrap(), before);
+    let empty = dir.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let (rc, report, stderr) = run_yuce_verify(&wal, &empty);
+    assert_eq!(rc, 0, "{report} {stderr}");
 }
 
 #[test]
@@ -333,10 +386,33 @@ fn batch_refuses_repeated_axis_key_in_inline_concept_lines_before_commit() {
 }
 
 #[test]
-fn batch_refuses_mutually_exclusive_put_sources_and_duplicate_starts() {
+fn batch_refuses_tape_doc_without_proof_and_mutually_exclusive_put_sources() {
     let dir = Folder::new("negative_put");
 
-    // 1. Simultaneous `text` and `file` in `put` is refused.
+    // 1. `tape:*` without `tape_proof` under rules 6 is refused identically to step-by-step `put`.
+    let wal_tape = dir.wal("tape.wal");
+    let steps_tape = [
+        json!({"step": "start", "run_id": "tape-neg", "rules": "r2r-audit-rules/6"}),
+        json!({"step": "put", "doc_id": "tape:excerpt-1", "text": "Unproved tape bytes.\n"}),
+        json!({"step": "seal"}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let f_tape = dir.file("tape.jsonl", &steps_tape);
+    let (code, lines, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_tape, "--steps", &f_tape, "--sync", "batch"], None);
+    assert_eq!(code, 1, "{lines:?}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["status"], "STARTED");
+    assert_eq!(lines[1]["status"], "REFUSED");
+    assert_eq!(lines[1]["step"], "put");
+    assert_eq!(lines[1]["step_index"], 1);
+    let (vc, ver) = sbgk(&["audit-verify", "--wal", &wal_tape]);
+    assert_eq!((vc, ver["status"].as_str()), (0, Some("VERIFIED")), "{ver}");
+
+    // 2. Simultaneous `text` and `file` in `put` is refused.
     let wal_excl = dir.wal("excl.wal");
     let sample = dir.file("sample.txt", "Hello.\n");
     let steps_excl = [json!({"step": "start", "run_id": "excl-neg"}), json!({"step": "put", "doc_id": "d1", "text": "Hello.\n", "file": sample})]
@@ -505,6 +581,179 @@ fn batch_and_step_reject_raw_value_wrappers_and_duplicate_top_level_keys() {
 }
 
 #[test]
+fn external_excerpt_bytes_batch_and_step_by_step_match_with_and_without_tape_dir() {
+    use sbgk_core::audit::onto::AuditOntology;
+    use sbgk_core::audit::sign::NoteSigner;
+    use sbgk_core::audit::state::{AuditState, GenesisSpec, RULES_VERSION_6};
+    use sbgk_core::audit::tape::{build_excerpt_and_proof, build_tape_head, scrub_blobs, TapeStore};
+    use sbgk_core::hash::{to_hex, ZERO_HASH};
+
+    let dir = Folder::new("external_excerpt_parity");
+    let run_id = "ext-excerpt-parity";
+    let signer = NoteSigner::generate("scribe").unwrap();
+    let vkey = signer.verifier().text();
+    let tape_dir = dir.0.join("tape");
+
+    let start_genesis = |name: &str| -> (String, String) {
+        let wal_path = dir.0.join(name);
+        let mut st = AuditState::prepare_from_docs(&AuditOntology::base(), run_id, Vec::new()).unwrap();
+        st.set_rules_version(RULES_VERSION_6).unwrap();
+        let spec =
+            GenesisSpec { questions: json!([]), settings: json!({}), operator_meta: Some(json!({"scribe_pubkeys": [vkey], "external_excerpt_bytes": true})) };
+        st.start_journal(&wal_path, &spec).unwrap();
+        let genesis_hash = to_hex(&st.wal_head().unwrap());
+        (wal_path.to_str().unwrap().to_string(), genesis_hash)
+    };
+
+    let (seed_wal, genesis_hash) = start_genesis("seed.wal");
+    let mut tape = TapeStore::open_or_create(&tape_dir, run_id).unwrap();
+    tape.bind(&genesis_hash, Some(&vkey)).unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(1), b"{\"path\":\"secret.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(1), b"External excerpt secret fact: value is 42.\n").unwrap();
+    let (anchor, sig) = build_tape_head(run_id, "scribe", &signer, &genesis_hash, &tape, 0, &ZERO_HASH).unwrap();
+    {
+        let mut st = AuditState::open(Path::new(&seed_wal)).unwrap();
+        st.append_tape_head("scribe", &anchor, &sig).unwrap();
+    }
+    let seeded_bytes = std::fs::read(&seed_wal).unwrap();
+
+    let init_ext_wal = |name: &str| -> String {
+        let p = dir.0.join(name);
+        std::fs::write(&p, &seeded_bytes).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+
+    let (doc_id, excerpt_bytes, proof) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[1, 2]).unwrap();
+    drop(tape);
+    let excerpt_text = String::from_utf8(excerpt_bytes).unwrap();
+    let excerpt_file = dir.file("excerpt.txt", &excerpt_text);
+    let proof_file = dir.file("proof.json", &proof.to_string());
+    let obs_lines = json!([{"kind": "observe", "local_id": "o1", "doc_id": doc_id, "exact_quote": "External excerpt secret fact: value is 42.", "terms": []}]);
+    let obs_file = dir.file("obs.json", &obs_lines.to_string());
+    let steps_text =
+        [json!({"step": "put", "doc_id": doc_id, "text": excerpt_text, "tape_proof": proof}), json!({"step": "submit", "task": "t1", "lines": obs_lines})]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+    let steps_file = dir.file("ext_steps.jsonl", &steps_text);
+
+    // (a) WITHOUT `--tape-dir`: both step-by-step and `batch` write the external descriptor on `put`
+    //     and identically refuse `submit` with `REPAIR_REQUIRED` / `QUOTE_NOT_FOUND_IN_BYTES`, with byte-identical WALs.
+    let wal_step_no_dir = init_ext_wal("step_no_dir.wal");
+    let wal_batch_no_dir = init_ext_wal("batch_no_dir.wal");
+
+    let (p_code, p_out) = sbgk(&[
+        "audit-stream",
+        "put",
+        "--wal",
+        &wal_step_no_dir,
+        "--actor",
+        "agent",
+        "--doc-id",
+        &doc_id,
+        "--file",
+        &excerpt_file,
+        "--tape-proof",
+        &proof_file,
+    ]);
+    assert_eq!((p_code, p_out["status"].as_str()), (0, Some("PUT")), "{p_out}");
+    let (s_code, s_out) = sbgk(&["audit-stream", "submit", "--wal", &wal_step_no_dir, "--actor", "agent", "--task", "t1", "--lines", &obs_file]);
+    assert_eq!((s_code, s_out["status"].as_str(), s_out["error"]["code"].as_str()), (1, Some("REPAIR_REQUIRED"), Some("QUOTE_NOT_FOUND_IN_BYTES")), "{s_out}");
+
+    let (b_code, b_out, _) =
+        sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_batch_no_dir, "--steps", &steps_file, "--actor", "agent", "--sync", "batch"], None);
+    assert_eq!(b_code, 1, "{b_out:?}");
+    assert_eq!(b_out.len(), 2, "{b_out:?}");
+    assert_eq!(b_out[0]["status"], "PUT");
+    assert_eq!((b_out[1]["status"].as_str(), b_out[1]["error"]["code"].as_str()), (Some("REPAIR_REQUIRED"), Some("QUOTE_NOT_FOUND_IN_BYTES")), "{b_out:?}");
+    assert_eq!(std::fs::read(&wal_batch_no_dir).unwrap(), std::fs::read(&wal_step_no_dir).unwrap(), "WALs without --tape-dir must be byte-identical");
+
+    // (b) WITH `--tape-dir` and live external blob: both step-by-step and `batch` accept `put` + `submit`, byte-identical WALs.
+    let tape_dir_str = tape_dir.to_str().unwrap();
+    let wal_step_dir = init_ext_wal("step_with_dir.wal");
+    let wal_batch_dir = init_ext_wal("batch_with_dir.wal");
+
+    let (p_code, p_out) = sbgk(&[
+        "audit-stream",
+        "put",
+        "--wal",
+        &wal_step_dir,
+        "--actor",
+        "agent",
+        "--tape-dir",
+        tape_dir_str,
+        "--doc-id",
+        &doc_id,
+        "--file",
+        &excerpt_file,
+        "--tape-proof",
+        &proof_file,
+    ]);
+    assert_eq!((p_code, p_out["status"].as_str()), (0, Some("PUT")), "{p_out}");
+    let (s_code, s_out) =
+        sbgk(&["audit-stream", "submit", "--wal", &wal_step_dir, "--actor", "agent", "--tape-dir", tape_dir_str, "--task", "t1", "--lines", &obs_file]);
+    assert_eq!((s_code, s_out["status"].as_str()), (0, Some("COMMITTED")), "{s_out}");
+
+    let (b_code, b_out, b_err) = sbgk_jsonl(
+        &["audit-stream", "batch", "--wal", &wal_batch_dir, "--steps", &steps_file, "--actor", "agent", "--tape-dir", tape_dir_str, "--sync", "batch"],
+        None,
+    );
+    assert_eq!(b_code, 0, "{b_err} {b_out:?}");
+    assert_eq!((b_out[0]["status"].as_str(), b_out[1]["status"].as_str()), (Some("PUT"), Some("COMMITTED")));
+    assert_eq!(std::fs::read(&wal_batch_dir).unwrap(), std::fs::read(&wal_step_dir).unwrap(), "WALs with --tape-dir must be byte-identical");
+    let (vc, ver) = sbgk(&["audit-verify", "--wal", &wal_batch_dir]);
+    assert_eq!((vc, ver["status"].as_str(), ver["records"].as_u64()), (0, Some("VERIFIED"), Some(1)), "{ver}");
+
+    // (c) WITH `--tape-dir` after scrubbing the blob before `submit`: both step-by-step and `batch` refuse `submit`.
+    let wal_step_scrub = init_ext_wal("step_scrub.wal");
+    let wal_batch_scrub = init_ext_wal("batch_scrub.wal");
+    // Put while blob exists so WAL has descriptor, then scrub blob before running submit.
+    for w in [&wal_step_scrub, &wal_batch_scrub] {
+        let (pc, po) = sbgk(&[
+            "audit-stream",
+            "put",
+            "--wal",
+            w,
+            "--actor",
+            "agent",
+            "--tape-dir",
+            tape_dir_str,
+            "--doc-id",
+            &doc_id,
+            "--file",
+            &excerpt_file,
+            "--tape-proof",
+            &proof_file,
+        ]);
+        assert_eq!((pc, po["status"].as_str()), (0, Some("PUT")), "{po}");
+    }
+    assert_eq!(scrub_blobs(&tape_dir, &[2]).unwrap(), vec![2]);
+
+    let (sc, so) =
+        sbgk(&["audit-stream", "submit", "--wal", &wal_step_scrub, "--actor", "agent", "--tape-dir", tape_dir_str, "--task", "t1", "--lines", &obs_file]);
+    assert_eq!((sc, so["status"].as_str(), so["error"]["code"].as_str()), (1, Some("REPAIR_REQUIRED"), Some("QUOTE_NOT_FOUND_IN_BYTES")), "{so}");
+
+    let sub_only_file = dir.file("sub_only.jsonl", &format!("{}\n", json!({"step": "submit", "task": "t1", "lines": obs_lines})));
+    let (bc, bo, _) = sbgk_jsonl(
+        &["audit-stream", "batch", "--wal", &wal_batch_scrub, "--steps", &sub_only_file, "--actor", "agent", "--tape-dir", tape_dir_str, "--sync", "batch"],
+        None,
+    );
+    assert_eq!(bc, 1, "{bo:?}");
+    assert_eq!((bo[0]["status"].as_str(), bo[0]["error"]["code"].as_str()), (Some("REPAIR_REQUIRED"), Some("QUOTE_NOT_FOUND_IN_BYTES")), "{bo:?}");
+    assert_eq!(std::fs::read(&wal_batch_scrub).unwrap(), std::fs::read(&wal_step_scrub).unwrap(), "scrubbed WALs must be byte-identical");
+
+    // (d) Starting a standard batch journal with `--tape-dir` is cleanly refused (`requires external excerpts`).
+    let wal_bad_start = dir.wal("bad_start.wal");
+    let start_file = dir.file("start_only.jsonl", &format!("{}\n", json!({"step": "start", "run_id": "no-ext"})));
+    let (rc, ro, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_bad_start, "--steps", &start_file, "--tape-dir", tape_dir_str], None);
+    assert_eq!(rc, 1, "{ro:?}");
+    assert_eq!(ro[0]["status"], "REFUSED");
+    assert!(ro[0]["error"]["message"].as_str().unwrap_or("").contains("requires external excerpts"), "{ro:?}");
+}
+
+#[test]
 fn batch_flushes_pending_acks_across_five_thousand_idempotent_seals() {
     let dir = Folder::new("pending_cap");
     let wal = dir.wal("seals.wal");
@@ -586,7 +835,18 @@ fn all_json_inputs_reject_reserved_serde_private_keys_without_corrupting_wal() {
             "batch records_file {tag}: {out:?}"
         );
 
-        // 5. Step-by-step `start --base-ontology` and batch `start.base_ontology` (file & inline).
+        // 5. Step-by-step `audit-stream put --tape-proof` and batch `tape_proof_file`.
+        let (code, out) = sbgk(&["audit-stream", "put", "--wal", &wal, "--actor", "agent", "--doc-id", "d2", "--file", &d1, "--tape-proof", &pfile]);
+        assert_eq!((code, out["status"].as_str(), out["error"]["code"].as_str()), (1, Some("REFUSED"), Some("BAD_JSON")), "step tape-proof {tag}: {out}");
+        let tpf = dir.file(&format!("batch_tp_{tag}.jsonl"), &format!("{}\n", json!({"step": "put", "doc_id": "d2", "text": "hi", "tape_proof_file": pfile})));
+        let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal, "--steps", &tpf, "--sync", "batch"], None);
+        assert_eq!(
+            (code, out[0]["status"].as_str(), out[0]["error"]["code"].as_str()),
+            (1, Some("REFUSED"), Some("BAD_JSON")),
+            "batch tape_proof_file {tag}: {out:?}"
+        );
+
+        // 6. Step-by-step `start --base-ontology` and batch `start.base_ontology` (file & inline).
         let onto_wal = dir.wal(&format!("onto_{tag}.wal"));
         let (code, out) = sbgk(&["audit-stream", "start", "--wal", &onto_wal, "--run-id", "onto-neg", "--base-ontology", &pfile]);
         assert_eq!((code, out["status"].as_str(), out["error"]["code"].as_str()), (1, Some("REFUSED"), Some("BAD_JSON")), "step base-ontology {tag}: {out}");
@@ -623,43 +883,35 @@ fn all_json_inputs_reject_reserved_serde_private_keys_without_corrupting_wal() {
 fn cli_rules_flag_is_honored_for_batch_start_and_refused_on_conflict_or_non_start() {
     let dir = Folder::new("cli_rules_flag");
 
-    // 1. `batch --rules r2r-audit-rules/4` with `start` lacking `"rules"` creates a /4 journal
-    //    and refuses a `quote_at` observation with rc=1.
-    let wal_r4 = dir.wal("r4.wal");
-    let steps_r4 = [
-        json!({"step": "start", "run_id": "review"}),
-        json!({"step": "put", "doc_id": "d1", "text": "Dose is 5 mg.\n"}),
-        json!({"step": "submit", "task": "t1", "lines": [{"kind": "observe", "local_id": "o1", "doc_id": "d1", "exact_quote": "Dose is 5 mg.", "terms": [], "quote_at": 0}]}),
-    ]
-    .iter()
-    .map(Value::to_string)
-    .collect::<Vec<_>>()
-    .join("\n")
+    // 1. Exact reproducer: `batch --rules r2r-audit-rules/6` with `start` lacking `"rules"` creates a /6 journal
+    //    and refuses unproved `tape:x:1-2` put with rc=1.
+    let wal_r6 = dir.wal("r6.wal");
+    let steps_r6 = [json!({"step": "start", "run_id": "review"}), json!({"step": "put", "doc_id": "tape:x:1-2", "text": "unproved tape bytes\n"})]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
         + "\n";
-    let f_r4 = dir.file("r4.jsonl", &steps_r4);
-    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_r4, "--rules", "r2r-audit-rules/4", "--steps", &f_r4, "--sync", "batch"], None);
-    assert_eq!(code, 1, "quote_at under --rules r2r-audit-rules/4 must be refused: {out:?}");
-    assert_eq!(out.len(), 3, "{out:?}");
-    assert_eq!((out[0]["status"].as_str(), out[0]["rules_version"].as_str()), (Some("STARTED"), Some("r2r-audit-rules/4")), "{out:?}");
-    assert_eq!(
-        (out[2]["status"].as_str(), out[2]["step"].as_str(), out[2]["step_index"].as_u64()),
-        (Some("REPAIR_REQUIRED"), Some("submit"), Some(2)),
-        "{out:?}"
-    );
-    let (vc, ver) = sbgk(&["audit-verify", "--wal", &wal_r4]);
+    let f_r6 = dir.file("r6.jsonl", &steps_r6);
+    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_r6, "--rules", "r2r-audit-rules/6", "--steps", &f_r6, "--sync", "batch"], None);
+    assert_eq!(code, 1, "unproved tape put under --rules r2r-audit-rules/6 must be refused: {out:?}");
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!((out[0]["status"].as_str(), out[0]["rules_version"].as_str()), (Some("STARTED"), Some("r2r-audit-rules/6")), "{out:?}");
+    assert_eq!((out[1]["status"].as_str(), out[1]["step"].as_str(), out[1]["step_index"].as_u64()), (Some("REFUSED"), Some("put"), Some(1)), "{out:?}");
+    let (vc, ver) = sbgk(&["audit-verify", "--wal", &wal_r6]);
     assert_eq!((vc, ver["status"].as_str()), (0, Some("VERIFIED")), "{ver}");
 
     // 2. Agreeing `--rules` and `start.rules` succeeds cleanly.
     let wal_match = dir.wal("match.wal");
-    let f_match = dir.file("match.jsonl", &format!("{}\n", json!({"step": "start", "run_id": "agree", "rules": "r2r-audit-rules/5"})));
-    let (code, out, stderr) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_match, "--rules", "r2r-audit-rules/5", "--steps", &f_match], None);
+    let f_match = dir.file("match.jsonl", &format!("{}\n", json!({"step": "start", "run_id": "agree", "rules": "r2r-audit-rules/6"})));
+    let (code, out, stderr) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_match, "--rules", "r2r-audit-rules/6", "--steps", &f_match], None);
     assert_eq!(code, 0, "{stderr} {out:?}");
-    assert_eq!(out[0]["rules_version"], "r2r-audit-rules/5");
+    assert_eq!(out[0]["rules_version"], "r2r-audit-rules/6");
 
     // 3. Conflicting `--rules` vs `start.rules` fails BEFORE creating WAL (rc=1).
     let wal_conflict = dir.wal("conflict.wal");
-    let f_conflict = dir.file("conflict.jsonl", &format!("{}\n", json!({"step": "start", "run_id": "conflict", "rules": "r2r-audit-rules/4"})));
-    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_conflict, "--rules", "r2r-audit-rules/5", "--steps", &f_conflict], None);
+    let f_conflict = dir.file("conflict.jsonl", &format!("{}\n", json!({"step": "start", "run_id": "conflict", "rules": "r2r-audit-rules/5"})));
+    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_conflict, "--rules", "r2r-audit-rules/6", "--steps", &f_conflict], None);
     assert_eq!(code, 1, "{out:?}");
     assert_eq!(out[0]["status"], "REFUSED");
     assert_eq!(out[0]["error"]["field"], "rules");
@@ -667,7 +919,7 @@ fn cli_rules_flag_is_honored_for_batch_start_and_refused_on_conflict_or_non_star
 
     // 4. Invalid `--rules` value fails immediately with rc=1 before touching WAL.
     let wal_invalid = dir.wal("invalid.wal");
-    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_invalid, "--rules", "r2r-audit-rules/99", "--steps", &f_r4], None);
+    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_invalid, "--rules", "r2r-audit-rules/99", "--steps", &f_r6], None);
     assert_eq!(code, 1, "{out:?}");
     assert_eq!(out[0]["status"], "REFUSED");
     assert!(!Path::new(&wal_invalid).exists());
@@ -675,21 +927,21 @@ fn cli_rules_flag_is_honored_for_batch_start_and_refused_on_conflict_or_non_star
     // 5. `--rules` on a batch that does NOT start with `start` (resume OR empty batch) fails with rc=1.
     let before = std::fs::read(&wal_match).unwrap();
     let f_seal = dir.file("seal.jsonl", "{\"step\":\"seal\"}\n");
-    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_match, "--rules", "r2r-audit-rules/5", "--steps", &f_seal], None);
+    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_match, "--rules", "r2r-audit-rules/6", "--steps", &f_seal], None);
     assert_eq!(code, 1, "{out:?}");
     assert_eq!(out[0]["status"], "REFUSED");
     assert_eq!(out[0]["error"]["field"], "rules");
     assert_eq!(std::fs::read(&wal_match).unwrap(), before, "WAL must stay untouched");
 
     let f_empty = dir.file("empty.jsonl", "\n   \n");
-    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_match, "--rules", "r2r-audit-rules/5", "--steps", &f_empty], None);
+    let (code, out, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal_match, "--rules", "r2r-audit-rules/6", "--steps", &f_empty], None);
     assert_eq!(code, 1, "{out:?}");
     assert_eq!(out[0]["status"], "REFUSED");
     assert_eq!(out[0]["error"]["field"], "rules");
 
     // 6. Step-by-step non-`start` subcommands reject `--rules` with rc=1 before touching WAL.
     for sub in ["seal", "close", "checkpoint"] {
-        let (code, out) = sbgk(&["audit-stream", sub, "--wal", &wal_match, "--rules", "r2r-audit-rules/5"]);
+        let (code, out) = sbgk(&["audit-stream", sub, "--wal", &wal_match, "--rules", "r2r-audit-rules/6"]);
         assert_eq!((code, out["status"].as_str(), out["error"]["field"].as_str()), (1, Some("REFUSED"), Some("rules")), "sub={sub}: {out}");
     }
     assert_eq!(std::fs::read(&wal_match).unwrap(), before, "WAL must stay untouched after step --rules refusals");
@@ -718,10 +970,8 @@ fn cli_submit_withdraw_and_batch_filter_candidate_spans_while_keeping_canonical_
         &json!([{"kind": "observe", "local_id": "o2", "doc_id": "m", "exact_quote": DOSE, "quote_at": ninth + 1, "terms": []}]).to_string(),
     );
 
-    // 1. Step-by-step CLI: withdraw occurrences 1..=8 via --quote-at, then verify submit + withdraw return the 9th span
-    //    while the WAL frame on disk holds the canonical unfiltered first 8 spans and verifies + continues cleanly.
     let wal = dir.wal("step.wal");
-    step_ok(&wal, "start", &["--run-id", "cli-cand", "--rules", "r2r-audit-rules/5"]);
+    step_ok(&wal, "start", &["--run-id", "cli-cand", "--rules", "r2r-audit-rules/6"]);
     step_ok(&wal, "put", &["--doc-id", "m", "--file", &doc_file]);
     step_ok(&wal, "put", &["--doc-id", "reason", "--file", &reason_file]);
     for &at in &offsets[..8] {
@@ -753,24 +1003,21 @@ fn cli_submit_withdraw_and_batch_filter_candidate_spans_while_keeping_canonical_
     assert_eq!((c3, out3["status"].as_str(), out3["error"]["field"].as_str()), (1, Some("REFUSED"), Some("quote_at")), "{out3}");
     assert_eq!(out3["error"]["expected_by_kernel"]["candidate_spans"], ninth_span, "{out3}");
 
-    // Inspect raw WAL frames: committed outcomes must hold canonical unfiltered first-8 candidate_spans.
     let raw_frames: Vec<Value> = std::fs::read_to_string(&wal).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let n = raw_frames.len();
     assert_eq!(raw_frames[n - 3]["body"]["outcome"]["result"]["error"]["expected_by_kernel"]["candidate_spans"], json!(first_eight));
     assert_eq!(raw_frames[n - 2]["body"]["outcome"]["result"]["error"]["expected_by_kernel"]["candidate_spans"], json!(first_eight));
     assert_eq!(raw_frames[n - 1]["body"]["outcome"]["error"]["expected_by_kernel"]["candidate_spans"], json!(first_eight));
 
-    // Verify + append checkpoint --manifest + re-verify.
     let (vc, ver) = sbgk(&["audit-verify", "--wal", &wal]);
     assert_eq!((vc, ver["status"].as_str()), (0, Some("VERIFIED")), "{ver}");
     step_ok(&wal, "checkpoint", &["--manifest", &manifest_file]);
     let (vc2, ver2) = sbgk(&["audit-verify", "--wal", &wal]);
     assert_eq!((vc2, ver2["status"].as_str()), (0, Some("VERIFIED")), "{ver2}");
 
-    // 2. Batch CLI: withdraw occurrences 1..=8 then ambiguous submit -> batch stdout reports only the 9th span and verifies cleanly.
     let bwal = dir.wal("batch.wal");
     let mut bsteps = vec![
-        json!({"step": "start", "run_id": "cli-batch-cand", "rules": "r2r-audit-rules/5"}),
+        json!({"step": "start", "run_id": "cli-batch-cand", "rules": "r2r-audit-rules/6"}),
         json!({"step": "put", "doc_id": "m", "text": nine_doc}),
         json!({"step": "put", "doc_id": "reason", "text": "Withdrawn first eight."}),
     ];
@@ -1041,7 +1288,7 @@ fn pre_open_file_validation_never_truncates_torn_wal_or_creates_torn_sidecar() {
 #[test]
 fn duplicate_cli_flags_are_refused_with_exit_1_before_touching_wal() {
     let dir = Folder::new("dup_cli_flags");
-    let steps = [json!({"step": "start", "run_id": "dup-flag-check"}), json!({"step": "put", "doc_id": "d1", "text": "sample bytes\n"})]
+    let steps = [json!({"step": "start", "run_id": "dup-flag-check"}), json!({"step": "put", "doc_id": "tape:x:1-2", "text": "unproved tape bytes\n"})]
         .iter()
         .map(Value::to_string)
         .collect::<Vec<_>>()
@@ -1049,28 +1296,28 @@ fn duplicate_cli_flags_are_refused_with_exit_1_before_touching_wal() {
         + "\n";
     let f = dir.file("steps.jsonl", &steps);
 
-    // 1. Exact downgrade reproducer: `--rules r2r-audit-rules/5 --rules r2r-audit-rules/4` -> rc=1, WAL not created.
+    // 1. Exact downgrade reproducer: `--rules r2r-audit-rules/6 --rules r2r-audit-rules/5` -> rc=1, WAL not created.
     let wal1 = dir.wal("downgrade.wal");
-    let (c, o, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal1, "--rules", "r2r-audit-rules/5", "--rules", "r2r-audit-rules/4", "--steps", &f], None);
+    let (c, o, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal1, "--rules", "r2r-audit-rules/6", "--rules", "r2r-audit-rules/5", "--steps", &f], None);
     assert_eq!((c, o[0]["status"].as_str(), o[0]["error"]["field"].as_str()), (1, Some("REFUSED"), Some("rules")), "{o:?}");
     assert!(!Path::new(&wal1).exists(), "WAL must not be created on duplicate --rules");
 
     // 2. Invalid first `--rules` masked by valid second `--rules` -> rc=1, WAL not created.
     let wal2 = dir.wal("masked_invalid.wal");
     let (c, o, _) =
-        sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal2, "--rules", "r2r-audit-rules/99", "--rules", "r2r-audit-rules/5", "--steps", &f], None);
+        sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal2, "--rules", "r2r-audit-rules/99", "--rules", "r2r-audit-rules/6", "--steps", &f], None);
     assert_eq!((c, o[0]["status"].as_str(), o[0]["error"]["field"].as_str()), (1, Some("REFUSED"), Some("rules")), "{o:?}");
     assert!(!Path::new(&wal2).exists());
 
     // 3. Identical repeated `--rules` (mixed space and `=` forms) -> rc=1, WAL not created.
     let wal3 = dir.wal("same_rules.wal");
-    let (c, o, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal3, "--rules", "r2r-audit-rules/5", "--rules=r2r-audit-rules/5", "--steps", &f], None);
+    let (c, o, _) = sbgk_jsonl(&["audit-stream", "batch", "--wal", &wal3, "--rules", "r2r-audit-rules/6", "--rules=r2r-audit-rules/6", "--steps", &f], None);
     assert_eq!((c, o[0]["status"].as_str(), o[0]["error"]["field"].as_str()), (1, Some("REFUSED"), Some("rules")), "{o:?}");
     assert!(!Path::new(&wal3).exists());
 
     // 4. Duplicate `--rules` on step-by-step `audit-stream start` -> rc=1, WAL not created.
     let wal4 = dir.wal("step_start_dup.wal");
-    let (c, o) = sbgk(&["audit-stream", "start", "--wal", &wal4, "--run-id", "dup", "--rules", "r2r-audit-rules/5", "--rules", "r2r-audit-rules/4"]);
+    let (c, o) = sbgk(&["audit-stream", "start", "--wal", &wal4, "--run-id", "dup", "--rules", "r2r-audit-rules/6", "--rules", "r2r-audit-rules/5"]);
     assert_eq!((c, o["status"].as_str(), o["error"]["field"].as_str()), (1, Some("REFUSED"), Some("rules")), "{o}");
     assert!(!Path::new(&wal4).exists());
 

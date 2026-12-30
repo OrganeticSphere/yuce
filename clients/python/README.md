@@ -61,6 +61,12 @@ with yuce.Client("127.0.0.1:8787", token="replace-with-a-secret-4") as owner:
     print(owner.record(claim_id)["grounded"])  # False: the claim rested on that quote
 ```
 
+## Pin an event tape (0.3.5)
+
+For a rules 6 journal with a recorded tape head, pass `expect_tape_roots={tape_id: root_hex}`
+to `Client.snapshot` alongside the expected run ID and WAL head. Use values from a trusted checkpoint.
+Check for an error before consuming the snapshot. A recorded request does not establish delivery or use.
+
 ## Check one version of the evidence (0.3.4)
 
 On an authenticated owner connection to `audit-serve`, use the full ID of an accepted claim for `claim_id`.

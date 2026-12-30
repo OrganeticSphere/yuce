@@ -2,22 +2,28 @@
 //!
 //! Verifies that:
 //! 1. Committed WAL frames and `core.data.receipts` (hashed into `audit_root`) always record canonical
-//!    unfiltered `candidate_spans` across `r2r-audit-rules/3`, `/4`, and `/5`, preserving replay of
-//!    historical journals and strict `outcome`/`audit_root` verification.
+//!    unfiltered `candidate_spans` across `r2r-audit-rules/3`, `/4`, `/5`, and `/6`, preserving replay
+//!    of historical journals and strict `outcome`/`audit_root` verification.
 //! 2. All client-facing and dispatcher-facing surfaces return filtered copies excluding withdrawn
 //!    `whole_texts` and single-occurrence `quote_at` spans, recomputing from live document bytes
 //!    BEFORE `.take(8)` so withdrawing occurrences 1..=8 of 9 still surfaces the 9th occurrence.
-//! 3. Idempotent retries with the same `submission_id`, `operations_receipt`, and post-reopen
-//!    `receipt_outcome` re-reads return filtered copies without mutating canonical receipts or roots.
-//! 4. Historical journals verify, support `checkpoint` continuation + reopen, keep error codes and
+//! 3. Idempotent retries with the same `submission_id`, `operations_receipt`, `submit_records_relay`,
+//!    and post-reopen `receipt_outcome` re-reads return filtered copies without mutating canonical
+//!    receipts or roots.
+//! 4. Rules 6 `external_excerpt_bytes` pre-commit checks for `tape:` documents return filtered
+//!    `candidate_spans` (including surfacing the 9th occurrence) before writing any WAL frame, and
+//!    verify/reopen cleanly both with and without external excerpt bytes.
+//! 5. Historical journals verify, support `checkpoint` continuation + reopen, keep error codes and
 //!    `task-repair` counters intact, and reject tampered frames or rc1-style filtered WAL frames.
 
 use sbgk_core::audit::directives::{DispatchConfig, Dispatcher};
 use sbgk_core::audit::onto::AuditOntology;
-use sbgk_core::audit::state::{AuditState, GenesisSpec, RULES_VERSION_3, RULES_VERSION_4};
+use sbgk_core::audit::sign::NoteSigner;
+use sbgk_core::audit::state::{AuditState, GenesisSpec, RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION_6};
+use sbgk_core::audit::tape::{build_excerpt_and_proof, build_tape_head, scrub_blobs, TapeStore};
 use sbgk_core::audit::{AuditStore, Scope};
 use sbgk_core::error::Code;
-use sbgk_core::hash::{sha256, sha256_parts, to_hex};
+use sbgk_core::hash::{sha256, sha256_parts, to_hex, ZERO_HASH};
 use sbgk_core::jcs::to_jcs;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -62,6 +68,41 @@ fn observe(local_id: &str, doc_id: &str, quote: &str, quote_at: Option<usize>) -
     v
 }
 
+#[test]
+fn scoped_frame_does_not_promote_a_gapped_swarm_answer_to_a_prefix() {
+    let dir = Folder::new("scoped_gap");
+    let wal = dir.wal("run.wal");
+    let mut state = start_wal(&wal, "scope-gap", RULES_VERSION_5, vec![("d.md".into(), b"First fact. Last fact.".to_vec())]);
+    let mut dispatcher = Dispatcher::new(DispatchConfig::default(), Vec::new());
+    let t = dispatcher.acquire(&state, "w1", false, 0);
+    assert_eq!(t["kind"], "EXTEND");
+    let p = t["local_id_prefix"].as_str().unwrap();
+    let lines = ["First fact.", "Missing fact.", "Last fact."]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| observe(&format!("{p}o{i}"), "d.md", text, None))
+        .collect::<Vec<_>>();
+    let reply = dispatcher.submit(&mut state, t["task_id"].as_str().unwrap(), "w1", &lines, 0);
+    assert_eq!(reply["status"], "REPAIR_REQUIRED", "{reply}");
+    assert_eq!(reply["failed_index"], 1);
+    assert_eq!(reply["accepted_locals"].as_object().unwrap().len(), 2);
+    for i in [0, 2] {
+        assert!(reply["accepted_locals"][format!("{p}o{i}")].is_string());
+    }
+    let frames = read_wal_frames(&wal);
+    let physical = frames.iter().find(|f| f["body"]["actor"] == "w1" && f["body"]["command"]["kind"] == "submit").unwrap();
+    let id = physical["body"]["submission_id"].as_str().unwrap();
+    let live = state.submission_status("w1", id).unwrap();
+    assert_eq!(live["scoped_part"], true);
+    assert_eq!(live["accepted_count"], 2);
+    assert_eq!(live["prefix_contiguous"], false);
+    assert_eq!(live.get("accepted_prefix_len"), Some(&Value::Null));
+    drop(state);
+    let saved = std::fs::read(&wal).unwrap();
+    assert_eq!(AuditState::open(&wal).unwrap().submission_status("w1", id).unwrap(), live);
+    assert_eq!(std::fs::read(&wal).unwrap(), saved);
+}
+
 fn read_wal_frames(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
 }
@@ -95,9 +136,9 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
     let ninth_span = json!([[ninth, ninth + DOSE.len()]]);
     let scope = Scope { docs: vec!["m".into()], topic: None, ranges: Vec::new() };
 
-    for rules in [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION_5] {
-        // Test BOTH whole-text withdrawal (all rules) and single-occurrence `quote_at` withdrawal (rules/5).
-        let modes: &[bool] = if rules == RULES_VERSION_5 { &[false, true] } else { &[false] };
+    for rules in [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION_5, RULES_VERSION_6] {
+        let has_quote_at = matches!(rules, RULES_VERSION_5 | RULES_VERSION_6);
+        let modes: &[bool] = if has_quote_at { &[false, true] } else { &[false] };
         for &use_quote_at_withdraw in modes {
             let dir = Folder::new("ninth");
             let wal = dir.wal("run.wal");
@@ -131,12 +172,10 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
             let root_after_sub = s.audit_root();
             let head_after_sub = s.wal_head();
 
-            // Idempotent retry with identical submission_id must return filtered copy without mutating WAL or roots.
             let retry = s.submit_records_id("sub-amb", "a", "T1", &scope, &amb_lines);
             assert_eq!(retry.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
             assert_eq!((s.entries().unwrap(), s.audit_root(), s.wal_head()), (entries_after_sub, root_after_sub, head_after_sub));
 
-            // Raw WAL frame MUST store the canonical unfiltered first-8 candidate_spans!
             let frames = read_wal_frames(&wal);
             let sub_frame = frames.last().unwrap();
             assert_eq!(
@@ -145,11 +184,14 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
                 "WAL frame must keep canonical unfiltered candidate_spans ({rules})"
             );
 
-            // 3. submit_scoped_records_id + idempotent repeat
+            // 3. submit_scoped_records_id + idempotent repeat + submit_records_relay
             let scoped = s.submit_scoped_records_id("sub-scoped", "a", "T2", &scope, &[], &amb_lines);
             assert_eq!(scoped.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
             let scoped_retry = s.submit_scoped_records_id("sub-scoped", "a", "T2", &scope, &[], &amb_lines);
             assert_eq!(scoped_retry.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
+
+            let relay = s.submit_records_relay("sub-relay", "relay", "T2r", &scope, &amb_lines);
+            assert_eq!(relay.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
 
             // 4. submit_operations_id (batch with submit) + operations_receipt + idempotent repeat
             let batch_ops = vec![json!({
@@ -170,12 +212,11 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
                 }
                 other => panic!("expected Prior::Same(Ok), got {other:?}"),
             }
-            // Raw WAL batch frame still has canonical unfiltered spans.
             let frames = read_wal_frames(&wal);
             assert_eq!(frames.last().unwrap()["body"]["outcome"]["result"]["error"]["expected_by_kernel"]["candidate_spans"], json!(first_eight_canonical));
 
-            // 5. Rules 5 wrong `quote_at` on submit, preview, withdraw_text_at, withdraw_text_at_for, preview_withdraw_text_at, and batch revoke_text
-            if rules == RULES_VERSION_5 {
+            // 5. Rules >= 5 wrong `quote_at` on submit, preview, withdraw_text_at, withdraw_text_at_for, preview_withdraw_text_at, and batch revoke_text
+            if has_quote_at {
                 let p_wrong = s.preview_scoped_records_id("prev-w", "a", "T4", &scope, &[], &wrong_lines);
                 let p_err = p_wrong.error.unwrap();
                 assert_eq!((p_err.code, p_err.field.as_deref()), (Code::QuoteNotFoundInBytes, Some("quote_at")));
@@ -208,12 +249,12 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
             let final_roots = (s.audit_root(), s.wal_head());
             drop(s);
 
-            // 6. Verify + reopen + re-read stored refusals via `receipt_outcome` (all must hide withdrawn spans)
+            // 6. Verify + reopen + re-read stored refusals via `receipt_outcome`
             let (verified, vj) = AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
             assert_eq!((verified.audit_root(), Some(vj.wal_head)), final_roots);
             assert_eq!(verified.receipt_outcome("sub-amb", "a").unwrap()["result"]["error"]["expected_by_kernel"]["candidate_spans"], ninth_span);
             assert_eq!(verified.receipt_outcome("batch-sub", "a").unwrap()["error"]["expected_by_kernel"]["candidate_spans"], ninth_span);
-            if rules == RULES_VERSION_5 {
+            if has_quote_at {
                 assert_eq!(verified.receipt_outcome("sub-wrong", "a").unwrap()["result"]["error"]["expected_by_kernel"]["candidate_spans"], ninth_span);
                 assert_eq!(verified.receipt_outcome("batch-rev", "owner").unwrap()["error"]["expected_by_kernel"]["candidate_spans"], ninth_span);
             }
@@ -222,7 +263,6 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
             let mut reopened = AuditState::open(&wal).unwrap();
             assert_eq!((reopened.audit_root(), reopened.wal_head()), final_roots);
             assert_eq!(reopened.receipt_outcome("sub-amb", "a").unwrap()["result"]["error"]["expected_by_kernel"]["candidate_spans"], ninth_span);
-            // Appending a checkpoint and verifying again must succeed cleanly.
             if rules == RULES_VERSION_3 {
                 let ck = json!({"key": "upgrade:test", "from": 0, "to": 0, "context": {"test": "upgrade"}});
                 let res = reopened.submit_operations_id("ck-1", "owner", &[], Some(ck)).unwrap();
@@ -238,12 +278,12 @@ fn canonical_wal_is_preserved_while_all_client_surfaces_filter_and_surface_ninth
 
 #[test]
 fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() {
-    // Covers across /3, /4, /5:
+    // Covers across /3, /4, /5, /6:
     // (i) no-withdrawal control,
     // (ii) whole-text withdrawal + ambiguous quote refusal,
-    // (iii) quote_at single-occurrence withdrawal + ambiguous quote refusal (/5),
-    // (iv) quote_at single-occurrence withdrawal + wrong quote_at submit refusal (/5),
-    // (v) quote_at single-occurrence withdrawal + wrong quote_at withdraw refusal (/5),
+    // (iii) quote_at single-occurrence withdrawal + ambiguous quote refusal (/5, /6),
+    // (iv) quote_at single-occurrence withdrawal + wrong quote_at submit refusal (/5, /6),
+    // (v) quote_at single-occurrence withdrawal + wrong quote_at withdraw refusal (/5, /6),
     // plus tamper checks and rc1-filtered-frame divergence rejection.
     const TEXT: &str = "Word and Word, done.";
     let scope = Scope { docs: vec!["a".into()], topic: None, ranges: Vec::new() };
@@ -257,6 +297,11 @@ fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() 
         (RULES_VERSION_5, "at_amb"),
         (RULES_VERSION_5, "at_wrong_submit"),
         (RULES_VERSION_5, "at_wrong_withdraw"),
+        (RULES_VERSION_6, "ctrl"),
+        (RULES_VERSION_6, "whole_amb"),
+        (RULES_VERSION_6, "at_amb"),
+        (RULES_VERSION_6, "at_wrong_submit"),
+        (RULES_VERSION_6, "at_wrong_withdraw"),
     ];
 
     for &(rules, mode) in cases {
@@ -310,14 +355,12 @@ fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() 
         };
         drop(s);
 
-        // Confirm the WAL frame itself recorded canonical unfiltered [[0,4],[9,13]].
         let frames = read_wal_frames(&wal);
         let last = frames.last().unwrap();
         let wal_err = if mode == "at_wrong_withdraw" { &last["body"]["outcome"]["error"] } else { &last["body"]["outcome"]["result"]["error"] };
         assert_eq!(wal_err["code"], expected_code.as_str(), "{rules} {mode}");
         assert_eq!(wal_err["expected_by_kernel"]["candidate_spans"], json!([[0, 4], [9, 13]]), "{rules} {mode}");
 
-        // Verify, re-read filtered refusal via receipt_outcome, append checkpoint on separate copy, reopen, re-verify.
         let (verified, _) = AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
         if !sub_id.is_empty() {
             let reread = verified.receipt_outcome(sub_id, "agent").unwrap();
@@ -338,7 +381,6 @@ fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() 
         AuditState::verify(&cont, &mut |_, _, _, _| {}).unwrap();
         AuditState::open(&cont).unwrap();
 
-        // Negative tamper check 1: mutating a raw byte breaks framing/checksum verification.
         let mut raw = std::fs::read(&wal).unwrap();
         let pos = raw.len() - 10;
         raw[pos] ^= 0x01;
@@ -346,8 +388,6 @@ fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() 
         std::fs::write(&bad_byte, raw).unwrap();
         assert!(AuditState::verify(&bad_byte, &mut |_, _, _, _| {}).is_err(), "{rules} {mode}: byte tamper must fail");
 
-        // Negative tamper check 2 (also models an rc1-created filtered refusal WAL):
-        // replacing candidate_spans with filtered spans and re-chaining outer frame hashes MUST fail semantic replay.
         if mode != "ctrl" {
             let mut rc1_like = frames.clone();
             let last_mut = rc1_like.last_mut().unwrap();
@@ -362,7 +402,6 @@ fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() 
             assert!(err.message.contains("diverged"), "{rules} {mode}: expected divergence, got {err}");
         }
 
-        // Negative tamper check 3: mutating audit_root and re-chaining MUST fail semantic replay.
         let mut forged_root = frames;
         forged_root.last_mut().unwrap()["body"]["audit_root"] = json!("0".repeat(64));
         let forged_wal = dir.wal("tamper_root.wal");
@@ -370,6 +409,108 @@ fn historical_wal_compatibility_matrix_reopen_checkpoint_and_tamper_rejection() 
         let err = AuditState::verify(&forged_wal, &mut |_, _, _, _| {}).err().expect("forged audit_root must fail");
         assert!(err.message.contains("diverged"), "{rules} {mode}: expected divergence, got {err}");
     }
+}
+
+#[test]
+fn rules6_external_excerpt_bytes_tape_precommit_filters_ninth_occurrence_without_wal_write() {
+    const DOSE: &str = "Dose is 10 mg.";
+    let mut nine_payload = String::new();
+    for i in 0..9 {
+        nine_payload.push_str(&format!("Arm {i}: {DOSE}\n"));
+    }
+
+    let dir = Folder::new("tape_precommit");
+    let run_id = "tape-cand-filter";
+    let signer = NoteSigner::generate("scribe").unwrap();
+    let vkey = signer.verifier().text();
+    let tape_dir = dir.0.join("tape");
+    let wal = dir.wal("tape.wal");
+
+    let mut st = AuditState::prepare_from_docs(&AuditOntology::base(), run_id, Vec::new()).unwrap();
+    st.set_rules_version(RULES_VERSION_6).unwrap();
+    let spec =
+        GenesisSpec { questions: json!([]), settings: json!({}), operator_meta: Some(json!({"scribe_pubkeys": [vkey], "external_excerpt_bytes": true})) };
+    st.start_journal(&wal, &spec).unwrap();
+    let genesis_hash = to_hex(&st.wal_head().unwrap());
+
+    let mut tape = TapeStore::open_or_create(&tape_dir, run_id).unwrap();
+    tape.bind(&genesis_hash, Some(&vkey)).unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(1), b"{\"path\":\"arms.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(1), nine_payload.as_bytes()).unwrap();
+    let (anchor, sig) = build_tape_head(run_id, "scribe", &signer, &genesis_hash, &tape, 0, &ZERO_HASH).unwrap();
+    st.append_tape_head("scribe", &anchor, &sig).unwrap();
+    st.put_document("owner", "reason", b"Withdrawn first eight.").unwrap();
+
+    let (doc_id, excerpt_bytes, proof) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[1, 2]).unwrap();
+    drop(tape);
+    let excerpt_text = String::from_utf8(excerpt_bytes.clone()).unwrap();
+    let offsets: Vec<usize> = excerpt_text.match_indices(DOSE).map(|(idx, _)| idx).collect();
+    assert_eq!(offsets.len(), 9);
+    let ninth = offsets[8];
+    let ninth_span = json!([[ninth, ninth + DOSE.len()]]);
+
+    st.attach_external_store(tape_dir.clone()).unwrap();
+    st.put_document_with_proof("scribe", &doc_id, &excerpt_bytes, Some(&proof)).unwrap();
+
+    for &at in &offsets[..8] {
+        st.withdraw_text_at_for("owner", &doc_id, DOSE, at, "reason").unwrap();
+    }
+
+    let entries_before = st.entries().unwrap();
+    let root_before = st.audit_root();
+    let scope = Scope { docs: vec![doc_id.clone()], topic: None, ranges: Vec::new() };
+    let amb_lines = [observe("o_amb", &doc_id, DOSE, None)];
+    let wrong_lines = [observe("o_wrong", &doc_id, DOSE, Some(ninth + 1))];
+
+    // 1. Pre-commit external_excerpt_bytes path on submit_records_id, submit_scoped_records_id, submit_records_relay,
+    //    and submit_operations_id must filter BEFORE take(8) and write ZERO WAL frames.
+    let rep_amb = st.submit_records_id("t-amb", "a", "T1", &scope, &amb_lines);
+    let err_amb = rep_amb.error.expect("tape ambiguous");
+    assert_eq!(err_amb.code, Code::AmbiguousQuoteSpan);
+    assert_eq!(err_amb.expected_by_kernel["candidate_spans"], ninth_span);
+
+    let rep_wrong = st.submit_records_id("t-wrong", "a", "T2", &scope, &wrong_lines);
+    let err_wrong = rep_wrong.error.expect("tape wrong quote_at");
+    assert_eq!((err_wrong.code, err_wrong.field.as_deref()), (Code::QuoteNotFoundInBytes, Some("quote_at")));
+    assert_eq!(err_wrong.expected_by_kernel["candidate_spans"], ninth_span);
+
+    let rep_scoped = st.submit_scoped_records_id("t-scoped", "a", "T3", &scope, &[], &wrong_lines);
+    assert_eq!(rep_scoped.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
+
+    let rep_relay = st.submit_records_relay("t-relay", "relay", "T4", &scope, &amb_lines);
+    assert_eq!(rep_relay.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
+
+    let batch_ops = vec![json!({
+        "kind": "submit",
+        "directive": "T5",
+        "scope": {"docs": [&doc_id], "topic": null, "ranges": []},
+        "lines": wrong_lines,
+    })];
+    let batch_err = st.submit_operations_id("t-batch", "a", &batch_ops, None).unwrap_err();
+    assert_eq!(batch_err.expected_by_kernel["candidate_spans"], ninth_span);
+
+    // 2. Pre-commit revoke_text path on tape: and preview paths must also return only the 9th span and write ZERO WAL frames.
+    let w_err = st.withdraw_text_at_for("owner", &doc_id, DOSE, ninth + 1, "reason").unwrap_err();
+    assert_eq!((w_err.code, w_err.field.as_deref()), (Code::QuoteNotFoundInBytes, Some("quote_at")));
+    assert_eq!(w_err.expected_by_kernel["candidate_spans"], ninth_span);
+
+    let prev_sub = st.preview_scoped_records_id("t-prev", "a", "T6", &scope, &[], &amb_lines);
+    assert_eq!(prev_sub.error.unwrap().expected_by_kernel["candidate_spans"], ninth_span);
+
+    let prev_w = st.preview_withdraw_text_at("owner", &doc_id, DOSE, ninth + 1).err().expect("tape preview wrong quote_at");
+    assert_eq!(prev_w.expected_by_kernel["candidate_spans"], ninth_span);
+
+    assert_eq!((st.entries().unwrap(), st.audit_root()), (entries_before, root_before), "pre-commit tape refusals must not append WAL frames");
+
+    // 3. Submitting the standing 9th occurrence succeeds and replays/verifies cleanly even after scrubbing external blobs!
+    let ok = st.submit_records_id("t-ok", "a", "T7", &scope, &[observe("o_ok", &doc_id, DOSE, Some(ninth))]);
+    assert!(ok.error.is_none(), "{:?}", ok.error);
+    drop(st);
+
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
+    scrub_blobs(&tape_dir, &[1, 2]).unwrap();
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
+    AuditState::open(&wal).unwrap();
 }
 
 #[test]
@@ -398,7 +539,6 @@ fn dispatcher_repair_cards_filter_candidate_spans_and_preserve_task_repair_count
     let task_id = t["task_id"].as_str().unwrap().to_string();
     let p = t["local_id_prefix"].as_str().unwrap();
 
-    // Ambiguous quote after withdrawing second occurrence: card error, refused[0], and problems[0] all show only [first, first+len].
     let r = d.submit(&mut s, &task_id, "w1", &[observe(&format!("{p}o1"), ARMS, QUOTE, None)], 0);
     assert_eq!(r["status"], "REPAIR_REQUIRED", "{r}");
     assert_eq!(r["error"]["code"], "AMBIGUOUS_QUOTE_SPAN");
@@ -407,7 +547,6 @@ fn dispatcher_repair_cards_filter_candidate_spans_and_preserve_task_repair_count
     assert_eq!(r["problems"][0]["error"]["expected_by_kernel"]["candidate_spans"], json!([[first, first + QUOTE.len()]]), "{r}");
     assert_eq!(d.stats.repairs, 1);
 
-    // Wrong quote_at also hides withdrawn occurrence and increments repair counter + persists task-repair checkpoint mark.
     let r2 = d.submit(&mut s, &task_id, "w1", &[observe(&format!("{p}o2"), ARMS, QUOTE, Some(second + 1))], 0);
     assert_eq!(r2["status"], "REPAIR_REQUIRED", "{r2}");
     assert_eq!((r2["error"]["code"].as_str(), r2["error"]["field"].as_str()), (Some("QUOTE_NOT_FOUND_IN_BYTES"), Some("quote_at")));
@@ -478,7 +617,7 @@ fn receipt_outcome_preserves_full_non_hint_errors_and_filtered_controls_across_r
         })
     };
 
-    for rules in [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION_5] {
+    for rules in [RULES_VERSION_3, RULES_VERSION_4, RULES_VERSION_5, RULES_VERSION_6] {
         let dir = Folder::new("receipt_non_hint");
         let wal = dir.wal("run.wal");
         let mut s = start_wal(&wal, "receipt-non-hint", rules, vec![("d".into(), b"one two one".to_vec()), ("reason".into(), b"Withdrawn.".to_vec())]);
@@ -551,7 +690,6 @@ fn receipt_outcome_preserves_full_non_hint_errors_and_filtered_controls_across_r
         let wal_amb_after = read_wal_frames(&wal).last().unwrap()["body"]["outcome"]["result"].clone();
         assert_eq!(wal_amb_after["error"]["expected_by_kernel"]["candidate_spans"], json!([[0, 3], [8, 11]]));
         assert_eq!(s.receipt_outcome("amb-after", "agent").unwrap()["result"], amb_after_expected, "{rules}: immediate amb-after");
-        // Earlier amb-before receipt re-read after withdrawal also hides withdrawn spans while preserving all other error fields.
         assert_eq!(s.receipt_outcome("amb-before", "agent").unwrap()["result"], amb_after_expected, "{rules}: amb-before filtered after withdrawal");
         let len_before = std::fs::metadata(&wal).unwrap().len();
         let retry_amb_after = s.submit_records_id("amb-after", "agent", "task", &scope, &amb_lines);
@@ -561,7 +699,6 @@ fn receipt_outcome_preserves_full_non_hint_errors_and_filtered_controls_across_r
         let final_roots = (s.audit_root(), s.wal_head());
         drop(s);
 
-        // Check after AuditState::verify and after AuditState::open: full equality of error JSON, accepted, and failed_index.
         let (verified, vj) = AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
         assert_eq!((verified.audit_root(), Some(vj.wal_head)), final_roots);
         assert_eq!(verified.receipt_outcome("missing", "agent").unwrap()["result"], missing_expected, "{rules}: verify missing");
@@ -577,4 +714,325 @@ fn receipt_outcome_preserves_full_non_hint_errors_and_filtered_controls_across_r
         assert_eq!(reopened.receipt_outcome("partial", "agent").unwrap()["result"], partial_expected, "{rules}: open partial");
         assert_eq!(reopened.receipt_outcome("amb-after", "agent").unwrap()["result"], amb_after_expected, "{rules}: open amb-after");
     }
+}
+
+#[test]
+fn rules6_multiline_tape_precommit_filters_failing_second_line_doc_not_first() {
+    let dir = Folder::new("tape_multiline");
+    let run_id = "tape-multiline-filter";
+    let signer = NoteSigner::generate("scribe").unwrap();
+    let vkey = signer.verifier().text();
+    let tape_dir = dir.0.join("tape");
+    let wal = dir.wal("tape.wal");
+
+    let mut st = AuditState::prepare_from_docs(&AuditOntology::base(), run_id, Vec::new()).unwrap();
+    st.set_rules_version(RULES_VERSION_6).unwrap();
+    let spec =
+        GenesisSpec { questions: json!([]), settings: json!({}), operator_meta: Some(json!({"scribe_pubkeys": [vkey], "external_excerpt_bytes": true})) };
+    st.start_journal(&wal, &spec).unwrap();
+    let genesis_hash = to_hex(&st.wal_head().unwrap());
+
+    let mut tape = TapeStore::open_or_create(&tape_dir, run_id).unwrap();
+    tape.bind(&genesis_hash, Some(&vkey)).unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(1), b"{\"path\":\"d1.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(1), b"Doc1 unique fact. Doc1 removed clause.\n").unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(2), b"{\"path\":\"d2.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(2), b"Alpha token here and Alpha token there.\n").unwrap();
+    let (anchor, sig) = build_tape_head(run_id, "scribe", &signer, &genesis_hash, &tape, 0, &ZERO_HASH).unwrap();
+    st.append_tape_head("scribe", &anchor, &sig).unwrap();
+    st.put_document("owner", "reason", b"Withdrawal notice.").unwrap();
+
+    let (doc1, bytes1, proof1) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[1, 2]).unwrap();
+    let (doc2, bytes2, proof2) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[3, 4]).unwrap();
+    drop(tape);
+    let text2 = String::from_utf8(bytes2.clone()).unwrap();
+    let doc2_offsets: Vec<usize> = text2.match_indices("Alpha token").map(|(i, _)| i).collect();
+    assert_eq!(doc2_offsets.len(), 2);
+
+    st.attach_external_store(tape_dir.clone()).unwrap();
+    st.put_document_with_proof("scribe", &doc1, &bytes1, Some(&proof1)).unwrap();
+    st.put_document_with_proof("scribe", &doc2, &bytes2, Some(&proof2)).unwrap();
+
+    // Withdraw a clause in doc1 and the first "Alpha token" in doc2.
+    st.withdraw_text_for("owner", &doc1, "Doc1 removed clause.", "reason").unwrap();
+    st.withdraw_text_at_for("owner", &doc2, "Alpha token", doc2_offsets[0], "reason").unwrap();
+
+    let entries_before = st.entries().unwrap();
+    let root_before = st.audit_root();
+    let scope = Scope { docs: vec![doc1.clone(), doc2.clone()], topic: None, ranges: Vec::new() };
+    // Line 0 is a valid unique observe on doc1 (which has withdrawals); line 1 fails with AmbiguousQuoteSpan on doc2.
+    let lines = [observe("o1", &doc1, "Doc1 unique fact.", None), observe("o2", &doc2, "Alpha token", None)];
+    let expected_doc2_span = json!([[doc2_offsets[1], doc2_offsets[1] + "Alpha token".len()]]);
+
+    let rep = st.submit_records_id("ml-sub", "agent", "T1", &scope, &lines);
+    assert_eq!(rep.failed_index, Some(1), "failing tape line at index 1 must report failed_index Some(1)");
+    assert!(rep.accepted.is_empty(), "pre-commit refusal must remain atomic with empty accepted");
+    let err = rep.error.expect("second line must fail with AmbiguousQuoteSpan");
+    assert_eq!((err.code, err.field.as_deref()), (Code::AmbiguousQuoteSpan, Some("exact_quote")));
+    assert_eq!(err.expected_by_kernel["candidate_spans"], expected_doc2_span, "must return doc2's filtered spans, not doc1's");
+
+    let rep_scoped = st.submit_scoped_records_id("ml-scoped", "agent", "T2", &scope, &[], &lines);
+    assert_eq!(rep_scoped.failed_index, Some(1), "scoped submit failing tape line at index 1 must report failed_index Some(1)");
+    assert!(rep_scoped.accepted.is_empty());
+    let err_scoped = rep_scoped.error.expect("second line must fail on scoped submit");
+    assert_eq!(err_scoped.expected_by_kernel["candidate_spans"], expected_doc2_span);
+
+    assert_eq!((st.entries().unwrap(), st.audit_root()), (entries_before, root_before), "pre-commit tape refusals must not append WAL frames");
+    drop(st);
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
+}
+
+#[test]
+fn rules6_tape_precommit_failed_index_matches_preview_at_positions_0_1_2_and_mixed_batches() {
+    let dir = Folder::new("tape_positions");
+    let run_id = "tape-positions-012";
+    let signer = NoteSigner::generate("scribe").unwrap();
+    let vkey = signer.verifier().text();
+    let tape_dir = dir.0.join("tape");
+    let wal = dir.wal("tape.wal");
+
+    let mut st = AuditState::prepare_from_docs(&AuditOntology::base(), run_id, Vec::new()).unwrap();
+    st.set_rules_version(RULES_VERSION_6).unwrap();
+    let spec =
+        GenesisSpec { questions: json!([]), settings: json!({}), operator_meta: Some(json!({"scribe_pubkeys": [vkey], "external_excerpt_bytes": true})) };
+    st.start_journal(&wal, &spec).unwrap();
+    let genesis_hash = to_hex(&st.wal_head().unwrap());
+
+    let mut tape = TapeStore::open_or_create(&tape_dir, run_id).unwrap();
+    tape.bind(&genesis_hash, Some(&vkey)).unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(1), b"{\"path\":\"d1.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(1), b"Doc1 unique fact. Doc1 removed clause.\n").unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(2), b"{\"path\":\"d2.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(2), b"Alpha token here and Alpha token there.\n").unwrap();
+    let (anchor, sig) = build_tape_head(run_id, "scribe", &signer, &genesis_hash, &tape, 0, &ZERO_HASH).unwrap();
+    st.append_tape_head("scribe", &anchor, &sig).unwrap();
+    st.put_document("owner", "reason", b"Reason line ok.").unwrap();
+
+    let (doc1, bytes1, proof1) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[1, 2]).unwrap();
+    let (doc2, bytes2, proof2) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[3, 4]).unwrap();
+    drop(tape);
+    let text2 = String::from_utf8(bytes2.clone()).unwrap();
+    let doc2_offsets: Vec<usize> = text2.match_indices("Alpha token").map(|(i, _)| i).collect();
+    assert_eq!(doc2_offsets.len(), 2);
+    let expected_doc2_span = json!([[doc2_offsets[1], doc2_offsets[1] + "Alpha token".len()]]);
+
+    st.attach_external_store(tape_dir.clone()).unwrap();
+    st.put_document_with_proof("scribe", &doc1, &bytes1, Some(&proof1)).unwrap();
+    st.put_document_with_proof("scribe", &doc2, &bytes2, Some(&proof2)).unwrap();
+
+    st.withdraw_text_for("owner", &doc1, "Doc1 removed clause.", "reason").unwrap();
+    st.withdraw_text_at_for("owner", &doc2, "Alpha token", doc2_offsets[0], "reason").unwrap();
+
+    let scope = Scope { docs: vec!["reason".into(), doc1.clone(), doc2.clone()], topic: None, ranges: Vec::new() };
+    let ok_reason = observe("o_reason", "reason", "Reason line ok.", None);
+    let ok_doc1 = observe("o_doc1", &doc1, "Doc1 unique fact.", None);
+    let ok_claim = json!({
+        "kind": "claim",
+        "local_id": "c_reason",
+        "text": "Reason line is confirmed.",
+        "subject": "reason",
+        "stance": "reported",
+        "based_on": ["o_reason"],
+    });
+
+    let failing_variants = [
+        ("amb", observe("o_fail", &doc2, "Alpha token", None), Code::AmbiguousQuoteSpan, Some("exact_quote"), Some(expected_doc2_span.clone())),
+        (
+            "wrong_at",
+            observe("o_fail", &doc2, "Alpha token", Some(doc2_offsets[1] + 1)),
+            Code::QuoteNotFoundInBytes,
+            Some("quote_at"),
+            Some(expected_doc2_span),
+        ),
+        ("missing", observe("o_fail", &doc2, "Absent phrase.", None), Code::QuoteNotFoundInBytes, Some("exact_quote"), None),
+    ];
+
+    let mut seq_n = 0usize;
+    for (vname, fail_line, want_code, want_field, want_spans) in &failing_variants {
+        let batches: Vec<(&str, usize, Vec<Value>)> = vec![
+            ("pos0", 0, vec![fail_line.clone()]),
+            ("pos1_tape_then_fail", 1, vec![ok_doc1.clone(), fail_line.clone()]),
+            ("pos2_reason_tape_fail", 2, vec![ok_reason.clone(), ok_doc1.clone(), fail_line.clone()]),
+            ("pos2_reason_claim_fail", 2, vec![ok_reason.clone(), ok_claim.clone(), fail_line.clone()]),
+        ];
+
+        for (bname, want_idx, lines) in batches {
+            seq_n += 1;
+            let entries_before = st.entries().unwrap();
+            let root_before = st.audit_root();
+            let head_before = st.wal_head();
+            let records_before = st.head();
+            let wal_bytes_before = std::fs::read(&wal).unwrap();
+
+            // 1. preview_scoped_records_id: accepts the valid prefix, fails at exact want_idx.
+            let prev = st.preview_scoped_records_id(&format!("p-{seq_n}"), "agent", "T", &scope, &[], &lines);
+            assert_eq!(prev.accepted.len(), want_idx, "{vname}/{bname}: preview accepted prefix");
+            assert_eq!(prev.failed_index, Some(want_idx), "{vname}/{bname}: preview failed_index");
+            let prev_err = prev.error.expect("preview must fail");
+            assert_eq!((prev_err.code, prev_err.field.as_deref()), (*want_code, *want_field), "{vname}/{bname}: preview err");
+            if let Some(ref spans) = want_spans {
+                assert_eq!(prev_err.expected_by_kernel["candidate_spans"], *spans, "{vname}/{bname}: preview spans");
+            }
+
+            // 2. submit_records_id, submit_scoped_records_id, and submit_records_relay:
+            //    atomic pre-commit refusal (empty accepted, exact failed_index, zero WAL/receipt/root mutation).
+            for (kind, id) in [("submit", format!("s-{seq_n}")), ("scoped", format!("sc-{seq_n}")), ("relay", format!("r-{seq_n}"))] {
+                let rep = match kind {
+                    "submit" => st.submit_records_id(&id, "agent", "T", &scope, &lines),
+                    "scoped" => st.submit_scoped_records_id(&id, "agent", "T", &scope, &[], &lines),
+                    _ => st.submit_records_relay(&id, "agent", "T", &scope, &lines),
+                };
+                assert!(rep.accepted.is_empty(), "{vname}/{bname}/{kind}: pre-commit refusal must be atomic (accepted empty)");
+                assert_eq!(rep.failed_index, Some(want_idx), "{vname}/{bname}/{kind}: failed_index");
+                let err = rep.error.expect("submit must fail");
+                assert_eq!((err.code, err.field.as_deref()), (*want_code, *want_field), "{vname}/{bname}/{kind}: err");
+                if let Some(ref spans) = want_spans {
+                    assert_eq!(err.expected_by_kernel["candidate_spans"], *spans, "{vname}/{bname}/{kind}: spans");
+                }
+                assert!(st.receipt_outcome(&id, "agent").is_none(), "{vname}/{bname}/{kind}: no receipt created");
+                assert_eq!(
+                    (st.entries().unwrap(), st.audit_root(), st.wal_head(), st.head()),
+                    (entries_before, root_before, head_before, records_before),
+                    "{vname}/{bname}/{kind}: state/roots/records must not change"
+                );
+                assert_eq!(std::fs::read(&wal).unwrap(), wal_bytes_before, "{vname}/{bname}/{kind}: WAL bytes must not change");
+            }
+        }
+    }
+
+    // Whole-command / non-line errors must keep failed_index Some(0) (never invent a line index).
+    let two_lines = vec![ok_reason.clone(), ok_doc1.clone()];
+    let bad_actor = st.submit_records_id("bad-actor", "", "T", &scope, &two_lines);
+    assert_eq!((bad_actor.failed_index, bad_actor.error.as_ref().map(|e| (e.code, e.field.as_deref()))), (Some(0), Some((Code::BadField, Some("actor")))));
+    let bad_id = st.submit_scoped_records_id("", "agent", "T", &scope, &[], &two_lines);
+    assert_eq!((bad_id.failed_index, bad_id.error.as_ref().map(|e| (e.code, e.field.as_deref()))), (Some(0), Some((Code::BadField, Some("submission_id")))));
+
+    // Commit one valid submission so we can test submission_id collision with different content -> failed_index Some(0).
+    let ok_sub = st.submit_records_id("collision-id", "agent", "T-ok", &scope, std::slice::from_ref(&ok_reason));
+    assert!(ok_sub.error.is_none(), "{:?}", ok_sub.error);
+    let collision = st.submit_records_id("collision-id", "agent", "T-ok", &scope, &[ok_reason.clone(), ok_claim.clone()]);
+    assert!(collision.accepted.is_empty());
+    assert_eq!(
+        (collision.failed_index, collision.error.as_ref().map(|e| (e.code, e.field.as_deref()))),
+        (Some(0), Some((Code::BadField, Some("submission_id"))))
+    );
+    let collision_scoped = st.submit_scoped_records_id("collision-id", "agent", "T-ok", &scope, &[], &[ok_reason.clone(), ok_claim]);
+    assert!(collision_scoped.accepted.is_empty());
+    assert_eq!(
+        (collision_scoped.failed_index, collision_scoped.error.as_ref().map(|e| (e.code, e.field.as_deref()))),
+        (Some(0), Some((Code::BadField, Some("submission_id"))))
+    );
+
+    // Headless unavailable external bytes at position 1 reports failed_index Some(1) on both submit methods.
+    drop(st);
+    scrub_blobs(&tape_dir, &[1, 2, 3, 4]).unwrap();
+    let mut headless = AuditState::open(&wal).unwrap();
+    let headless_before = std::fs::read(&wal).unwrap();
+    let headless_lines = vec![ok_reason.clone(), observe("o_hl", &doc1, "Doc1 unique fact.", Some(0))];
+    for (kind, id) in [("submit", "hl-s"), ("scoped", "hl-sc")] {
+        let rep = if kind == "submit" {
+            headless.submit_records_id(id, "agent", "T-hl", &scope, &headless_lines)
+        } else {
+            headless.submit_scoped_records_id(id, "agent", "T-hl", &scope, &[], &headless_lines)
+        };
+        assert!(rep.accepted.is_empty());
+        assert_eq!(rep.failed_index, Some(1), "headless unavailable tape bytes at index 1 ({kind})");
+        assert_eq!(rep.error.as_ref().map(|e| e.code), Some(Code::QuoteNotFoundInBytes));
+        assert!(headless.receipt_outcome(id, "agent").is_none());
+        assert_eq!(std::fs::read(&wal).unwrap(), headless_before);
+    }
+
+    // Closed journal keeps whole-command failed_index Some(0).
+    headless.seal().unwrap();
+    headless.close_run().unwrap();
+    let closed_rep = headless.submit_records_id("after-close", "agent", "T-closed", &scope, &headless_lines);
+    assert!(closed_rep.accepted.is_empty());
+    assert_eq!((closed_rep.failed_index, closed_rep.error.as_ref().map(|e| (e.code, e.field.as_deref()))), (Some(0), Some((Code::BadField, Some("command")))));
+    drop(headless);
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
+}
+
+#[test]
+fn rules6_tape_explicit_quote_at_idempotent_retry_after_scrub_blobs_and_open() {
+    let dir = Folder::new("tape_explicit_retry");
+    let run_id = "tape-explicit-retry";
+    let signer = NoteSigner::generate("scribe").unwrap();
+    let vkey = signer.verifier().text();
+    let tape_dir = dir.0.join("tape");
+    let wal = dir.wal("tape.wal");
+
+    let mut st = AuditState::prepare_from_docs(&AuditOntology::base(), run_id, Vec::new()).unwrap();
+    st.set_rules_version(RULES_VERSION_6).unwrap();
+    let spec =
+        GenesisSpec { questions: json!([]), settings: json!({}), operator_meta: Some(json!({"scribe_pubkeys": [vkey], "external_excerpt_bytes": true})) };
+    st.start_journal(&wal, &spec).unwrap();
+    let genesis_hash = to_hex(&st.wal_head().unwrap());
+
+    let mut tape = TapeStore::open_or_create(&tape_dir, run_id).unwrap();
+    tape.bind(&genesis_hash, Some(&vkey)).unwrap();
+    tape.append("worker", "client_to_server", "request", Some("read"), json!(1), b"{\"path\":\"d1.txt\"}").unwrap();
+    tape.append("worker", "server_to_client", "response", Some("read"), json!(1), b"Pinned explicit fact here.\n").unwrap();
+    let (anchor, sig) = build_tape_head(run_id, "scribe", &signer, &genesis_hash, &tape, 0, &ZERO_HASH).unwrap();
+    st.append_tape_head("scribe", &anchor, &sig).unwrap();
+
+    let (doc1, bytes1, proof1) = build_excerpt_and_proof(&tape_dir, tape.events(), tape.len(), &[1, 2]).unwrap();
+    drop(tape);
+    let text1 = String::from_utf8(bytes1.clone()).unwrap();
+    let fact_at = text1.find("Pinned explicit fact here.").unwrap();
+
+    st.attach_external_store(tape_dir.clone()).unwrap();
+    st.put_document_with_proof("scribe", &doc1, &bytes1, Some(&proof1)).unwrap();
+
+    let scope = Scope { docs: vec![doc1.clone()], topic: None, ranges: Vec::new() };
+    let line_a = [observe("o_a", &doc1, "Pinned explicit fact here.", Some(fact_at))];
+    let line_b = [observe("o_b", &doc1, "Pinned explicit fact here.", Some(fact_at))];
+
+    let first_a = st.submit_records_id("explicit-id", "agent", "T1", &scope, &line_a);
+    assert!(first_a.error.is_none() && first_a.accepted.len() == 1, "{first_a:?}");
+    let first_b = st.submit_scoped_records_id("explicit-scoped", "agent", "T2", &scope, &[], &line_b);
+    assert!(first_b.error.is_none() && first_b.accepted.len() == 1, "{first_b:?}");
+
+    let expected_entries = st.entries().unwrap();
+    let expected_root = st.audit_root();
+    let expected_head = st.wal_head();
+    let expected_receipt_a = st.receipt_outcome("explicit-id", "agent").unwrap();
+    let expected_receipt_b = st.receipt_outcome("explicit-scoped", "agent").unwrap();
+    drop(st);
+
+    let expected_wal_bytes = std::fs::read(&wal).unwrap();
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
+
+    // Scrub external tape blobs and reopen headless without attaching an external store.
+    scrub_blobs(&tape_dir, &[1, 2]).unwrap();
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
+    let mut reopened = AuditState::open(&wal).unwrap();
+
+    // 1. Exact idempotent retry with explicit quote_at succeeds from receipt without mutating WAL.
+    let retry_a = reopened.submit_records_id("explicit-id", "agent", "T1", &scope, &line_a);
+    assert!(retry_a.error.is_none(), "{retry_a:?}");
+    assert_eq!(retry_a.accepted, first_a.accepted);
+
+    let retry_b = reopened.submit_scoped_records_id("explicit-scoped", "agent", "T2", &scope, &[], &line_b);
+    assert!(retry_b.error.is_none(), "{retry_b:?}");
+    assert_eq!(retry_b.accepted, first_b.accepted);
+
+    assert_eq!((reopened.entries().unwrap(), reopened.audit_root(), reopened.wal_head()), (expected_entries, expected_root, expected_head));
+    assert_eq!(std::fs::read(&wal).unwrap(), expected_wal_bytes);
+
+    // 2. Modified content under the same submission_id fails with BAD_FIELD on submission_id and failed_index Some(0).
+    let modified_a = [observe("o_a", &doc1, "Pinned explicit fact", Some(fact_at))];
+    let col_a = reopened.submit_records_id("explicit-id", "agent", "T1", &scope, &modified_a);
+    assert!(col_a.accepted.is_empty());
+    assert_eq!((col_a.failed_index, col_a.error.as_ref().map(|e| (e.code, e.field.as_deref()))), (Some(0), Some((Code::BadField, Some("submission_id")))));
+
+    let col_b = reopened.submit_scoped_records_id("explicit-scoped", "agent", "T2", &scope, &[], &modified_a);
+    assert!(col_b.accepted.is_empty());
+    assert_eq!((col_b.failed_index, col_b.error.as_ref().map(|e| (e.code, e.field.as_deref()))), (Some(0), Some((Code::BadField, Some("submission_id")))));
+
+    assert_eq!(reopened.receipt_outcome("explicit-id", "agent").unwrap(), expected_receipt_a);
+    assert_eq!(reopened.receipt_outcome("explicit-scoped", "agent").unwrap(), expected_receipt_b);
+    assert_eq!((reopened.entries().unwrap(), reopened.audit_root(), reopened.wal_head()), (expected_entries, expected_root, expected_head));
+    assert_eq!(std::fs::read(&wal).unwrap(), expected_wal_bytes);
+    drop(reopened);
+    AuditState::verify(&wal, &mut |_, _, _, _| {}).unwrap();
 }

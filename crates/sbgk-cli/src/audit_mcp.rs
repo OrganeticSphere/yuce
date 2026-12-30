@@ -56,7 +56,7 @@ const PROTOCOL: &str = "2025-06-18";
 /// The reading tools beyond `audit_status` and `audit_record` (SPEC_V02_STEP3): they never write, not even what the
 /// dispatcher keeps pending (see `reads_only`), and stay open after the run is closed (a preview of a withdrawal then answers with
 /// the refusal the withdrawal would get). `audit_leases` is one of them: it reads the dispatcher's open leases and takes no step.
-const READ_TOOLS: [&str; 11] = [
+const READ_TOOLS: [&str; 13] = [
     "audit_dependents",
     "audit_active_claims",
     "audit_diff",
@@ -68,6 +68,8 @@ const READ_TOOLS: [&str; 11] = [
     "audit_keys",
     "audit_context",
     "audit_snapshot",
+    "audit_proof",
+    "audit_verify",
 ];
 const UNAUTHORIZED: i64 = -32001;
 const FORBIDDEN: i64 = -32003;
@@ -82,6 +84,8 @@ enum Role {
     Swarm,
     Builder,
     Owner,
+    Scribe,
+    Relay,
 }
 
 impl Role {
@@ -90,6 +94,8 @@ impl Role {
             "swarm" => Some(Role::Swarm),
             "builder" => Some(Role::Builder),
             "owner" => Some(Role::Owner),
+            "scribe" => Some(Role::Scribe),
+            "relay" => Some(Role::Relay),
             _ => None,
         }
     }
@@ -99,14 +105,59 @@ impl Role {
             Role::Swarm => "swarm",
             Role::Builder => "builder",
             Role::Owner => "owner",
+            Role::Scribe => "scribe",
+            Role::Relay => "relay",
         }
     }
 
-    fn tools(self) -> &'static [&'static str] {
+    fn tools(self, swarm_receipts: bool) -> &'static [&'static str] {
         match self {
-            Role::Swarm => &["audit_acquire", "audit_submit", "audit_renew", "audit_release"],
+            Role::Swarm if !swarm_receipts => &["audit_acquire", "audit_submit", "audit_renew", "audit_release"],
+            Role::Swarm => &["audit_acquire", "audit_submit", "audit_renew", "audit_release", "audit_submission_status"],
             Role::Builder => &["audit_next_card", "audit_submit_ops", "audit_builder_failure"],
+            Role::Scribe => &[
+                "audit_submission_status",
+                "audit_append_tape_head",
+                "audit_put_tape_excerpt",
+                "audit_record_gate_verdict",
+                "audit_seal",
+                "audit_status",
+                "audit_record",
+                "audit_dependents",
+                "audit_active_claims",
+                "audit_diff",
+                "audit_fallen",
+                "audit_coverage",
+                "audit_withdraw_preview",
+                "audit_leases",
+                "audit_key",
+                "audit_keys",
+                "audit_context",
+            ],
+            Role::Relay => &[
+                "audit_submission_status",
+                "audit_status",
+                "audit_record",
+                "audit_dependents",
+                "audit_active_claims",
+                "audit_diff",
+                "audit_fallen",
+                "audit_coverage",
+                "audit_withdraw_preview",
+                "audit_leases",
+                "audit_key",
+                "audit_keys",
+                "audit_context",
+                "audit_put_document",
+                "audit_submit",
+                "audit_revoke",
+                "audit_withdraw_text",
+                "audit_observation",
+                "audit_proof",
+                "audit_seal",
+            ],
             Role::Owner => &[
+                "audit_submission_status",
                 "audit_status",
                 "audit_leases",
                 "audit_links",
@@ -123,6 +174,8 @@ impl Role {
                 "audit_keys",
                 "audit_context",
                 "audit_snapshot",
+                "audit_proof",
+                "audit_verify",
                 "audit_put_document",
                 "audit_checkpoint",
                 "audit_revoke",
@@ -149,6 +202,12 @@ impl Role {
                 "R2R audit owner: the run's status, its links, decisions on links and concepts, the terminal receipt, and audit_close \
                  to end a terminal run (the agents are then told DONE)."
             }
+            Role::Scribe => {
+                "R2R external tape scribe: anchor signed tape_head frames, commit Merkle-proved tape excerpts, and record gate verdicts."
+            }
+            Role::Relay => {
+                "R2R cross-log relay client: deliver verified exports, record transitions and seals, and read observations and proofs without scribe or close privileges."
+            }
         }
     }
 }
@@ -171,7 +230,7 @@ fn parse_subjects(v: &Value) -> Result<Vec<Subject>, String> {
     for s in list {
         let field = |k: &str| s.get(k).and_then(|x| x.as_str()).ok_or(format!("every subject needs a string '{k}'"));
         let (token, id) = (field("token")?, field("id")?);
-        let role = Role::parse(field("role")?).ok_or("role is one of swarm, builder, owner")?;
+        let role = Role::parse(field("role")?).ok_or("role is one of swarm, builder, owner, scribe, relay")?;
         if token.len() < MIN_TOKEN_BYTES || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(format!("the token of '{id}' needs at least {MIN_TOKEN_BYTES} bytes without spaces or control characters"));
         }
@@ -301,6 +360,8 @@ struct Run {
     sign_failures_told: usize,
     /// The questions whose `about` no document of the run holds (the architect, 11.11.2026).
     about_unmatched: Vec<Value>,
+    /// Path of the active WAL file on disk, used for read-only observation and proof exports at sealed prefixes.
+    wal_path: PathBuf,
 }
 
 /// Backpressure liveness (run 10A-17): when the graph builder's cursor has not moved for the stall time while records wait, the
@@ -379,11 +440,42 @@ fn hex_arg<T>(args: &Value, k: &str, wrap: fn(sbgk_core::hash::Hash) -> T) -> Re
 /// What a swarm agent sees of an answer (contract v0.1 R8): the directive and the repair hint, not the run's counters. The hint
 /// is the kernel's error as it writes it (`expected_by_kernel`, `obligation`) and the problems of the lines not taken (Codex's
 /// review of 8716bf2, F1: the filter kept a key the kernel never writes, so no expected value and no problems reached an agent).
+/// Replay the stable part of a Swarm reply. Never persist prompts, problem text,
+/// or withdrawn evidence in a retry checkpoint.
+fn swarm_wire(mut status: Value, lines: &[Value], replayed: bool) -> Value {
+    status["replayed"] = json!(replayed);
+    status["wal_head"] = status["current_wal_head"].clone();
+    if status["status"] == "INCOMPLETE" {
+        status["resubmit"] = json!(false);
+        return status;
+    }
+    let ids = status["accepted_ids"].as_array().cloned().unwrap_or_default();
+    let short: Vec<_> = ids.iter().filter_map(|v| v.as_str()?.get(..16).map(|s| format!("@{s}"))).collect();
+    let mut accepted = Map::new();
+    if let Some(indices) = status["accepted_line_indices"].as_array() {
+        for (pos, id) in indices.iter().zip(&short) {
+            if let Some(name) = pos.as_u64().and_then(|n| lines.get(n as usize)).and_then(|v| v["local_id"].as_str()) {
+                accepted.insert(name.to_owned(), json!(id));
+            }
+        }
+    }
+    if status["status"] == "PARTIAL" || status["status"] == "REFUSED" {
+        status["status"] = json!("REPAIR_REQUIRED");
+        if status["accepted_line_indices"].is_array() {
+            status["not_stored"] = json!(lines.iter().filter_map(|v| v["local_id"].as_str()).filter(|name| !accepted.contains_key(*name)).collect::<Vec<_>>());
+        }
+    }
+    status["accepted"] = json!(short);
+    status["accepted_locals"] = Value::Object(accepted);
+    status
+}
+
 fn for_swarm(out: Value) -> Value {
     // repair_scope says whether any line of the attempt was stored (Codex's e2464d8): the dispatcher wrote it, this filter dropped it,
     // so every live reply of 10A-14 reached the runner without it
     // refused, excluded and extended: what item-wise acceptance stored and left out (the consilium of 10A-17, Gemini's plan step 1)
-    const KEEP: [&str; 40] = [
+    const KEEP: [&str; 41] = [
+        "scope",
         "unresolved",
         "failures",
         "durable",
@@ -452,12 +544,107 @@ fn summary_line(v: &Value) -> String {
         .join(" ")
 }
 
-fn tool_defs() -> Vec<Value> {
+fn owner_verify(wal: &Path, live: Option<&AuditState>, args: &Value) -> Value {
+    let Some(fields) = args.as_object() else { return bad_arg("expected an object") };
+    if fields.keys().any(|k| !matches!(k.as_str(), "checkpoint" | "key")) {
+        return bad_arg("unexpected verification option");
+    }
+    let checkpoint = match args.get("checkpoint") {
+        None => None,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|&n| n > 0) {
+            Some(n) => Some(n),
+            None => return bad_arg("expected a positive seal number"),
+        },
+    };
+    let key = match args.get("key") {
+        None => None,
+        Some(Value::String(key)) if checkpoint.is_some() => Some(key.as_str()),
+        _ => return bad_arg("key requires a checkpoint"),
+    };
+
+    sbgk_core::audit::bundle::verify_at(wal, live, checkpoint, key).unwrap_or_else(|e| json!({"status":"error","code":e.code()}))
+}
+
+fn owner_proof(wal: &Path, state: &AuditState, args: &Value) -> Value {
+    if args.get("with_status").is_some_and(|status| !status.is_boolean()) {
+        return bad_arg("with_status must be boolean");
+    }
+    let Some(record) = args.get("record").and_then(Value::as_str) else {
+        return bad_arg("missing 'record'");
+    };
+    let legacy = match args.get("self_contained") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        _ => return bad_arg("self_contained must be boolean"),
+    };
+    let mode = match args.get("proof_mode") {
+        None => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => return bad_arg("proof_mode must be text"),
+    };
+    let c1 = state.rules_version() == sbgk_core::audit::state::RULES_VERSION_6;
+    let self_contained = match select_proof_mode(mode, legacy, c1) {
+        Ok(full) => full,
+        Err(msg) => return bad_arg(msg),
+    };
+    let target_seal = match args.get("seal") {
+        None | Some(Value::Null) => state.seals().last().map(|(n, _)| *n),
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()),
+    };
+    let Some(seal) = target_seal.filter(|n| state.seals().iter().any(|(k, _)| k == n)) else {
+        return json!({"status": "error", "code": "PROOF_TARGET_UNSEALED","message":"journal has no matching seal"});
+    };
+    let cp_path = proof_checkpoint(wal, seal);
+    let Ok(cp_text) = std::fs::read_to_string(&cp_path) else {
+        return json!({"status": "error", "code": "PROOF_INVALID_STATE", "message":"signed checkpoint not found"});
+    };
+    let key = std::fs::read_to_string(cp_path.with_file_name("verifier.key")).ok();
+    let opts = proof::ProofOptions { self_contained, with_status: args.get("with_status").and_then(Value::as_bool).unwrap_or(false) };
+    let source = proof::ExportSource { tape_dir: state.tape_dir(), inclusion_only: mode == Some("inclusion-only") };
+    match proof::build_for_export(wal, record, Some(seal), &cp_text, key.as_deref(), opts, source) {
+        Ok(made) => json!({"status": "PROOF_READY", "seal": seal, "target": made["target"], "proof": made}),
+        Err(e) if !c1 && mode.is_none() && !self_contained => json!({"status":"error","code":"PROOF_REFUSED","error":e.to_json()}),
+        Err(e) => proof_problem(e, "error"),
+    }
+}
+
+// Local inspection never starts a dispatcher, creates subjects or recovers a writer.
+pub(super) const INSPECT_TOOLS: &[&str] = &["audit_snapshot", "audit_proof", "audit_verify"];
+
+pub(super) fn inspect_shard(wal: &Path) -> bool {
+    AuditState::verify_states(wal, &mut |_, _, _| {}).is_ok_and(|(state, _)| {
+        state.rules_version() == sbgk_core::audit::state::RULES_VERSION_6
+            && state.checkpoint(COVERAGE_CHECKPOINT).is_some_and(|c| c["context"]["reading_only"] == true)
+    })
+}
+
+pub(super) fn inspect_call(wal: &Path, name: &str, args: &Value) -> Value {
+    let out = match name {
+        "audit_snapshot" => match super::audit_snapshot::request(args) {
+            Ok(req) => super::audit_snapshot::response(sbgk_core::audit::snapshot::read_snapshot_from_wal(wal, &req)),
+            Err(error) => error,
+        },
+        "audit_verify" => owner_verify(wal, None, args),
+        "audit_proof" => match AuditState::verify_states(wal, &mut |_, _, _| {}) {
+            Ok((state, meta)) if meta.bytes == meta.complete_bytes => owner_proof(wal, &state, args),
+            _ => json!({"status":"error","code":"WAL_VERIFICATION_FAILED"}),
+        },
+        _ => bad_arg("not an inspection tool"),
+    };
+    mcp::tool_result(&json!({}), out, summary_line)
+}
+
+pub(super) fn tool_defs() -> Vec<Value> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let compact = json!({"type": "boolean", "description": "text content is a one-line summary (the full answer stays in structuredContent)"});
     let schema = |props: Value, req: &[&str]| json!({"type": "object", "properties": props, "required": req});
     let t = |name: &str, desc: &str, input: Value| json!({"name": name, "description": desc, "inputSchema": input});
     vec![
+        t(
+            "audit_submission_status",
+            "Read a durable receipt without executing a command. Only the owner may select another actor.",
+            schema(json!({"actor_id":s("defaults to the authenticated subject"),"submission_id":s("logical submission id")}), &["submission_id"]),
+        ),
         t(
             "audit_acquire",
             "Lease the most urgent free work: DIRECTIVE (task_id, prompt, local_id_prefix), WAIT or COMPLETE.",
@@ -629,7 +816,7 @@ fn tool_defs() -> Vec<Value> {
         t(
             "audit_put_document",
             "Add a source to the running journal, or put a new version of one (a journal of supplied documents; UTF-8 text). The quotes of an earlier version stand only while the document has that version.",
-            schema(json!({"doc_id": s("document id"), "text": s("the whole text of the document")}), &["doc_id", "text"]),
+            schema(json!({"doc_id": s("document id"), "text": s("the whole text of the document"), "tape_proof":{"type":"object"}}), &["doc_id", "text"]),
         ),
         t(
             "audit_checkpoint",
@@ -660,6 +847,47 @@ fn tool_defs() -> Vec<Value> {
             "audit_close",
             "End a terminal run: the agents are told DONE and nothing more is accepted; reads stay open. NOT_COMPLETE closes nothing.",
             schema(json!({}), &[]),
+        ),
+        t(
+            "audit_append_tape_head",
+            "Anchor a signed yuce-tape-head/1 frame from an external scribe pinned in genesis (r2r-audit-rules/6).",
+            schema(json!({"anchor": {"type": "object"}, "scribe_sig": s("C2SP signed-note signature over the anchor")}), &["anchor", "scribe_sig"]),
+        ),
+        t(
+            "audit_put_tape_excerpt",
+            "Commit a yuce-excerpt/1 document backed by a verified yuce-tape-proof/1 against an anchored tape_head.",
+            schema(
+                json!({"doc_id": s("tape:<run_id>:<start>-<end>"), "text": s("canonical yuce-excerpt/1 UTF-8 payload"), "tape_proof": {"type": "object"}}),
+                &["doc_id", "text", "tape_proof"],
+            ),
+        ),
+        t(
+            "audit_record_gate_verdict",
+            "Record a validated pre-execution GateVerdict document in the journal.",
+            schema(
+                json!({"tool": s("gated tool name"), "decision_id": s("optional decision record id"), "verdict": {"type": "object"}}),
+                &["tool", "verdict"],
+            ),
+        ),
+        t(
+            "audit_observation",
+            "Export the deterministic yuce-observation-report/1 JSON of this journal at a given seal (default: last seal).",
+            schema(json!({"seal": {"type": "integer", "minimum": 1}}), &[]),
+        ),
+        t(
+            "audit_verify",
+            "Replay the journal in-process and check attached tape bytes. Optionally check a signed checkpoint by seal number and public verifier key.",
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "checkpoint":{"type":"integer","minimum":1}, "key":s("C2SP verifier key for the selected seal")
+            }}),
+        ),
+        t(
+            "audit_proof",
+            "Build a yuce-proof/1 receipt at a signed seal. Rules 6 default to self-contained. Use inclusion-only to omit document bytes.",
+            schema(
+                json!({"record": s("record id"), "seal": {"type": "integer", "minimum": 1}, "proof_mode": {"type":"string","enum":["self-contained","inclusion-only"]},"self_contained": {"type": "boolean"}, "with_status": {"type": "boolean"}}),
+                &["record"],
+            ),
         ),
     ]
 }
@@ -733,6 +961,12 @@ impl AuditServer {
     fn call(&self, who: &Subject, name: &str, args: &Value) -> Value {
         // Do not recover a poisoned lock for a verified read. Keep the same
         // borrow through resolution, redaction and sizing, without dispatch.
+        if name == "audit_verify" {
+            let Ok(guard) = self.run.lock() else {
+                return json!({"status":"error","code":"STATE_LOCK_POISONED"});
+            };
+            return owner_verify(&guard.wal_path, Some(&guard.state), args);
+        }
         if name == "audit_snapshot" {
             use sbgk_core::audit::snapshot::{read_snapshot_from_live_state, snapshot_error_json, LiveStateProof};
             let req = match super::audit_snapshot::request(args) {
@@ -754,12 +988,65 @@ impl AuditServer {
             };
             return super::audit_record_read::mcp_audit_record_on_state(&g.state, &req);
         }
-        let mut g = self.lock();
+        let mut g = if name == "audit_proof" {
+            let Ok(g) = self.run.lock() else { return json!({"status":"error","code":"STATE_LOCK_POISONED"}) };
+            g
+        } else {
+            self.lock()
+        };
+        if name == "audit_submission_status" {
+            let actor = match args.get("actor_id") {
+                None => who.id.as_str(),
+                Some(Value::String(actor)) if who.role == Role::Owner || *actor == who.id => actor.as_str(),
+                Some(Value::String(_)) => return json!({"status":"error","code":"FORBIDDEN"}),
+                _ => return bad_arg("actor_id must be a string"),
+            };
+            let Some(id) = args.get("submission_id").and_then(Value::as_str) else { return bad_arg("missing submission_id") };
+            return super::submission::status(&g.state, actor, id);
+        }
+        let submission = match args.get("submission_id") {
+            None => None,
+            Some(Value::String(id)) if sbgk_core::audit::state::validate_identifier(id, "submission_id").is_ok() => Some(id.as_str()),
+            _ => return bad_arg("invalid submission_id"),
+        };
+        if submission.is_some() && !supports_submission(who.role, name, g.state.swarm_receipts_enabled()) {
+            return bad_arg("this operation does not accept submission_id");
+        }
+        let replayed = submission.is_some_and(|id| super::submission::status(&g.state, &who.id, id)["found"] == true);
         let now = self.now();
         let task = || args.get("task_id").and_then(|x| x.as_str()).ok_or_else(|| bad_arg("missing 'task_id'"));
-        // Check exact successful retries before the dispatcher consults its ephemeral lease. An exact retry changes neither
-        // the journal nor the dispatch counters and does not wake long polls. Tool rights were checked before this call.
-        if name == "audit_submit" {
+        let named_swarm = who.role == Role::Swarm && name == "audit_submit" && submission.is_some();
+        if let Some(id) = submission.filter(|_| named_swarm) {
+            let (Ok(t), Some(lines)) = (task(), args.get("lines").and_then(Value::as_array)) else { return bad_arg("give task_id and lines") };
+            let request = json!(["yuce-swarm-submit/1", who.id, t, lines]);
+            if sbgk_core::audit::state::validate_safe_integers(&request).is_err() {
+                return bad_arg("invalid Swarm request");
+            }
+            let digest = to_hex(&sha256(sbgk_core::jcs::to_jcs(&request).as_bytes()));
+            if replayed {
+                let stored = super::submission::status(&g.state, &who.id, id);
+                return if stored["batch_request_hash"] == digest { swarm_wire(stored, lines, true) } else { super::submission::conflict() };
+            }
+            if g.closed {
+                return json!({"status":"error","code":"RUN_CLOSED"});
+            }
+            // Never create a kernel checkpoint for a foreign or expired task.
+            let leases = g.dispatch.open_leases(now);
+            let Some(lease) = leases.iter().find(|v| v["task_id"] == t && v["ms_left"].as_u64().unwrap_or(0) > 0) else {
+                return json!({"status":"STALE_TASK","task_id":t});
+            };
+            if lease["agent"] != who.id {
+                return json!({"status":"error","code":"TASK_NOT_OWNED","task_id":t});
+            }
+            if g.dispatch.is_build(t) {
+                return bad_arg("build cards use their operation slots, not record submissions");
+            }
+            if let Err(e) = g.state.begin_swarm_submission(&who.id, id, t, lines, &digest) {
+                return json!({"status":"error","code":"SUBMISSION_BEGIN_REFUSED","error":e.to_json()});
+            }
+        }
+        // Only legacy, unnamed submissions can consult the old task-level cache.
+        if name == "audit_submit" && who.role == Role::Swarm && !named_swarm {
             if let (Ok(task), Some(lines)) = (task(), args.get("lines").and_then(Value::as_array)) {
                 if let Some(ack) = g.acknowledgements.get(task) {
                     let answer = if ack.subject != who.id {
@@ -784,6 +1071,7 @@ impl AuditServer {
         }
         // a closed run assigns and accepts nothing more; the owner still reads it
         if g.closed
+            && !replayed
             && !matches!(name, "audit_status" | "audit_links" | "audit_record" | "audit_terminal_receipt" | "audit_close")
             && !READ_TOOLS.contains(&name)
         {
@@ -805,6 +1093,37 @@ impl AuditServer {
                 g = back;
                 out
             }
+            "audit_submit" if who.role == Role::Relay => match args.get("lines").and_then(|x| x.as_array()) {
+                Some(lines) if submission.is_some() => {
+                    let id = submission.expect("explicit submission");
+                    let task = match args.get("task").or_else(|| args.get("task_id")) {
+                        Some(Value::String(t)) => t.as_str(),
+                        None => id,
+                        _ => return bad_arg("task must be a string"),
+                    };
+                    super::submission::named_submit(&mut g.state, &who.id, id, task, lines, true)
+                }
+                Some(lines) => {
+                    let task_name = args
+                        .get("task")
+                        .or_else(|| args.get("task_id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("relay-{}", g.state.entries().unwrap_or(0)));
+                    let scope = g.state.scope_of_lines(&who.id, &task_name, lines);
+                    let sub_id = format!("relay-{}-{}", who.id, g.state.entries().unwrap_or(0));
+                    let report = g.state.submit_records_relay(&sub_id, &who.id, &task_name, &scope, lines);
+                    let accepted: Vec<String> = report.accepted.iter().map(|r| to_hex(&r.0)).collect();
+                    match &report.error {
+                        None => json!({"status": "COMMITTED", "accepted": accepted}),
+                        Some(error) => {
+                            json!({"status": "REPAIR_REQUIRED", "accepted": accepted, "failed_index": report.failed_index, "error": error.to_json()})
+                        }
+                    }
+                }
+                None => bad_arg("'lines' is an array of JSON records"),
+            },
             "audit_submit" => match (task(), args.get("lines").and_then(|x| x.as_array())) {
                 (Ok(t), Some(lines)) => {
                     let r = &mut *g;
@@ -1066,6 +1385,7 @@ impl AuditServer {
                 Ok(r) => {
                     let before = withdrawal_point(&g.state);
                     let revoked = match args.get("reason_source_id").and_then(Value::as_str) {
+                        reason if submission.is_some() => g.state.revoke_observation_id(&who.id, submission.unwrap(), &r, reason),
                         Some(reason) => g.state.revoke_observation_for(&who.id, &r, reason),
                         None => g.state.revoke_observation(&who.id, &r),
                     };
@@ -1084,6 +1404,7 @@ impl AuditServer {
                     };
                     let before = withdrawal_point(&g.state);
                     let withdrawn = match (args.get("reason_source_id").and_then(Value::as_str), at) {
+                        (reason, at) if submission.is_some() => g.state.withdraw_text_id(&who.id, submission.unwrap(), doc, text, at, reason),
                         (Some(reason), Some(at)) => g.state.withdraw_text_at_for(&who.id, doc, text, at, reason),
                         (None, Some(at)) => g.state.withdraw_text_at(&who.id, doc, text, at),
                         (Some(reason), None) => g.state.withdraw_text_for(&who.id, doc, text, reason),
@@ -1106,13 +1427,77 @@ impl AuditServer {
             },
             "audit_context" => vsc::checkpoint(&g.state, args.get("epoch").and_then(Value::as_u64)),
             "audit_put_document" => match (args.get("doc_id").and_then(Value::as_str), args.get("text").and_then(Value::as_str)) {
-                (Some(doc), Some(text)) => match g.state.put_document(&who.id, doc, text.as_bytes()) {
-                    Ok(()) => json!({"status": "PUT", "doc_id": doc, "bytes": text.len(), "raw_sha256": to_hex(&sha256(text.as_bytes())),
-                                     "documents": g.state.source_document_count()}),
+                (Some(doc), Some(text)) => match g.state.put_document_with_proof_id(&who.id, submission, doc, text.as_bytes(), args.get("tape_proof")) {
+                    Ok(res) => json!({"status": "PUT", "doc_id": doc, "bytes": text.len(), "raw_sha256": to_hex(&sha256(text.as_bytes())),
+                                      "document_version": res["document_version"], "documents": g.state.source_document_count()}),
                     Err(e) => json!({"status": "error", "code": "REFUSED", "error": e.to_json()}),
                 },
                 _ => bad_arg("give 'doc_id' and 'text'"),
             },
+            "audit_append_tape_head" => match (args.get("anchor"), args.get("scribe_sig").and_then(Value::as_str)) {
+                (Some(anchor), Some(sig)) => match g.state.append_tape_head_id(&who.id, submission, anchor, sig) {
+                    Ok(res) => json!({"status": "TAPE_HEAD_ANCHORED", "tape_size": res["tape_size"], "tape_root": res["tape_root"]}),
+                    Err(e) => json!({"status": "error", "code": "REFUSED", "error": e.to_json()}),
+                },
+                _ => bad_arg("give 'anchor' and 'scribe_sig'"),
+            },
+            "audit_put_tape_excerpt" => match (args.get("doc_id").and_then(Value::as_str), args.get("text").and_then(Value::as_str), args.get("tape_proof")) {
+                (Some(doc), Some(text), Some(proof)) => match g.state.put_document_with_proof_id(&who.id, submission, doc, text.as_bytes(), Some(proof)) {
+                    Ok(res) => json!({"status": "PUT", "doc_id": doc, "bytes": text.len(), "raw_sha256": to_hex(&sha256(text.as_bytes())),
+                                      "document_version": res["document_version"], "documents": g.state.source_document_count()}),
+                    Err(e) => json!({"status": "error", "code": "REFUSED", "error": e.to_json()}),
+                },
+                _ => bad_arg("give 'doc_id', 'text' and 'tape_proof'"),
+            },
+            "audit_record_gate_verdict" => match (args.get("tool").and_then(Value::as_str), args.get("verdict")) {
+                (Some(tool), Some(v)) => match sbgk_core::audit::tape::GateVerdict::from_value(v) {
+                    Ok(verdict) => {
+                        let decision_id = args.get("decision_id").cloned().unwrap_or(Value::Null);
+                        let payload = json!({
+                            "decision_id": decision_id,
+                            "receiver_head": g.state.wal_head().map(|h| to_hex(&h)),
+                            "tool": tool,
+                            "verdict": verdict.to_value(),
+                        });
+                        let mut text = sbgk_core::jcs::to_jcs(&payload);
+                        text.push('\n');
+                        let doc_id = format!("gate.verdict/{}", &to_hex(&sha256(text.as_bytes()))[..12]);
+                        match g.state.put_document(&who.id, &doc_id, text.as_bytes()) {
+                            Ok(()) => json!({"status": "VERDICT_RECORDED", "doc_id": doc_id, "verdict": verdict.to_value()}),
+                            Err(e) => json!({"status": "error", "code": "REFUSED", "error": e.to_json()}),
+                        }
+                    }
+                    Err(e) => json!({"status": "error", "code": "REFUSED", "error": e.to_json()}),
+                },
+                _ => bad_arg("give 'tool' and 'verdict'"),
+            },
+            "audit_observation" => {
+                let target_seal = match args.get("seal") {
+                    None | Some(Value::Null) => g.state.seals().last().map(|(n, _)| *n),
+                    Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()),
+                };
+                let Some(seal) = target_seal else {
+                    return json!({"status": "error", "code": "REFUSED", "message": "journal has no seal"});
+                };
+                let journal = match sbgk_core::audit::cut::Journal::read_part(&g.wal_path, seal, None) {
+                    Ok(j) => j,
+                    Err(e) => return json!({"status":"error","code":"REFUSED","error":e.to_json()}),
+                };
+                match journal.part(seal, Some(false), &BTreeSet::new()) {
+                    Ok(part) => {
+                        let mut buf = Vec::new();
+                        match sbgk_core::audit::observation::write_journal(&part, &mut buf) {
+                            Ok(summary) => {
+                                let rep: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
+                                json!({"status": "OBSERVATION_READY", "seal": seal, "report_hash": to_hex(&summary.report_hash), "report": rep})
+                            }
+                            Err(e) => json!({"status": "error", "code": "REFUSED", "message": format!("observation write failed: {e}")}),
+                        }
+                    }
+                    Err(e) => json!({"status": "error", "code": "REFUSED", "error": e.to_json()}),
+                }
+            }
+            "audit_proof" => owner_proof(&g.wal_path, &g.state, args),
             "audit_checkpoint" => context_checkpoint(&mut g.state, &who.id, args),
             // a seal when the owner asks for one, between the seals the server writes by itself: the library's seal, a kernel frame
             // that replay already accepts at any point of a 0.2 journal (no rule changes)
@@ -1165,6 +1550,12 @@ impl AuditServer {
             }
             other => json!({"status": "error", "code": "UNKNOWN_TOOL", "message": format!("unknown tool '{other}'")}),
         };
+        // No side effects (including pending dispatcher checkpoints) on a retry or conflict.
+        if replayed {
+            if let Some(id) = submission {
+                return if name == "audit_submit" { out } else { super::submission::ack(&g.state, &who.id, id, true, out) };
+            }
+        }
         // a key given up when a failed lease expired (inside a dispatcher call without the store) is written now (Codex review
         // d7d9a49, D06: otherwise a restart issued it again). A reading tool writes nothing, not even that: what is pending waits
         // for the next call that coordinates or writes (Codex review of cf04d481, READ-01)
@@ -1196,6 +1587,30 @@ impl AuditServer {
         {
             self.changed.notify_all();
         }
+        if let Some(id) = submission.filter(|_| named_swarm) {
+            let lines = args["lines"].as_array().expect("validated before begin");
+            let closed = g.state.finish_swarm_submission(&who.id, id, &out).is_ok();
+            let mut stored = super::submission::status(&g.state, &who.id, id);
+            if !closed {
+                stored["status"] = json!("INCOMPLETE");
+                stored["code"] = json!("SUBMISSION_NOT_COMPLETE");
+            }
+            let mut answer = swarm_wire(stored, lines, false);
+            if closed {
+                // Hints are live-only. Retain the original correction guidance on the first response.
+                for (key, value) in for_swarm(out).as_object().into_iter().flatten() {
+                    if answer.get(key).is_none() {
+                        answer[key] = value.clone();
+                    }
+                }
+            }
+            return answer;
+        }
+        if let Some(id) = submission {
+            if out["code"] != "IDEMPOTENCY_KEY_CONFLICT" {
+                out = super::submission::ack(&g.state, &who.id, id, false, out);
+            }
+        }
         drop(g);
         if who.role == Role::Swarm {
             for_swarm(out)
@@ -1215,7 +1630,12 @@ fn telemetry(args: &Value) -> bool {
 /// poll waits is written by the next call that coordinates or writes (Codex review of cf04d481, READ-01). `audit_status` without
 /// `telemetry` coordinates: it moves the run on (a circle's step, the attestation at the end) and writes what is pending.
 fn reads_only(name: &str, args: &Value) -> bool {
-    READ_TOOLS.contains(&name) || matches!(name, "audit_record" | "audit_links") || (name == "audit_status" && telemetry(args))
+    READ_TOOLS.contains(&name) || matches!(name, "audit_record" | "audit_links" | "audit_submission_status") || (name == "audit_status" && telemetry(args))
+}
+
+fn supports_submission(role: Role, name: &str, swarm_receipts: bool) -> bool {
+    (name == "audit_submit" && (role == Role::Relay || (role == Role::Swarm && swarm_receipts)))
+        || matches!(name, "audit_append_tape_head" | "audit_put_tape_excerpt" | "audit_put_document" | "audit_withdraw_text" | "audit_revoke")
 }
 
 // The journal retains historical text. Describe the reader's current default
@@ -1583,6 +2003,10 @@ fn status(r: &Run) -> Value {
            "audit_ontology_revision": r.state.ontology_version().0, "question_set_revision": r.dispatch.question_set_revision(),
            "audit_root": to_hex(&r.state.audit_root()), "engine_root": to_hex(&r.state.engine_root()),
            "wal_head": r.state.wal_head().map(|h| to_hex(&h)), "transaction_sequence": r.state.transaction_sequence()});
+    if r.state.rules_version() == sbgk_core::audit::state::RULES_VERSION_6 {
+        out["genesis_hash"] = json!(r.state.frame_hashes().first().map(|h| to_hex(h)));
+        out["tape_head"] = r.state.checkpoint("tape:head").unwrap_or(Value::Null);
+    }
     if r.dispatch.cfg.agent_attempts.is_some() {
         out["agent_failures"] = sbgk_core::audit::agent_failures::state(&r.state);
     }
@@ -1680,14 +2104,32 @@ impl LineServer for AuditServer {
             }
             "ping" => ok(json!({})),
             "tools/list" => {
-                let retry_enabled = self.run.lock().unwrap_or_else(|e| e.into_inner()).dispatch.cfg.agent_attempts.is_some();
-                ok(
-                    json!({"tools": tool_defs().into_iter().filter(|t| who.role.tools().iter().any(|n| t["name"] == *n) && (t["name"]!="audit_builder_failure" || retry_enabled)).collect::<Vec<_>>()}),
-                )
+                let (retry_enabled, swarm_receipts) = {
+                    let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+                    (run.dispatch.cfg.agent_attempts.is_some(), run.state.swarm_receipts_enabled())
+                };
+                let mut tools: Vec<_> = tool_defs()
+                    .into_iter()
+                    .filter(|t| who.role.tools(swarm_receipts).iter().any(|n| t["name"] == *n) && (t["name"] != "audit_builder_failure" || retry_enabled))
+                    .collect();
+                if who.role == Role::Relay {
+                    if let Some(submit) = tools.iter_mut().find(|t| t["name"] == "audit_submit") {
+                        submit["description"] = json!("Submit records directly under a task name, without a lease.");
+                        submit["inputSchema"] = json!({"type":"object","properties":{"task":{"type":"string"},"lines":{"type":"array","items":{"type":"object"}}},"required":["lines"]});
+                    }
+                }
+                for tool in &mut tools {
+                    if supports_submission(who.role, tool["name"].as_str().unwrap_or(""), swarm_receipts) {
+                        tool["inputSchema"]["properties"]["submission_id"] =
+                            json!({"type":"string","description":"Optional stable id for retries by the same actor"});
+                    }
+                }
+                ok(json!({"tools":tools}))
             }
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(|x| x.as_str()) else { return fail(-32602, "tools/call needs 'name'".into()) };
-                if !who.role.tools().contains(&name) {
+                let receipts = name == "audit_submission_status" && who.role == Role::Swarm && self.swarm_receipts();
+                if !who.role.tools(receipts).contains(&name) {
                     return if tool_defs().iter().any(|t| t["name"] == name) {
                         fail(FORBIDDEN, format!("Forbidden: the {} role cannot call {name}", who.role.name()))
                     } else {
@@ -1698,7 +2140,7 @@ impl LineServer for AuditServer {
                     return (Some(error), false);
                 }
                 let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
-                if matches!(name, "audit_record" | "audit_snapshot") {
+                if matches!(name, "audit_record" | "audit_snapshot" | "audit_verify") {
                     // Authentication was resolved above. A transport token
                     // is not a read option. Do not compact error replies.
                     if let Some(map) = args.as_object_mut() {
@@ -2432,23 +2874,68 @@ pub fn cmd_audit_sign(a: &Args) {
     println!("{}", json!({"status": "SIGNED", "wal": wal, "checkpoints": written, "verifier_key": signer.verifier().text()}));
 }
 
-/// `sbgk audit-proof --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--self-contained] [--with-status] [--out <file>]`:
+fn select_proof_mode(mode: Option<&str>, legacy: Option<bool>, c1: bool) -> Result<bool, &'static str> {
+    let full = match mode {
+        None => return Ok(legacy.unwrap_or(c1)),
+        Some("self-contained") => true,
+        Some("inclusion-only") => false,
+        _ => return Err("proof-mode must be self-contained or inclusion-only"),
+    };
+    if legacy.is_some_and(|flag| flag != full) {
+        return Err("conflicting proof options");
+    }
+    Ok(full)
+}
+
+// A verbatim Windows path treats a literal slash as part of the name.
+fn proof_checkpoint(wal: &Path, seal: usize) -> PathBuf {
+    let mut dir = wal.as_os_str().to_owned();
+    dir.push(".checkpoints");
+    PathBuf::from(dir).join(format!("seal-{seal}.txt"))
+}
+
+fn proof_problem(e: sbgk_core::error::KernelError, status: &str) -> Value {
+    let detail = &e.expected_by_kernel;
+    let code = detail.get("proof_code").and_then(Value::as_str).unwrap_or("PROOF_INVALID_STATE");
+    let mut result = json!({"status":status,"code":code,"error":e.to_json()});
+    result["error"]["code"] = json!(code);
+    for key in ["doc_id", "missing_tape_seqs", "hint"] {
+        if let Some(v) = detail.get(key) {
+            result[key] = v.clone();
+            result["error"][key] = v.clone();
+        }
+    }
+    result
+}
+
+/// `sbgk audit-proof --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--proof-mode self-contained|inclusion-only] [--with-status] [--out <file>]`:
 /// a quittance of one record (SPEC_V02_STEP5 section 5), cut from a recorded journal, checked whole first, and the signed checkpoint
 /// of its seal (the journal's last seal by default), with the verifier key beside that checkpoint inside. Exit 1 when refused.
 pub fn cmd_audit_proof(a: &Args) {
     let wal = a.req("wal");
     let record = a.req("record");
     let refused = |e: sbgk_core::error::KernelError| -> ! {
-        println!("{}", json!({"status": "REFUSED", "wal": wal, "error": e.to_json()}));
+        let status = if e.field.as_deref() == Some("self_contained") { "PROOF_REFUSED" } else { "REFUSED" };
+        let mut problem = proof_problem(e, status);
+        problem["wal"] = json!(wal);
+        println!("{problem}");
         std::process::exit(1)
     };
     refuse_locked_whole(&wal);
     let journal = proof::seals_read(Path::new(&wal)).unwrap_or_else(|e| refused(e));
     let seal = match a.get("seal") {
         Some(v) => v.parse::<usize>().unwrap_or_else(|_| fail(&format!("--seal: a frame number, not '{v}'"))),
-        None => *journal.seals.last().unwrap_or_else(|| fail(&format!("{wal} has no seal"))),
+        None => journal.seals.last().copied().unwrap_or(0),
     };
-    let checkpoint = PathBuf::from(a.get("checkpoint").map_or(format!("{wal}.checkpoints/seal-{seal}.txt"), str::to_string));
+    let full = select_proof_mode(a.get("proof-mode"), a.sw("self-contained").then_some(true), journal.rules_six).unwrap_or_else(|msg| fail(msg));
+    if !journal.seals.contains(&seal) {
+        println!(
+            "{}",
+            json!({"status":"REFUSED","code":"PROOF_TARGET_UNSEALED","error":{"code":"PROOF_TARGET_UNSEALED","message":"journal has no matching seal"}})
+        );
+        std::process::exit(1);
+    }
+    let checkpoint = a.get("checkpoint").map_or_else(|| proof_checkpoint(Path::new(&wal), seal), PathBuf::from);
     // a quittance is never written over what it is cut from: the journal, the checkpoint of its seal or the verifier key beside it
     // (the review of the 0.2.0 release: `--out` naming the journal wrote the quittance over the run); checked before anything is read
     // for a given --out, and again on the path it is written to, the default one included
@@ -2463,10 +2950,21 @@ pub fn cmd_audit_proof(a: &Args) {
     let text = std::fs::read_to_string(&checkpoint)
         .unwrap_or_else(|e| fail(&format!("cannot read the checkpoint {}: {e}; sbgk audit-sign writes the checkpoints of a journal", checkpoint.display())));
     let key = std::fs::read_to_string(checkpoint.with_file_name("verifier.key")).ok();
-    let opts = proof::ProofOptions { self_contained: a.sw("self-contained"), with_status: a.sw("with-status") };
-    let made = proof::build(Path::new(&wal), &record, Some(seal), &text, key.as_deref(), opts).unwrap_or_else(|e| refused(e));
+    let opts = proof::ProofOptions { self_contained: full, with_status: a.sw("with-status") };
+    let tape_dir = a.get("tape-dir").map(Path::new);
+    let source = proof::ExportSource { tape_dir, inclusion_only: a.get("proof-mode") == Some("inclusion-only") };
+    let made = proof::build_for_export(Path::new(&wal), &record, Some(seal), &text, key.as_deref(), opts, source).unwrap_or_else(|e| {
+        if !journal.rules_six && a.get("proof-mode").is_none() && !full {
+            let status = if e.field.as_deref() == Some("self_contained") { "PROOF_REFUSED" } else { "REFUSED" };
+            println!("{}", json!({"status":status,"wal":wal,"error":e.to_json()}));
+            std::process::exit(1);
+        }
+        refused(e)
+    });
     let target = made["target"].as_str().unwrap_or_default();
-    let out = PathBuf::from(a.get("out").map_or(format!("{wal}.proofs/{}-seal-{seal}.json", &target[..16.min(target.len())]), str::to_string));
+    let out = a
+        .get("out")
+        .map_or_else(|| PathBuf::from(format!("{wal}.proofs")).join(format!("{}-seal-{seal}.json", &target[..16.min(target.len())])), PathBuf::from);
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
     }
@@ -2512,11 +3010,25 @@ pub fn cmd_audit_proof_verify(a: &Args) {
 /// (`--doc-id`), `diff` (`--from`, `--to`), `record` (`--record`), `fallen` (`--since`) and `coverage` (`--doc-id`, `--unit-status`),
 /// each with `--limit`; and `withdrawn-anchor`, the standing claims that name what only withdrawn text held, all of them.
 pub fn cmd_audit_read(a: &Args) {
-    const TOOLS: &str = "status, dependents, active-claims, diff, record, fallen, coverage, withdrawn-anchor, key, keys or checkpoint";
+    const TOOLS: &str = "status, submission-status, dependents, active-claims, diff, record, fallen, coverage, withdrawn-anchor, key, keys or checkpoint";
     let tool = a.pos(0, &format!("the reading tool: {TOOLS}"));
+    if tool != "submission-status" && (a.get("actor").is_some() || a.get("submission-id").is_some()) {
+        fail("--actor and --submission-id require audit-read submission-status");
+    }
     if !matches!(
         tool.as_str(),
-        "status" | "dependents" | "active-claims" | "diff" | "record" | "fallen" | "coverage" | "withdrawn-anchor" | "key" | "keys" | "checkpoint"
+        "status"
+            | "submission-status"
+            | "dependents"
+            | "active-claims"
+            | "diff"
+            | "record"
+            | "fallen"
+            | "coverage"
+            | "withdrawn-anchor"
+            | "key"
+            | "keys"
+            | "checkpoint"
     ) {
         fail(&format!("unknown reading tool '{tool}': {TOOLS}"));
     }
@@ -2543,7 +3055,19 @@ pub fn cmd_audit_read(a: &Args) {
     if let Some(status) = a.get("unit-status").filter(|st| !UNIT_STATUSES.contains(st)) {
         fail(&format!("--unit-status '{status}': one of {}", UNIT_STATUSES.join(", ")));
     }
-    let wal = a.req("wal");
+    let wal = if tool == "submission-status" {
+        if a.pos.len() > 2
+            || !a.duplicates.is_empty()
+            || (a.pos.len() > 1 && a.get("wal").is_some())
+            || a.kv.keys().any(|k| !matches!(k.as_str(), "wal" | "actor" | "submission-id"))
+            || a.sw.iter().any(|k| k != "pretty")
+        {
+            fail("submission-status requires a single journal, actor and submission id");
+        }
+        a.pos.get(1).cloned().unwrap_or_else(|| a.req("wal"))
+    } else {
+        a.req("wal")
+    };
     let number = |k: &str| a.get(k).map(|v| v.parse::<usize>().unwrap_or_else(|_| fail(&format!("--{k}: an integer, not '{v}'"))));
     let (from, to, since, limit) = (number("from"), number("to"), number("since"), number("limit"));
     let points: Vec<usize> = [from, to, since].into_iter().flatten().collect();
@@ -2558,6 +3082,7 @@ pub fn cmd_audit_read(a: &Args) {
     let snapshot = |n: usize| at.get(&n).unwrap_or_else(|| fail(&format!("the journal has {entries} frames: a point is from 1 to {entries}, not {n}")));
     let mut out = match tool.as_str() {
         "status" => read::status(&state, entries),
+        "submission-status" => state.submission_status(&a.req("actor"), &a.req("submission-id")).unwrap_or_else(|e| fail(&e.message)),
         "dependents" => {
             let mut args = json!({});
             for (flag, key) in [("record", "record"), ("doc-id", "doc_id")] {
@@ -2659,12 +3184,18 @@ const ABOUT_UNMATCHED_NOTE: &str =
     "no document of the run holds any term of these questions' about: their answers would leave out what the documents call otherwise; give terms the documents use";
 
 /// The tools of the reading agent and of the owner, for `sbgk mcp`, which answers as both.
-pub(crate) fn agent_tool_names() -> &'static [&'static str] {
-    Role::Swarm.tools()
+impl AuditServer {
+    fn swarm_receipts(&self) -> bool {
+        self.run.lock().unwrap_or_else(|e| e.into_inner()).state.swarm_receipts_enabled()
+    }
+
+    pub(crate) fn agent_tool_names(&self) -> &'static [&'static str] {
+        Role::Swarm.tools(self.swarm_receipts())
+    }
 }
 
 pub(crate) fn owner_tool_names() -> &'static [&'static str] {
-    Role::Owner.tools()
+    Role::Owner.tools(false)
 }
 
 /// A started audit server, before its transport: `audit-serve` gives it a socket (or stdio with tokens), `sbgk mcp` its own stdio.
@@ -2919,6 +3450,23 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
     }
     // before the run exists: a port that is taken must not leave a journal the same command then refuses to create again
     let listener = a.get("listen").map(mcp::bind);
+    let scribe_pubkeys: Vec<String> = match a.get("scribe-pubkey") {
+        None => Vec::new(),
+        Some(raw) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|k| sbgk_core::audit::tape::normalize_scribe_pubkey(k).unwrap_or_else(|e| fail(&format!("--scribe-pubkey: {}", e.message))))
+            .collect(),
+    };
+    let external_excerpt_bytes = a.sw("external-excerpt-bytes");
+    let c1_active = !scribe_pubkeys.is_empty() || external_excerpt_bytes;
+    if a.get("scribe-pubkey").is_some() && scribe_pubkeys.is_empty() {
+        fail("empty --scribe-pubkey");
+    }
+    if c1_active && a.get("rules").is_some_and(|r| r != sbgk_core::audit::state::RULES_VERSION_6) {
+        fail("scribe settings require rules 6");
+    }
     let wal = a.req("wal");
     let resume = std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false);
     let mut state = if resume {
@@ -2935,6 +3483,12 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
         if a.get("rules").is_some_and(|rules| rules != state.rules_version()) {
             fail(&format!("{wal} runs under {}: its genesis fixed its rules; resume it without --rules", state.rules_version()));
         }
+        if !scribe_pubkeys.is_empty() && scribe_pubkeys != state.scribe_pubkeys() {
+            fail(&format!("{wal} pinned different --scribe-pubkey values in its genesis"));
+        }
+        if external_excerpt_bytes && !state.external_excerpt_bytes() {
+            fail(&format!("{wal} was not started with --external-excerpt-bytes"));
+        }
         if !state.is_v3() {
             fail(&format!(
                 "{wal} is a journal of the 0.1 format (sbgk-session-log/2): `sbgk audit-verify` still checks it, but this server writes only the 0.2 format; finish the run with a 0.1 release, or start a new run with another --wal"
@@ -2950,6 +3504,8 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
         // names them, and the run is judged by them
         if let Some(rules) = a.get("rules") {
             state.set_rules_version(rules).unwrap_or_else(|e| fail(&format!("--rules: {}", e.message)));
+        } else if c1_active {
+            state.set_rules_version(sbgk_core::audit::state::RULES_VERSION_6).unwrap_or_else(|e| fail(&format!("--rules: {}", e.message)));
         }
         state
     };
@@ -3032,7 +3588,20 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
         }
     }
     if !resume {
-        let spec = GenesisSpec { questions: questions_value.clone(), settings: coverage.clone(), operator_meta: None };
+        let operator_meta = if state.rules_version() == sbgk_core::audit::state::RULES_VERSION_6 {
+            let mut m = Map::new();
+            m.insert("swarm_receipts".into(), json!(1));
+            if !scribe_pubkeys.is_empty() {
+                m.insert("scribe_pubkeys".into(), json!(scribe_pubkeys));
+            }
+            if external_excerpt_bytes {
+                m.insert("external_excerpt_bytes".into(), json!(true));
+            }
+            Some(Value::Object(m))
+        } else {
+            None
+        };
+        let spec = GenesisSpec { questions: questions_value.clone(), settings: coverage.clone(), operator_meta };
         state.start_journal(Path::new(&wal), &spec).unwrap_or_else(|e| fail(&format!("cannot create the run: {}", e.to_json())));
         remember_new_journal(Path::new(&wal));
     }
@@ -3076,6 +3645,9 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
         ..DispatchConfig::default()
     };
     // the control profiles have no links by any path, a reader's relation record included (Codex review of 8023910, SCOPE-01)
+    if let Some(dir) = a.get("tape-dir") {
+        state.attach_external_store(PathBuf::from(dir)).unwrap_or_else(|e| fail(&format!("--tape-dir: {}", e.message)));
+    }
     state.set_links_off(!matches!(build_scope, "full" | "versions"));
     let mut dispatch = Dispatcher::new(cfg, questions);
     if let Some(order) = SUMMARY_ORDER.get() {
@@ -3102,6 +3674,7 @@ pub(crate) fn start_audit_server(a: &Args, questions: Option<Value>) -> AuditSta
         closed: false,
         sign_failures_told: 0,
         about_unmatched,
+        wal_path: PathBuf::from(&wal),
     };
     run.closed = run.state.is_closed();
     // a seal every 256 frames and at each phase of a circle; `audit_close` writes the last one
@@ -3693,6 +4266,7 @@ mod audit_record_poisoned_lock_tests {
         }];
         let run = Run {
             state,
+            wal_path: wal.clone(),
             dispatch: Dispatcher::new(DispatchConfig::default(), questions),
             builder: Builder::new(BuilderConfig::default()),
             pool: None,

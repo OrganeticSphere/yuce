@@ -111,6 +111,11 @@ impl Cache {
                 self.checkpoint_written(command);
                 return;
             }
+            Some("tape_head") => {
+                self.sections.remove("checkpoints");
+                self.checkpoints = Arc::default();
+                return;
+            }
             Some("put_document") => &["source_documents"],
             Some("revoke") => &[], // record fragments compare newly derived grounding below
             Some("add_link") => &["links"],
@@ -143,8 +148,10 @@ impl Cache {
 /// A command that can change only `Data::checkpoints` (and its own receipt) when it succeeds, and nothing when it fails.
 fn checkpoints_alone(command: &Value) -> bool {
     match command["kind"].as_str() {
-        Some("checkpoint") => true,
-        Some("batch") => command["operations"].as_array().is_some_and(|operations| operations.iter().all(|op| op["kind"] == "checkpoint")),
+        Some("checkpoint" | "tape_head") => true,
+        Some("batch") => command["operations"].as_array().is_some_and(
+            |operations| matches!(operations.as_slice(), ops if ops.iter().all(|op| matches!(op["kind"].as_str(), Some("checkpoint" | "tape_head")))),
+        ),
         _ => false,
     }
 }

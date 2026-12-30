@@ -38,6 +38,110 @@ def binary() -> pathlib.Path | None:
     return None
 
 
+@unittest.skipIf(binary() is None and not os.environ.get("CI"), "no sbgk binary")
+class SignedReceipts(unittest.TestCase):
+    def start_run(self, rules):
+        work = pathlib.Path(tempfile.mkdtemp(prefix="yuce_receipt_"))
+        self.addCleanup(shutil.rmtree, work)
+        key = work / "signer.key"
+        subprocess.run([str(binary()), "keygen", "--name", "local", "--out", str(key)], stdout=subprocess.DEVNULL, check=True)
+        roles = ("owner", "relay", "swarm")
+        tokens = {r: f"{r}-only-local-test-token" for r in roles}
+        subjects = [{"id": r, "role": r, "token": tokens[r]} for r in roles]
+        (work / "subjects.json").write_text(json.dumps({"subjects": subjects}), encoding="utf-8")
+        (work / "questions.json").write_text(json.dumps([{"id": "q1", "text": "Policy?", "about": ["policy"]}]), encoding="utf-8")
+        proc = subprocess.Popen(
+            [str(binary()), "audit-serve", "--listen", "127.0.0.1:0", "--wal", str(work / "run.wal"),
+             "--subjects", str(work / "subjects.json"), "--questions", str(work / "questions.json"), "--empty-start",
+             "--profile", "custom", "--build-scope", "none", "--reading-only", "--run-id", "signed-example",
+             "--rules", f"r2r-audit-rules/{rules}", "--signing-key", str(key)],
+            stdout=subprocess.PIPE, text=True, encoding="utf-8")
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        addr = f"127.0.0.1:{json.loads(proc.stdout.readline())['port']}"
+        clients = []
+        for r in roles:
+            client = yuce.Client(addr, tokens[r])
+            self.addCleanup(client.close)
+            clients.append(client)
+        return clients
+
+    def test_owner_snapshot_root_guard_and_read_only_checkpoint_verification(self):
+        owner, relay, swarm = self.start_run(6)
+        self.assertEqual(owner.snapshot()["tape_bindings"], [])
+        for role in (relay, swarm):
+            self.assertNotIn("audit_verify", {t["name"] for t in role.tools()})
+        owner.call("audit_put_document", doc_id="d", text="policy clause")
+        ref = relay.call("audit_submit", task="policy", lines=[
+            {"kind": "observe", "local_id": "q", "doc_id": "d", "exact_quote": "policy clause"}])["accepted"][0]
+        seal = owner.seal()["log_size"]
+        view = owner.snapshot()
+        self.assertEqual(view["cone_prov"]["records"][ref]["bundle_bytes"], "retained_inline_in_wal")
+        stale = owner.snapshot(expect_tape_roots={"signed-example": "1" * 64})
+        self.assertEqual(stale["error"]["code"], "HEAD_MISMATCH")
+        self.assertEqual(set(stale), {"error", "status"})
+        self.assertNotIn("policy clause", json.dumps(stale))
+        result = owner.call("audit_verify", checkpoint=seal)
+        self.assertEqual(result["wal_head"], view["wal_head"])
+        self.assertTrue(result["checkpoint"]["signature_valid"])
+        self.assertEqual(result["tape_check"], "NO_BINDING")
+        self.assertEqual(owner.call("audit_verify", checkpoint=seal + 1)["code"], "CHECKPOINT_INVALID")
+        self.assertEqual(owner.call("audit_verify", checkpoint=seal, key="invalid")["status"], "error")
+        receipt = owner.call("audit_proof", record=ref, proof_mode="self-contained", with_status=True)
+        self.assertEqual(receipt["status"], "PROOF_READY")
+        self.assertEqual(owner.snapshot(), view)
+
+    def test_status_is_scoped_to_the_named_worker(self):
+        owner, relay, swarm = self.start_run(6)
+        self.assertEqual(sum(t["name"] == "audit_submission_status" for t in swarm.tools()), 1)
+        owner.call("audit_put_document", doc_id="d", text="policy clause")
+        answer = dict(task="policy", lines=[{"kind": "observe", "local_id": "q", "doc_id": "d", "exact_quote": "policy clause"}],
+                      submission_id="s1")
+        issued = relay.call("audit_submit", **answer)
+        head = owner.snapshot()["wal_head"]
+        self.assertTrue(relay.call("audit_submit", **answer)["replayed"])
+        self.assertEqual(owner.snapshot()["wal_head"], head)
+        status = relay.call("audit_submission_status", submission_id="s1")
+        self.assertEqual(status["accepted_ids"], issued["accepted"])
+        self.assertEqual(swarm.call("audit_submission_status", submission_id="s1")["status"], "NOT_FOUND")
+        self.assertEqual(swarm.call("audit_submission_status", actor_id="relay", submission_id="s1")["code"], "FORBIDDEN")
+
+    def test_old_workers_cannot_request_a_submission_receipt(self):
+        for rules in range(3, 6):
+            with self.subTest(rules=rules):
+                _, _, swarm = self.start_run(rules)
+                self.assertNotIn("audit_submission_status", {tool["name"] for tool in swarm.tools()})
+                with self.assertRaises(yuce.RpcError) as denied:
+                    swarm.call("audit_submission_status", submission_id="missing")
+                self.assertEqual(denied.exception.code, yuce.FORBIDDEN)
+                self.doCleanups()
+
+    def test_old_seal_retains_status_without_reissuing_text(self):
+        for rules in range(3, 7):
+            with self.subTest(rules=rules):
+                owner, relay, _ = self.start_run(rules)
+                text = "withdraw this sentence"
+                owner.call("audit_put_document", doc_id="d", text=text)
+                answer = relay.call("audit_submit", task="policy", lines=[
+                    {"kind": "observe", "local_id": "q", "doc_id": "d", "exact_quote": text}])
+                target = answer["accepted"][0]
+                old = owner.seal()["log_size"]
+                self.assertIn(text, json.dumps(relay.call("audit_proof", record=target, seal=old, proof_mode="self-contained")))
+                owner.withdraw_text("d", text)
+                new = owner.seal()["log_size"]
+                for seal, status in [(old, "standing"), (new, "withdrawn")]:
+                    refused = relay.call("audit_proof", record=target, seal=seal, proof_mode="self-contained")
+                    self.assertEqual(refused.get("code"), "PROOF_QUOTE_WITHDRAWN")
+                    proof = relay.call("audit_proof", record=target, seal=seal, proof_mode="inclusion-only")["proof"]
+                    self.assertEqual(proof["support_status"], status)
+                    self.assertNotIn(text, json.dumps([proof, refused]))
+                    self.assertEqual(len(proof["inclusion"]["quotes"]), 1)
+                    self.assertEqual(proof["inclusion"]["tape_frames"], {})
+                relay.ping()
+                self.doCleanups()
+
+
 class Version(unittest.TestCase):
     def test_the_package_has_the_version_of_the_workspace(self):
         workspace = re.search(r'^version = "(.+)"', (REPO / "Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
@@ -169,6 +273,19 @@ class Wire(unittest.TestCase):
                                 ("audit_revoke", {"record": "@r", "reason_source_id": "notice"}),
                                 ("audit_withdraw_text", {"doc_id": "d", "exact_quote": "text"}),
                                 ("audit_withdraw_text", {"doc_id": "d", "exact_quote": "text", "reason_source_id": "notice"})])
+
+    def test_snapshot_tape_root_guard_is_forwarded_intact(self):
+        sent = []
+
+        def script(request):
+            sent.append(request["params"]["arguments"])
+            return self.reply(request, result={"structuredContent": {"status": "error", "error": {"code": "HEAD_MISMATCH"}}})
+
+        agent = self.agent(script)
+        roots = {"run": "a" * 64}
+        self.assertEqual(agent.snapshot(expect_tape_roots=roots)["error"]["code"], "HEAD_MISMATCH")
+        agent.snapshot(expect_tape_roots={})
+        self.assertEqual(sent, [{"expect_tape_roots": roots}, {"expect_tape_roots": {}}])
 
     def test_snapshot_wire_distinguishes_omitted_empty_and_zero(self):
         sent = []

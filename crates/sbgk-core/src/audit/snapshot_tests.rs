@@ -1070,11 +1070,18 @@ fn reg04a_concurrency_stress_production_mutex_lock_zero_torn_slices() {
     let writer_done = Arc::new(AtomicBool::new(false));
     let start_barrier = Arc::new(Barrier::new(5));
 
+    // A yield does not guarantee another thread runs. Ask for two live reads
+    // between commits, leaving all other reader/writer interleavings free.
+    let sample_requested = Arc::new(AtomicBool::new(false));
+    let (head_tx, head_rx) = std::sync::mpsc::channel();
+
     let mut reader_handles = Vec::new();
     for reader_idx in 0..4usize {
         let st = Arc::clone(&shared_state);
         let done = Arc::clone(&writer_done);
         let bar = Arc::clone(&start_barrier);
+        let requested = Arc::clone(&sample_requested);
+        let tx = head_tx.clone();
         let target_short = anchor_claim_short.clone();
         reader_handles.push(thread::spawn(move || -> Vec<(bool, Value, SnapshotProvenance)> {
             bar.wait();
@@ -1084,7 +1091,13 @@ fn reg04a_concurrency_stress_production_mutex_lock_zero_torn_slices() {
                 let is_targeted = (step + reader_idx).is_multiple_of(3);
                 let req =
                     if is_targeted { SnapshotRequest { targets: Some(vec![target_short.clone()]), ..Default::default() } } else { SnapshotRequest::default() };
+                // Claim a request before entering the normal snapshot path. An
+                // earlier read cannot acknowledge a later commit.
+                let report_head = requested.swap(false, Ordering::AcqRel);
                 let (snap, prov) = read_snapshot_under_mutex_with_provenance(&st, &req, LiveStateProof::JournalBacked, default_active_quotes_of);
+                if report_head {
+                    tx.send(snap["wal_head"].as_str().unwrap().to_owned()).unwrap();
+                }
                 observed.push((is_targeted, snap, prov));
                 step += 1;
                 thread::yield_now();
@@ -1092,6 +1105,7 @@ fn reg04a_concurrency_stress_production_mutex_lock_zero_torn_slices() {
             observed
         }));
     }
+    drop(head_tx);
 
     {
         let st = Arc::clone(&shared_state);
@@ -1124,15 +1138,26 @@ fn reg04a_concurrency_stress_production_mutex_lock_zero_torn_slices() {
             let backup_q = format!("stable clause {round}.");
             let off_backup = doc_body.find(&backup_q).unwrap();
 
-            {
+            let committed_head = {
                 let mut g = st.lock().unwrap();
                 g.put_document("owner", &doc_id, doc_body.as_bytes()).unwrap();
                 let full = read_snapshot_from_live_state(&g, &SnapshotRequest::default(), LiveStateProof::JournalBacked);
                 let targ = read_snapshot_from_live_state(&g, &t_req, LiveStateProof::JournalBacked);
+                let head = full["wal_head"].as_str().unwrap().to_owned();
                 ledger.lock().unwrap().insert(
-                    full["wal_head"].as_str().unwrap().to_string(),
+                    head.clone(),
                     EpochGroundTruth { full_snapshot: full, targeted_snapshot: Some(targ), withdrawn_markers_so_far: withdrawn_markers.clone() },
                 );
+                head
+            };
+            if round == 0 || round == DISTINCT_ROUND_MARKERS.len() / 2 {
+                // Wait outside both locks. Only a reader can supply the head.
+                sample_requested.store(true, Ordering::Release);
+                let seen = head_rx.recv_timeout(std::time::Duration::from_secs(30));
+                if seen.as_ref() != Ok(&committed_head) {
+                    writer_done.store(true, Ordering::Release);
+                    panic!("missing or incorrect live snapshot at round {round}: {seen:?}");
+                }
             }
             thread::yield_now();
 
