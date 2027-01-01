@@ -2,6 +2,8 @@
 
 ## 0.3.6 (unreleased)
 
+* Serialize updates to an existing SQLite index. A second updater checks the committed rows before reporting
+  `current`. Concurrent `audit-index --check` reads the frame count and all tables from one snapshot.
 * Retry the same Relay submission after external bytes become unavailable. Changed inputs still conflict.
 * Forward an agent ID only to tools that declare it. Show help for individual commands.
 * Require explicit consent for whole status projections when cutting a narrow inclusion receipt.

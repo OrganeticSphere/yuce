@@ -4,7 +4,7 @@
 
 use super::{fail, Args};
 use rusqlite::types::Value as Sql;
-use rusqlite::{params_from_iter, Connection, OpenFlags};
+use rusqlite::{params_from_iter, Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use sbgk_core::audit::index::{self, IndexRows, EARLIER_FORMATS, FORMAT, TABLES};
 use sbgk_core::hash::to_hex;
 use sbgk_core::jcs::to_jcs;
@@ -12,7 +12,15 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+fn busy(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
 fn sql_error(e: rusqlite::Error) -> ! {
+    if busy(&e) {
+        println!("{}", json!({"status": "REFUSED", "error": "the index database is busy: retry with the current journal"}));
+        std::process::exit(1);
+    }
     fail(&format!("index database: {e}"))
 }
 
@@ -57,9 +65,13 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 
 /// The format the file at `db` names, when it is a SQLite database with the `meta` table of an index.
 fn format_of(db: &Path) -> Option<String> {
-    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .ok()
-        .and_then(|conn| conn.query_row("SELECT value FROM meta WHERE key = 'format'", [], |r| r.get::<_, String>(0)).ok())
+    match Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|conn| conn.query_row("SELECT value FROM meta WHERE key = 'format'", [], |r| r.get::<_, String>(0)))
+    {
+        Ok(format) => Some(format),
+        Err(e) if busy(&e) => sql_error(e),
+        Err(_) => None,
+    }
 }
 
 /// Whether the file at `db` is an index of a journal: a SQLite database whose `meta` names this format or an earlier one. Only such
@@ -189,7 +201,9 @@ pub fn cmd_audit_index(a: &Args) {
             println!("{}", json!({"status": "INDEX_DIFFERS", "db": db.display().to_string(), "wal": wal, "error": error}));
             std::process::exit(1);
         }
-        let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_or_else(|e| sql_error(e));
+        // The prefix and every table must come from the same snapshot, even if an updater commits between reads.
+        let mut reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_or_else(|e| sql_error(e));
+        let conn = reader.transaction().unwrap_or_else(|e| sql_error(e));
         let m = meta(&conn);
         let frames = m.get("frames").and_then(|f| f.parse::<usize>().ok()).unwrap_or(0);
         let named = m.get("wal_head").map(|h| json!(h));
@@ -201,6 +215,7 @@ pub fn cmd_audit_index(a: &Args) {
             std::process::exit(1);
         }
         let have = read_rows(&conn);
+        conn.commit().unwrap_or_else(|e| sql_error(e));
         // an index behind its journal is compared with the rows of the prefix it names, its status that of the prefix (S6-03)
         let behind = frames < rows.frames;
         let prefix;
@@ -238,31 +253,39 @@ pub fn cmd_audit_index(a: &Args) {
         if let Some(error) = earlier_format(&db) {
             refuse(&db, &wal, &error);
         }
-        let conn = Connection::open(&db).unwrap_or_else(|e| sql_error(e));
+        // Replay stays outside the lock. Decide where to resume only after any preceding writer has finished.
+        let mut writer = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap_or_else(|e| sql_error(e));
+        let conn = writer.transaction_with_behavior(TransactionBehavior::Immediate).unwrap_or_else(|e| sql_error(e));
         let m = meta(&conn);
-        let frames = m.get("frames").and_then(|f| f.parse::<usize>().ok()).unwrap_or(usize::MAX);
-        if m.get("format").map(String::as_str) != Some(FORMAT)
-            || m.get("run_id") != Some(&rows.run_id)
-            || frames > rows.frames
-            || m.get("wal_head").map(|h| json!(h)) != head_of(frames)
-        {
-            println!(
-                "{}",
-                json!({"status": "REFUSED", "db": db.display().to_string(), "wal": wal,
-                       "error": "the index names another journal or frames this one does not hold (cut?): build it again with --rebuild"})
-            );
-            std::process::exit(1);
+        if m.get("format").map(String::as_str) != Some(FORMAT) || m.get("run_id") != Some(&rows.run_id) {
+            refuse(&db, &wal, "the index names another journal or format: check the database path");
+        }
+        let Some(frames) = m.get("frames").and_then(|f| f.parse::<usize>().ok()) else {
+            refuse(&db, &wal, "the index has no valid frame count: build it again with --rebuild");
+        };
+        if frames > rows.frames {
+            refuse(&db, &wal, "the index has more frames than this journal: retry with the current journal or use --rebuild for an intentional cut");
+        }
+        if frames == 0 || m.get("wal_head").map(|h| json!(h)) != head_of(frames) {
+            refuse(&db, &wal, "the index does not name a prefix of this journal: check the journal and database paths");
         }
         from = frames;
         mode = if frames == rows.frames { "current" } else { "updated" };
-        conn.execute_batch("BEGIN").unwrap_or_else(|e| sql_error(e));
-        insert(&conn, &rows, from);
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('index_hash', ?1)", [&journal_hash]).unwrap_or_else(|e| sql_error(e));
-        conn.execute_batch("COMMIT").unwrap_or_else(|e| sql_error(e));
-        // what was there and what was added is the index the journal gives, or nothing is claimed
-        if to_hex(&index::index_hash(&read_rows(&conn))) != journal_hash {
-            fail(&format!("the updated index {} is not the journal's: build it again with --rebuild", db.display()));
+        if frames < rows.frames {
+            insert(&conn, &rows, from);
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('index_hash', ?1)", [&journal_hash]).unwrap_or_else(|e| sql_error(e));
+        } else if m.get("index_hash") != Some(&journal_hash)
+            || m.get("coverage").map(String::as_str) != Some(rows.coverage_unavailable.as_deref().unwrap_or("available"))
+        {
+            refuse(&db, &wal, "the index metadata differs from the journal: build it again with --rebuild");
         }
+        // Check our own snapshot before publishing. A waiting writer that caught up still checks the rows, without rewriting them.
+        let have = read_rows(&conn);
+        if have != rows.tables && to_hex(&index::index_hash(&have)) != journal_hash {
+            conn.rollback().unwrap_or_else(|e| sql_error(e));
+            refuse(&db, &wal, "the index rows differ from the journal: build it again with --rebuild");
+        }
+        conn.commit().unwrap_or_else(|e| sql_error(e));
     } else {
         // only an index is replaced: never the journal or another file that happens to sit at --db (S6-01)
         if db.exists() && !is_index(&db) {

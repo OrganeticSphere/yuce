@@ -54,6 +54,69 @@ fn read(wal: &str, tool: &str, args: &[&str]) -> Value {
     out
 }
 
+/// Two updaters queued behind the same writer must take turns deciding which frames to append.
+#[test]
+fn concurrent_index_updates_append_each_frame_once() {
+    use std::process::Stdio;
+    let dir = Folder::new("index_pair");
+    let wal = dir.0.join("stream.wal").to_str().unwrap().to_string();
+    step(&wal, "start", &["--run-id", "index-pair"]);
+    let prefix = dir.file("prefix.wal", &std::fs::read_to_string(&wal).unwrap());
+    step(&wal, "put", &["--doc-id", "a", "--file", &dir.file("a.txt", "A = 10.\n")]);
+    for mode in ["delete", "wal"] {
+        let db = dir.0.join(format!("{mode}.sqlite")).to_str().unwrap().to_string();
+        assert_eq!(sbgk(&["audit-index", "--wal", &prefix, "--db", &db]).1["mode"], "built");
+        let lock = rusqlite::Connection::open(&db).unwrap();
+        let actual: String = lock.query_row(&format!("PRAGMA journal_mode={mode}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(actual, mode);
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let start = || Command::new(BIN).args(["audit-index", "--wal", &wal, "--db", &db]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let pair = [start(), start()];
+        // Give both processes time to queue. The assertions also hold if a process starts late.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        lock.execute_batch("COMMIT").unwrap();
+        let replies = pair.map(|child| child.wait_with_output().unwrap());
+        let (code, check) = sbgk(&["audit-index", "--wal", &wal, "--db", &db, "--check"]);
+        assert_eq!((code, check["status"].as_str()), (0, Some("INDEX_MATCHES")), "{check}");
+        let mut results = replies.map(|out| {
+            assert!(out.status.success(), "{mode}: {out:?}");
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(reply["status"], "INDEXED");
+            assert_eq!(reply["index_hash"], check["index_hash"]);
+            (reply["mode"].as_str().unwrap().to_string(), reply["frames_added"].as_u64().unwrap())
+        });
+        results.sort();
+        assert_eq!(results, [("current".to_string(), 0), ("updated".to_string(), 1)]);
+    }
+}
+
+/// A matching head is not enough. Check an unchanged index without writing it, and roll back a bad extension.
+#[test]
+fn index_checks_existing_rows_before_reporting_or_committing_success() {
+    let dir = Folder::new("index_check");
+    let wal = dir.0.join("stream.wal").to_str().unwrap().to_string();
+    let db = dir.0.join("index.sqlite").to_str().unwrap().to_string();
+    let update = || sbgk(&["audit-index", "--wal", &wal, "--db", &db]);
+    step(&wal, "start", &["--run-id", "index-check"]);
+    assert_eq!(update().1["mode"], "built");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version = || conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = version();
+    assert_eq!(update().1["mode"], "current");
+    assert_eq!(version(), before);
+    conn.execute("UPDATE frames SET actor = 'changed'", []).unwrap();
+    let damaged = version();
+    for extend in [false, true] {
+        if extend {
+            step(&wal, "put", &["--doc-id", "a", "--file", &dir.file("a.txt", "A = 10.\n")]);
+        }
+        let (code, out) = update();
+        assert_eq!((code, out["status"].as_str()), (1, Some("REFUSED")), "{out}");
+        assert_eq!(version(), damaged);
+        assert_eq!(conn.query_row("SELECT count(*) FROM frames", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+}
+
 fn fact(local_id: &str, key: &str, value: &str, based_on: &[&str]) -> Value {
     json!({"kind":"claim","local_id":local_id,"text":format!("{key} is {value}."),"subject":key,"object":value,"stance":"reported","based_on":based_on})
 }
