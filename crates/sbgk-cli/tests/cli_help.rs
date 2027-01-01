@@ -12,13 +12,25 @@ fn run(bin: &str, args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn help_is_printed_on_stdout_with_exit_zero_also_after_a_command() {
-    for args in [&["--help"][..], &["-h"], &["help"], &["audit-serve", "--help"], &["apply", "--stream", "x.jsonl", "-h"]] {
+    for args in [&["--help"][..], &["-h"], &["help"]] {
         let (code, out, err) = run(BIN, args);
         assert_eq!(code, 0, "{args:?}: {err}");
         assert!(out.starts_with("usage: sbgk (or yuce) <command>"), "{args:?}: {out}");
         for command in ["audit-serve", "mcp-bridge", "audit-verify", "apply", "verify", "--profile custom"] {
             assert!(out.contains(command), "{args:?} lacks {command}");
         }
+    }
+    for (args, flag) in [
+        (&["audit-serve", "--help"][..], "--subjects"),
+        (&["apply", "--stream", "x.jsonl", "-h"], "--stream"),
+        (&["audit-snapshot", "--help"], "--expect-wal-head"),
+        (&["mcp-bridge", "--help"], "--agent-id"),
+    ] {
+        let (code, out, err) = run(YUCE, args);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with(&format!("usage: yuce {} ", args[0])) && out.contains(flag), "{out}");
+        assert!(!out.contains("Measurement commands"), "{out}");
+        assert_eq!(out, run(YUCE, &["help", args[0]]).1);
     }
     let (code, out, _) = run(YUCE, &["--help"]);
     assert_eq!(code, 0);

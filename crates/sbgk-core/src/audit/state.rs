@@ -563,6 +563,7 @@ struct Receipt {
 enum ReceiptDetail {
     Put(usize),
     Withdrawal { fell: usize, quotes: usize, unpinned_hash: Option<Hash> },
+    ExternalSubmit(Vec<(usize, u64)>),
 }
 
 #[derive(Debug, Clone)]
@@ -1115,6 +1116,17 @@ impl Core {
             Some(Box::new(ReceiptDetail::Withdrawal { fell, quotes, unpinned_hash }))
         } else if command["kind"] == "put_document" {
             Some(Box::new(ReceiptDetail::Put(self.data.source_documents.len())))
+        } else if self.data.rules >= 6 && self.data.external_excerpt_bytes && command["kind"] == "submit" {
+            // Rebuild the same sparse index from old WAL frames. Never retain the excerpt itself.
+            let offsets: Vec<_> = command["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, line)| line["kind"] == "observe" && line["doc_id"].as_str().is_some_and(|doc| doc.starts_with("tape:")))
+                .filter_map(|(i, line)| Some((i, line["quote_at"].as_u64()?)))
+                .collect();
+            (!offsets.is_empty()).then(|| Box::new(ReceiptDetail::ExternalSubmit(offsets)))
         } else {
             None
         };
@@ -3872,7 +3884,7 @@ impl AuditState {
     }
 
     pub fn submit_records_id(&mut self, id: &str, actor: &str, directive: &str, scope: &Scope, lines: &[Value]) -> SubmitReport {
-        let pinned = self.pin_external_quote_offsets(scope, lines);
+        let pinned = self.submit_lines_for_id(id, actor, scope, lines);
         let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"lines":pinned});
         let command = self.version_submit_command(id, actor, command);
         match self.commit_indexed(actor, id, &command) {
@@ -3897,6 +3909,30 @@ impl AuditState {
         let report = self.submit_records_id(id, actor, directive, scope, lines);
         self.links_off = saved_links_off;
         report
+    }
+
+    // A receipt identifies the canonical submit, including positions inferred before the original commit.
+    // Missing tape bytes must not change that identity. Only fill omitted positions on an existing receipt;
+    // commit_indexed still checks the entire command, including scope, order and any explicit positions.
+    fn submit_lines_for_id(&self, id: &str, actor: &str, scope: &Scope, lines: &[Value]) -> Vec<Value> {
+        let mut pinned = self.pin_external_quote_offsets(scope, lines);
+        if !self.core.data.external_excerpt_bytes || self.core.data.rules < 6 {
+            return pinned;
+        }
+        let prior = self.core.data.receipts.get(&(actor.into(), id.into()));
+        if let Some(ReceiptDetail::ExternalSubmit(offsets)) = prior.and_then(|r| r.detail.as_deref()) {
+            for &(i, at) in offsets {
+                let Some(line) = pinned.get_mut(i) else { continue };
+                if line["kind"] == "observe" && line.get("quote_at").is_none() {
+                    if let Some(doc) = line["doc_id"].as_str().filter(|doc| doc.starts_with("tape:")) {
+                        if !self.excerpt_available(doc) || self.core.session.arena.doc(doc).is_some_and(|d| d.external_headless) {
+                            line["quote_at"] = json!(at);
+                        }
+                    }
+                }
+            }
+        }
+        pinned
     }
 
     /// Pins deterministic `quote_at` byte offsets for unique observations over external-bytes documents before WAL commit.
@@ -3933,7 +3969,7 @@ impl AuditState {
 
     /// Restrict references to the exact records issued by a trusted dispatcher, plus the actor's own accepted prefix.
     pub fn submit_scoped_records_id(&mut self, id: &str, actor: &str, directive: &str, scope: &Scope, issued: &[RecordId], lines: &[Value]) -> SubmitReport {
-        let pinned = self.pin_external_quote_offsets(scope, lines);
+        let pinned = self.submit_lines_for_id(id, actor, scope, lines);
         let issued: Vec<_> = issued.iter().copied().collect::<BTreeSet<_>>().into_iter().map(|r| to_hex(&r.0)).collect();
         let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":pinned});
         let command = self.version_submit_command(id, actor, command);
@@ -3949,6 +3985,13 @@ impl AuditState {
     /// writing any frame to the journal. Used by the dispatcher so lines the store refuses never enter a WAL `submit` frame.
     pub fn preview_scoped_records_id(&self, id: &str, actor: &str, directive: &str, scope: &Scope, issued: &[RecordId], lines: &[Value]) -> SubmitReport {
         let issued: Vec<_> = issued.iter().copied().collect::<BTreeSet<_>>().into_iter().map(|r| to_hex(&r.0)).collect();
+        let retry;
+        let lines = if self.core.data.external_excerpt_bytes && self.core.data.receipts.contains_key(&(actor.into(), id.into())) {
+            retry = self.submit_lines_for_id(id, actor, scope, lines);
+            &retry[..]
+        } else {
+            lines
+        };
         let command = json!({"kind":"submit","directive":directive,"scope":scope_value(scope),"allowed_records":issued,"lines":lines});
         let command = self.version_submit_command(id, actor, command);
         if self.is_v3() {

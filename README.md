@@ -22,7 +22,36 @@ In the unpacked directory, run `./yuce --version` on Linux or macOS, or `.\yuce.
 The English, Chinese and Japanese guides and [Limitations](LIMITATIONS.md) are available offline. For the sample journals,
 examples and links to other directories, use the [source tree](https://github.com/OrganeticSphere/yuce) for the same version.
 
-## Check what a tool actually returned (0.3.5)
+## Investigate a decision after a pause
+
+For a local synthetic example, install `organetic-yuce==0.3.6`, `langgraph==1.2.15` and
+`langgraph-checkpoint-sqlite==3.1.2`. From a source checkout run
+`python clients/python/examples/disputed_decision.py`. One process pauses, another resumes.
+The owner withdraws a quote between them. No external action runs.
+
+| Question | Evidence | Limit |
+| --- | --- | --- |
+| Was this written before the seal? | `audit-proof-verify` checks inclusion against a checkpoint. Supply a trusted key and expected seal. | This is historical. |
+| Did the target stand then? | `target_at_seal` is `standing`, `withdrawn` or `unknown`. | A full status projection can name unrelated records. |
+| May I act now? | Check the current authority at the point of the action. | A receipt alone always leaves `current_authorization` unknown and `action_allowed` false. |
+
+Keep complete proofs with the issuer. Use `--with-status` only for readers authorized to see
+the **whole** status table. A text-bearing proof can disclose dependency records and source text.
+An inclusion-only request that needs other status rows returns `PROOF_SCOPE_REQUIRED` without
+explicit opt-in. For a reviewer entitled to just one result, the owner can instead issue a signed note.
+
+```sh
+yuce audit-proof --wal run.wal --record "$ID" --seal "$FRAME" --proof-mode inclusion-only --recipient reviewer --signing-key "$PRIVATE" --out review.note
+yuce audit-proof-verify --proof review.note --recipient reviewer --record "$ID" --key "$PUBLIC" --expect-seal "$SEAL"
+```
+
+Give the recipient the expected full record ID, seal hash and public key via a trusted channel.
+The note contains an issuer attestation of inclusion and standing, with no independently replayable
+membership proof. A recipient label binds the statement to the review. It provides no encryption.
+The owner must check the recipient's rights and deliver it privately. Withdrawal does not invalidate
+an older proof. Reissuing the withdrawn text can fail with `PROOF_QUOTE_WITHDRAWN`.
+
+## Check what a tool actually returned (0.3.6)
 
 A tool call can end without a reply. With an event tape enabled, the MCP bridge pairs the request with a
 `response` or records `no_response` and its cause. A missing response leaves the effect of the call **unknown**.
@@ -30,8 +59,12 @@ Check the receiving system before retrying an action with side effects.
 
 New journals still default to `r2r-audit-rules/5`. Start a new audit server with a scribe public key
 (`--scribe-pubkey`) or external excerpt storage (`--external-excerpt-bytes`) to opt into `r2r-audit-rules/6`.
-Follow the [setup and verification example](verifier/spec/SPEC_INDEPENDENT_VERIFIER_v3_AMENDMENT8.md)
-to connect the bridge, anchor the tape and seal the journal. From the source checkout, check the recorded pair
+Include a separate `{"id":"scribe","role":"scribe","token":"replace-with-a-secret-5"}` in the
+`subjects` array of `subjects.json`. Give the server the scribe's public key with `--scribe-pubkey`.
+Give the bridge `SBGK_SCRIBE_TOKEN` and the matching `--scribe-key`. Use a different token for
+`SBGK_MCP_TOKEN`. Keep every private `.key` file and the subjects file outside the export directory.
+Stop the recording bridge and wait for it to exit. Then call `audit_seal` as owner on the
+still-running server so the seal covers the final tape head. Do this before the L2 check. From the source checkout, check the recorded pair
 and its link to the sealed journal with your own paths in place of `tape` and `run.wal`.
 
 ```sh
@@ -45,7 +78,7 @@ See [storage and proof limits](LIMITATIONS.md).
 
 ## Check a conclusion after a withdrawal (0.3.4)
 
-Run this from a source checkout with YuCe 0.3.5 on your path. The example reads a synthetic journal.
+Run this from a source checkout with YuCe 0.3.6 on your path. The example reads a synthetic journal.
 
 ```sh
 yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536
@@ -98,9 +131,9 @@ journal and cannot remove copies or paraphrases. [Limits and trust boundaries](L
   `yuce audit-observation` gives every claim three separate axes (support, dispute, time), never merged into one score.
 * **A journal that takes its sources as they come (0.3.0).** `yuce audit-stream` writes a journal one step at a time without a
   server; a source may arrive later, or again in a new version under its name, and is then read again. Under the rules
-  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.5), a claim may also rest on
+  `r2r-audit-rules/4` (introduced in 0.3.0; `--rules r2r-audit-rules/4` still selects them in 0.3.6), a claim may also rest on
   other claims.
-* **`yuce-verify` 0.3.5.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
+* **`yuce-verify` 0.3.6.** The independent verifier checks all of this: `r2r-audit-rules/5` (`quote_at` and `basis_rule: "any"`,
   amendment 7), the concept records, consistency proofs, witness cosignatures, a bundle and an observation report, and it
   recomputes the cascade of withdrawals at every seal.
 * **The server through pip.** `pip install organetic-yuce` installs the `yuce` command on Windows, Linux and macOS
@@ -325,10 +358,16 @@ The owner joins the same way with the owner's token and its tools:
 ```json
 {"mcpServers": {"r2r-owner": {
   "command": "/path/to/yuce",
-  "args": ["mcp-bridge", "--connect", "127.0.0.1:8787", "--agent-id", "owner",
-           "--allow-tools", "audit_status,audit_record,audit_fallen,audit_revoke,audit_withdraw_text,audit_terminal_receipt"],
+  "args": ["mcp-bridge", "--connect", "127.0.0.1:8787",
+           "--allow-tools", "audit_status,audit_snapshot,audit_record,audit_fallen,audit_seal,audit_revoke,audit_withdraw_text,audit_terminal_receipt"],
   "env": {"SBGK_MCP_TOKEN": "replace-with-a-secret-4"}}}}
 ```
+
+Use `--agent-id` for dispatcher calls that declare `agent_id`. The owner bridge authenticates
+with the owner token. A short `@` followed by 16 lowercase hex digits is a local lookup
+abbreviation. Resolve it and use the full 64 lowercase hex digits in saved references.
+In `audit_withdraw_preview`, `fell` is an alias for `rows_fallen`. In `tape_bindings` read
+`head_root`. Ask for one command's flags with `yuce audit-proof --help`.
 
 The bridge adds the token to every message, so the token stays in the bridge's environment and out of the model's prompt.
 It refuses `shutdown` unless started with `--allow-shutdown`, so a worker cannot stop the shared server. The agent calls `audit_acquire`, does what the directive asks, and sends its JSON lines with
@@ -493,7 +532,7 @@ All of them, with what was measured: [LIMITATIONS.md](LIMITATIONS.md). Reporting
 * `skills/exact-quote-evidence-journal/`: a skill for coding agents (1.0.5) that keeps an evidence journal with
   `yuce audit-stream`, without a server, and writes a report from it.
 * `benchmarks/`: the benchmark runner and its tests, and the open corpus in `benchmarks/corpora/`.
-* `verifier/`: `yuce-verify` 0.3.5, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
+* `verifier/`: `yuce-verify` 0.3.6, an independent verifier of YuCe journals (with `r2r-audit-rules/5`, the concept records,
   consistency proofs and witness cosignatures, a bundle of several journals and the observation report): a standalone
   implementation in TypeScript, written from the open specifications and sharing no code and no dependencies with the kernel,
   with those specifications and their test journals. It runs under Node.js; what has been checked in a browser is in its README.

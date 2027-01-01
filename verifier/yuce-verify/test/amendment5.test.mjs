@@ -34,14 +34,14 @@ function questionLine() {
 
 // Amendment 5 asked for /7 (0.3.0); amendment 6 replaces it with /8 (0.3.1); the concepts specification with /9 (0.3.2);
 // amendment 7 (the rules 5) with /10 (0.3.3).
-test("P5: the report names the latest spec id (/10) and the version 0.3.5", async () => {
+test("P5: the report names the latest spec id (/10) and the version 0.3.6", async () => {
   assert.equal(yv.SPEC_ID, "SPEC_INDEPENDENT_VERIFIER/10");
-  assert.equal(yv.VERIFIER_VERSION, "0.3.5");
+  assert.equal(yv.VERIFIER_VERSION, "0.3.6");
   const r = spawnSync(process.execPath, [BUNDLE, "journal", SMALL, "--json"], { cwd: ROOM, encoding: "utf8" });
-  assert.deepEqual(JSON.parse(r.stdout).verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/10", version: "0.3.5" });
+  assert.deepEqual(JSON.parse(r.stdout).verifier, { name: "yuce-verify", spec: "SPEC_INDEPENDENT_VERIFIER/10", version: "0.3.6" });
 });
 
-// The release (0.3.5) requires that package.json, its lock file, the report and the banner of the
+// The release (0.3.6) requires that package.json, its lock file, the report and the banner of the
 // built file name one version, the lock file names the license of package.json,
 // and the banner names the delivery of today.
 test("release: package.json, package-lock.json, VERIFIER_VERSION and the banner of dist/yuce-verify.mjs agree", () => {

@@ -42,6 +42,7 @@ def binary() -> pathlib.Path | None:
 class SignedReceipts(unittest.TestCase):
     def start_run(self, rules):
         work = pathlib.Path(tempfile.mkdtemp(prefix="yuce_receipt_"))
+        self.work = work
         self.addCleanup(shutil.rmtree, work)
         key = work / "signer.key"
         subprocess.run([str(binary()), "keygen", "--name", "local", "--out", str(key)], stdout=subprocess.DEVNULL, check=True)
@@ -91,6 +92,30 @@ class SignedReceipts(unittest.TestCase):
         receipt = owner.call("audit_proof", record=ref, proof_mode="self-contained", with_status=True)
         self.assertEqual(receipt["status"], "PROOF_READY")
         self.assertEqual(owner.snapshot(), view)
+
+    def test_minimal_policy_before_write_and_after_revoke(self):
+        import runpy
+        record = runpy.run_path(str(HERE.parent / "examples" / "minimal_policy.py"))["record_policy"]
+        owner, relay, _ = self.start_run(6)
+        wal = self.work / "run.wal"
+        before = wal.read_bytes()
+        marker = "private-example-marker"
+        valid = dict(days=14, channel="mail")
+        for value in (None, [], {}, dict(valid, note=marker), dict(valid, days=True),
+                      dict(valid, days=14.0), dict(valid, days=99), dict(valid, channel=marker)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                record(owner, relay, value)
+            self.assertEqual(wal.read_bytes(), before)
+        refs = record(owner, relay, valid)
+        self.assertEqual(owner.revoke(refs["window"])["status"], "REVOKED")
+        self.assertFalse(owner.record(refs["window"])["grounded"])
+        self.assertTrue(owner.record(refs["channel"])["grounded"])
+        seal = owner.seal()["log_size"]
+        self.assertEqual(owner.call("audit_verify", checkpoint=seal)["status"], "VERIFIED")
+        self.assertIn(b"Returns within 14 days.", wal.read_bytes())
+        for path in self.work.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(marker.encode(), path.read_bytes())
 
     def test_status_is_scoped_to_the_named_worker(self):
         owner, relay, swarm = self.start_run(6)

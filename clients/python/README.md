@@ -61,7 +61,7 @@ with yuce.Client("127.0.0.1:8787", token="replace-with-a-secret-4") as owner:
     print(owner.record(claim_id)["grounded"])  # False: the claim rested on that quote
 ```
 
-## Pin an event tape (0.3.5)
+## Pin an event tape (0.3.6)
 
 For a rules 6 journal with a recorded tape head, pass `expect_tape_roots={tape_id: root_hex}`
 to `Client.snapshot` alongside the expected run ID and WAL head. Use values from a trusted checkpoint.
@@ -108,3 +108,30 @@ Use one `Client` per agent and one thread at a time. Use `agent.call("audit_stat
 
 The connection is plain TCP, as the server has no TLS: the token travels unencrypted, so keep the server on loopback or inside a network
 you trust.
+
+### Limit what reaches the journal
+
+[Minimal policy input](examples/minimal_policy.py) validates two public fields before the first write.
+Only publish values you have permission to retain. Keep the original intake and any private notes
+outside the client, recorder and logs. The generated sentences document the selected fields only.
+Store independent facts separately so that revoking one observation can leave its sibling standing.
+Revocation changes support. Previously recorded text, earlier copies and exported proofs may remain
+readable. Removing external tape content cannot erase a quote copied into another command.
+
+With a built binary, set `SBGK_BIN` and run the example test from the repository root.
+
+```sh
+python -m unittest discover -s clients/python/tests -k minimal_policy
+```
+
+The test uses local owner and relay sessions. Invalid input must leave every journal byte unchanged.
+The server calls after validation commit separately. On a lost submission response, check
+`audit_submission_status` with the same actor and submission ID before deciding how to proceed.
+
+## Local dispute example
+
+Run `python examples/disputed_decision.py` with LangGraph 1.2.15 and its SQLite checkpoint adapter 3.1.2.
+Use `yuce.binary_path()` to spawn the actual binary on Windows. Close the bridge input, wait for
+exit, seal with the owner, then stop and wait for the server before reopening the journal.
+`yuce.wire_quote(raw_reply_bytes, visible_string)` returns the original JSON-escaped spelling
+for one unambiguous MCP text result. It rejects duplicate fields and multiple matches.

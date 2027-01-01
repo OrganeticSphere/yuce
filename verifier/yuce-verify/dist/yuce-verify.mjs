@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// yuce-verify 0.3.5: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
+// yuce-verify 0.3.6: independent verifier of YuCe journals, deliveries 1-7: levels J0-J3 and J4a (with concepts, definitions and same_as), the cut check, the observation report, seal consistency and witnesses.
 // Built from src/ by scripts/build.mjs. No runtime dependencies.
 
 // src/hash.ts
@@ -847,7 +847,7 @@ async function recordsRoot(adapter, leaves) {
 
 // src/report.ts
 var VERIFIER_NAME = "yuce-verify";
-var VERIFIER_VERSION = "0.3.5";
+var VERIFIER_VERSION = "0.3.6";
 var SPEC_ID = "SPEC_INDEPENDENT_VERIFIER/10";
 var NOT_VERIFIED = ["quotes_against_sources", "withdrawal_cascade", "signatures"];
 var NOT_VERIFIED_AFTER_J3 = ["withdrawal_cascade", "signatures"];

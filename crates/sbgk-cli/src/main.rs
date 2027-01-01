@@ -258,8 +258,8 @@ fn known_flags(cmd: &str) -> Option<Vec<&'static str>> {
         "audit-verify" => &["anchored-at", "at-end", "checkpoint", "expect", "key", "trusted-keys", "wal"],
         "keygen" => &["name", "out"],
         "audit-sign" => &["out", "signing-key", "wal"],
-        "audit-proof" => &["proof-mode", "checkpoint", "out", "record", "seal", "self-contained", "tape-dir", "wal", "with-status"],
-        "audit-proof-verify" => &["anchored-at", "expect-seal", "key", "proof", "trusted-keys"],
+        "audit-proof" => &["recipient", "signing-key", "proof-mode", "checkpoint", "out", "record", "seal", "self-contained", "tape-dir", "wal", "with-status"],
+        "audit-proof-verify" => &["recipient", "record", "anchored-at", "expect-seal", "key", "proof", "trusted-keys"],
         "audit-consistency" => &["from-seal", "out", "to-seal", "wal"],
         "audit-consistency-verify" => &["first-checkpoint", "proof", "second-checkpoint", "wal"],
         "audit-checkpoint" => &["out", "seal", "signing-key", "wal"],
@@ -1170,8 +1170,8 @@ Audit server for a team of agents:
                 (default folder <run.wal>.checkpoints); audit-verify --checkpoint <file> [--trusted-keys <file>] [--key <verifier>]
                 [--anchored-at YYYY-MM-DD] checks one with the journal; audit-serve --signing-key <file> signs every new seal
   audit-proof   a quittance of one record and all it rests on, down to its quotes, under the signed checkpoint of a seal:
-                --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--proof-mode self-contained|inclusion-only] [--self-contained] [--tape-dir <dir>] [--with-status] [--out <file>]
-  audit-proof-verify  checks a quittance alone, without the journal: --proof <file> [--trusted-keys <file>] [--key <verifier>]
+                --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--proof-mode self-contained|inclusion-only] [--self-contained] [--tape-dir <dir>] [--with-status] [--recipient <name> --signing-key <file>] [--out <file>]
+  audit-proof-verify  checks a quittance alone, without the journal: --proof <file> [--recipient <name> --record <id>] [--trusted-keys <file>] [--key <verifier>]
                 [--expect-seal <seal hash>] [--anchored-at YYYY-MM-DD]; exit 1 if refused
   audit-consistency  builds an RFC 6962 / RFC 9162 consistency proof (yuce-consistency/1) between two seals of a journal:
                 --wal <run.wal> --from-seal <n1> --to-seal <n2> [--out <file>]; exit 1 if refused
@@ -1275,6 +1275,27 @@ pub fn set_summary_order(order: std::sync::Arc<dyn sbgk_core::audit::directives:
     let _ = audit_mcp::SUMMARY_ORDER.set(order);
 }
 
+fn print_command_help(cmd: &str) -> bool {
+    let Some(mut flags) = known_flags(cmd) else { return false };
+    println!("usage: {} {cmd} [arguments]", program());
+    let mut lines = HELP.lines().skip_while(|line| !line.starts_with("  ") || line.starts_with("   ") || line.split_whitespace().next() != Some(cmd));
+    if let Some(first) = lines.next() {
+        println!("{first}");
+        for line in lines.take_while(|line| line.starts_with("   ")) {
+            println!("{line}");
+        }
+    }
+    flags.sort_unstable();
+    flags.dedup();
+    if !flags.is_empty() {
+        println!("Options:");
+        for chunk in flags.chunks(5) {
+            println!("  --{}", chunk.join("  --"));
+        }
+    }
+    true
+}
+
 pub fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.is_empty() {
@@ -1283,7 +1304,10 @@ pub fn main() {
     }
     // `--help` anywhere, also after a command, before the flags are parsed: the parser would read it as a flag with a value
     if raw.iter().any(|r| r == "--help" || r == "-h") || raw[0] == "help" {
-        println!("{HELP}");
+        let requested = if raw[0] == "help" { raw.get(1) } else { raw.first() };
+        if !requested.is_some_and(|cmd| print_command_help(cmd)) {
+            println!("{HELP}");
+        }
         return;
     }
     if raw[0] == "--version" || raw[0] == "-V" {

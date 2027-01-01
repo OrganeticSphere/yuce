@@ -1,8 +1,8 @@
 # Limitations
 
-Scope and limits of YuCe 0.3.5. Historical measurements and compatibility notes identify the versions they describe.
+Scope and limits of YuCe 0.3.6. Historical measurements and compatibility notes identify the versions they describe.
 
-## Event tapes and submission receipts (0.3.5)
+## Event tapes and submission receipts (0.3.6)
 
 * A signed tape ties recorded bytes to an event sequence. Its coverage starts at the bridge. A request alone proves
   neither delivery nor use. A paired response does not establish that an agent relied on the response or that a tool
@@ -271,7 +271,7 @@ Scope and limits of YuCe 0.3.5. Historical measurements and compatibility notes 
   of rules 4: a withdrawal without a reason is accepted there. The Python client sends it when it is given (`revoke` and
   `withdraw_text`, `reason_source_id`, from 0.3.1). What tells a planned change from a withdrawal is the relation `supersedes`,
   not the reason.
-* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.5 checks the bytes of a journal of rules
+* **The independent verifier does not check any of this by meaning.** `yuce-verify` 0.3.6 checks the bytes of a journal of rules
   3 to 5 (levels J0 to J3, `SPEC_INDEPENDENT_VERIFIER/10`) or 6 (`SPEC_INDEPENDENT_VERIFIER/11`) and recomputes the status rows and the dependency pairs at every seal
   (J4a); it does not judge the reason of a withdrawal, the meaning of a claim or a context checkpoint. `yuce-verify` 0.2.1 refuses a
   journal of rules 4 at J2, and `yuce-verify` 0.3.2 refuses a journal of rules 5 at J2 (`GENESIS_FORMAT`): neither knows a newer

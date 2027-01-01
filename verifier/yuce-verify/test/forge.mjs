@@ -209,7 +209,8 @@ export async function forgeWithRecords(text, files, frameIndex, path, value, { p
   return saveFrames(frames);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Bare node --test discovers helpers too. Keep ordinary CLI argument errors.
+if (!(process.env.NODE_TEST_CONTEXT && process.argv.length === 2) && process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
   const d = args.indexOf("--docs");
   const docs = d >= 0 ? args.splice(d, 2)[1] : undefined;
