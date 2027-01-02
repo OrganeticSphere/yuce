@@ -767,6 +767,14 @@ pub fn verify(proof: &Value, trusted: &[TrustedKey], key: Option<&NoteVerifier>,
         out["quote_span_verified"] = json!(false);
         out["not_verified"] = json!(["host_storage_erasure", "redacted_quote_span_binding"]);
     }
+    out["historical_inclusion"] = json!("verified_at_seal");
+    out["target_at_seal"] = match c.standing.as_ref().and_then(|s| s.get(&c.target)) {
+        Some(true) => json!("standing"),
+        Some(false) => json!("withdrawn"),
+        None => json!("unknown"),
+    };
+    out["current_authorization"] = json!("unknown");
+    out["action_allowed"] = json!(false);
     out["standing"] = match c.standing {
         Some(s) => json!({"at_seal": s, "note": "whether each record stood at the seal; not whether it stands now"}),
         None => json!("not checked: a quittance proves the records were written, not that they stand"),

@@ -2042,7 +2042,7 @@ fn an_owner_seal_before_a_withdrawal_lets_a_quittance_show_what_stood_then() {
     let quittance = fx.p("claim.proof.json");
     let cut = |seal: u64| {
         let out = Command::new(BIN)
-            .args(["audit-proof", "--wal", &wal, "--record", claim["id"].as_str().unwrap(), "--seal", &seal.to_string(), "--out", &quittance])
+            .args(["audit-proof", "--wal", &wal, "--record", claim["id"].as_str().unwrap(), "--seal", &seal.to_string(), "--with-status", "--out", &quittance])
             .output()
             .unwrap();
         (out.status.code(), serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null))

@@ -1,1 +1,1 @@
-organetic-yuce==0.3.5
+organetic-yuce==0.3.6

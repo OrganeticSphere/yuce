@@ -60,7 +60,9 @@ export async function makeForged(spec) {
     : forgeWithRecords(text, readDocs(room(spec.docs)), spec.frame, spec.path, parseLine(spec.value));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Bare node --test discovers helpers too. Never regenerate reference files
+// during discovery: forger.test.mjs must compare against the stored bytes.
+if (!process.env.NODE_TEST_CONTEXT && process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   mkdirSync(out(""), { recursive: true });
   for (const spec of FORGED) {
     writeFileSync(out(spec.file), await makeForged(spec));

@@ -565,6 +565,12 @@ fn owner_verify(wal: &Path, live: Option<&AuditState>, args: &Value) -> Value {
     sbgk_core::audit::bundle::verify_at(wal, live, checkpoint, key).unwrap_or_else(|e| json!({"status":"error","code":e.code()}))
 }
 
+// A complete projection is indivisible. Without explicit opt-in do not
+// disclose unrelated rows even when the requested mode hides the text.
+fn wide_projection(made: &Value) -> bool {
+    made["status"].as_array().is_some_and(|rows| rows.iter().any(|r| r[0] != made["target"]))
+}
+
 fn owner_proof(wal: &Path, state: &AuditState, args: &Value) -> Value {
     if args.get("with_status").is_some_and(|status| !status.is_boolean()) {
         return bad_arg("with_status must be boolean");
@@ -600,9 +606,12 @@ fn owner_proof(wal: &Path, state: &AuditState, args: &Value) -> Value {
     };
     let key = std::fs::read_to_string(cp_path.with_file_name("verifier.key")).ok();
     let opts = proof::ProofOptions { self_contained, with_status: args.get("with_status").and_then(Value::as_bool).unwrap_or(false) };
+    let wide = opts.with_status;
     let source = proof::ExportSource { tape_dir: state.tape_dir(), inclusion_only: mode == Some("inclusion-only") };
     match proof::build_for_export(wal, record, Some(seal), &cp_text, key.as_deref(), opts, source) {
-        Ok(made) => json!({"status": "PROOF_READY", "seal": seal, "target": made["target"], "proof": made}),
+        Ok(made) if !wide && wide_projection(&made) => json!({"status":"error","code":"PROOF_SCOPE_REQUIRED"}),
+        Ok(made) => json!({"status": "PROOF_READY", "seal": seal, "target": made["target"], "proof": made,
+            "current_authorization":"unknown","action_allowed":false}),
         Err(e) if !c1 && mode.is_none() && !self_contained => json!({"status":"error","code":"PROOF_REFUSED","error":e.to_json()}),
         Err(e) => proof_problem(e, "error"),
     }
@@ -2908,6 +2917,45 @@ fn proof_problem(e: sbgk_core::error::KernelError, status: &str) -> Value {
     result
 }
 
+// An addressed note is an issuer statement. It is deliberately distinct
+// from a proof which independently opens the complete signed projection.
+fn addressed_body(to: &str, target: &str, seal: &str, standing: bool) -> String {
+    if !(1..=48).contains(&to.len())
+        || !to.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        || [target, seal].iter().any(|s| from_hex(s).is_none_or(|v| to_hex(&v) != **s))
+    {
+        fail("expected a recipient label and full lowercase record and seal hashes");
+    }
+    format!("yuce-addressed-status/1\n{to}\n{target}\n{seal}\n{standing}\n")
+}
+
+fn check_addressed(a: &Args, bytes: &[u8], to: &str, key: Option<&NoteVerifier>) {
+    let key = key.unwrap_or_else(|| fail("addressed status requires an independently supplied --key"));
+    if a.get("trusted-keys").is_some() || a.get("anchored-at").is_some() {
+        fail("addressed status takes an explicit --key and --expect-seal only");
+    }
+    let target = a.req("record");
+    let seal = a.req("expect-seal");
+    let text = std::str::from_utf8(bytes).unwrap_or_else(|_| fail("expected a signed status note"));
+    let note = sign::open_note(text).unwrap_or_else(|_| fail("invalid signed status note"));
+    let standing = note.body == addressed_body(to, &target, &seal, true);
+    if (!standing && note.body != addressed_body(to, &target, &seal, false)) || note.signatures.len() != 1 || !key.signed(&note) {
+        fail("recipient, target, seal, scope or issuer mismatch");
+    }
+    let (name, _, sig) = &note.signatures[0];
+    let mut raw = key.id.to_be_bytes().to_vec();
+    raw.extend_from_slice(sig);
+    if text != format!("{}\n\u{2014} {} {}\n", note.body, name, sign::base64(&raw)) {
+        fail("unexpected status note content");
+    }
+    println!(
+        "{}",
+        json!({"status":"ADDRESSED_STATUS_VALID","recipient":to,"target":target,"seal_hash":seal,
+        "historical_inclusion":"issuer_attested","target_at_seal":if standing {"standing"}else{"withdrawn"},
+        "current_authorization":"unknown","action_allowed":false})
+    );
+}
+
 /// `sbgk audit-proof --wal <run.wal> --record <id> [--seal <n>] [--checkpoint <file>] [--proof-mode self-contained|inclusion-only] [--with-status] [--out <file>]`:
 /// a quittance of one record (SPEC_V02_STEP5 section 5), cut from a recorded journal, checked whole first, and the signed checkpoint
 /// of its seal (the journal's last seal by default), with the verifier key beside that checkpoint inside. Exit 1 when refused.
@@ -2962,6 +3010,14 @@ pub fn cmd_audit_proof(a: &Args) {
         refused(e)
     });
     let target = made["target"].as_str().unwrap_or_default();
+    let recipient = a.get("recipient");
+    if recipient.is_some() != a.get("signing-key").is_some() {
+        fail("addressed status requires both --recipient and --signing-key");
+    }
+    if recipient.is_none() && !a.sw("with-status") && wide_projection(&made) {
+        println!("{}", json!({"status":"REFUSED","code":"PROOF_SCOPE_REQUIRED"}));
+        std::process::exit(1);
+    }
     let out = a
         .get("out")
         .map_or_else(|| PathBuf::from(format!("{wal}.proofs")).join(format!("{}-seal-{seal}.json", &target[..16.min(target.len())])), PathBuf::from);
@@ -2969,6 +3025,31 @@ pub fn cmd_audit_proof(a: &Args) {
         std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
     }
     not_over_inputs(&wal, &out, &inputs, "the quittance");
+    if let Some(to) = recipient {
+        if full || a.get("out").is_none() || a.sw("with-status") || a.get("proof-mode") != Some("inclusion-only") {
+            fail("use --proof-mode inclusion-only and an explicit --out for addressed status, without --with-status");
+        }
+        let path = PathBuf::from(a.req("signing-key"));
+        not_over_inputs(&wal, &out, &[(path.clone(), "the signing key")], "addressed status");
+        let signer = NoteSigner::parse(&std::fs::read_to_string(path).unwrap_or_else(|_| fail("cannot read signing key")))
+            .unwrap_or_else(|_| fail("invalid signing key"));
+        let checked = proof::check(&made).unwrap_or_else(|e| refused(e));
+        if !signer.verifier().signed(&checked.note) {
+            fail("a status note requires the signer of this seal");
+        }
+        let standing = checked.standing.as_ref().and_then(|rows| rows.get(target)).copied().unwrap_or_else(|| fail("missing sealed status"));
+        let hash = to_hex(&checked.seal_hash);
+        let body = addressed_body(to, target, &hash, standing);
+        let note = signer.sign(&body).unwrap_or_else(|_| fail("cannot sign status note"));
+        write_aside(&out, note.as_bytes()).unwrap_or_else(|_| fail("cannot write status note"));
+        println!(
+            "{}",
+            json!({"status":"ADDRESSED_STATUS","target":target,"recipient":to,"seal_hash":hash,
+            "historical_inclusion":"issuer_attested","target_at_seal":if standing {"standing"}else{"withdrawn"},
+            "current_authorization":"unknown","action_allowed":false})
+        );
+        return;
+    }
     let bytes = proof::to_file(&made);
     write_aside(&out, &bytes).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", out.display())));
     let mut report = json!({"status": "PROOF", "file": out.display().to_string(), "target": target, "seal": seal, "mode": made["mode"],
@@ -2988,6 +3069,12 @@ pub fn cmd_audit_proof_verify(a: &Args) {
     let trusted = trusted_keys_arg(a);
     let key = verifier_key_arg(a, None);
     let expect = a.get("expect-seal").map(|h| from_hex(h).filter(|x| to_hex(x) == h).unwrap_or_else(|| fail("--expect-seal: 64 lowercase hex digits")));
+    if let Some(to) = a.get("recipient") {
+        return check_addressed(a, &bytes, to, key.as_ref());
+    }
+    if a.get("record").is_some() {
+        fail("--record requires --recipient");
+    }
     let checked = match proof::parse(&bytes) {
         Ok(p) => proof::verify(&p, trusted.as_deref().unwrap_or(&[]), key.as_ref(), a.get("anchored-at"), expect.as_ref()),
         Err(e) => Err(e),

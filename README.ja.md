@@ -1,6 +1,10 @@
-# YuCe 0.3.5 操作ガイド
+# YuCe 0.3.6 操作ガイド
 
 [English](README.md) · [简体中文](README.zh-CN.md)
+
+## 0.3.6
+過去の記録、封印時点の根拠、現在の実行権限を別々に確認します。`--with-status` は全行の閲覧権限がある場合に限ります。個別の署名付き通知には `--recipient` を使います。現在の権限が不明なら実行しません。
+`subjects.json` に専用の `scribe` を追加し、`SBGK_SCRIBE_TOKEN` と `--scribe-pubkey` を設定します。ブリッジ停止後に `audit_seal` を呼び出してから L2 を確認します。秘密鍵はエクスポート先の外に保管します。
 
 ## バイナリ配布版を使う
 
@@ -8,7 +12,7 @@
 日本語・英語・中国語のガイドと[制約](LIMITATIONS.md)はオフラインで読めます。サンプルログ、実行例、他のディレクトリへのリンク先は
 [同じバージョンのソースツリー](https://github.com/OrganeticSphere/yuce)にあります。
 
-## ツールから応答が届いたかを確認する（0.3.5）
+## ツールから応答が届いたかを確認する（0.3.6）
 
 イベント記録を有効にすると、MCP ブリッジは要求と `response` を対応付けます。応答がなければ
 `no_response` とその理由を記録します。この時点では処理が実行されたかどうかは不明です。
@@ -16,7 +20,7 @@
 
 新しいログの既定値は `r2r-audit-rules/5` です。開始時に `--scribe-pubkey` または
 `--external-excerpt-bytes` を指定すると `r2r-audit-rules/6` を選択できます。
-[設定例](verifier/spec/SPEC_INDEPENDENT_VERIFIER_v3_AMENDMENT8.md) に従い、ブリッジを接続し、ログを封印します。
+設定例 に従い、ブリッジを接続し、ログを封印します。
 ソースのルートで、次のパスを実際のパスに置き換えてください。信頼できるチェックポイントと検証鍵は別に保管します。
 
 ```sh
@@ -31,7 +35,7 @@ node verifier/yuce-verify/dist/yuce-verify.mjs tape tape --wal run.wal --json
 YuCe は、どの結論がどの引用に依存するかを記録します。根拠が撤回されたら、再確認が必要な結論を追跡できます。
 結論の真偽や、申告されていない依存関係は判定しません。
 
-YuCe 0.3.5 の `yuce` コマンドを PATH に追加し、ソースのルートで次の例を実行してください。合成データを使った読み取り専用の例です。
+YuCe 0.3.6 の `yuce` コマンドを PATH に追加し、ソースのルートで次の例を実行してください。合成データを使った読み取り専用の例です。
 
 ```sh
 yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536
@@ -53,4 +57,4 @@ yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_pos
 `SUMMARIZE` では、タスクに表示された有効な観察レコードの ID を直接参照してください。結論が他の結論を通じて根拠を持つ場合でも、`v2.3.1` のようなバージョン番号を要約に含めると、中間の結論だけを参照した回答は `NO_EVIDENCE` になることがあります。識別子を含む観察レコードを参照してください。
 
 撤回した観察の引用はスナップショットと既定の単一レコード表示で非表示になります。元のログ、コピー、言い換えには内容が残る可能性があります。
-ログの独立検証には [yuce-verify 0.3.5](verifier/yuce-verify/README.md) を利用できます。[制約](LIMITATIONS.md)もご覧ください。
+ログの独立検証には [yuce-verify 0.3.6](verifier/yuce-verify/README.md) を利用できます。[制約](LIMITATIONS.md)もご覧ください。

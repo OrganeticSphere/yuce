@@ -367,6 +367,12 @@ enum Route {
     Drop,
 }
 
+// Only these lease tools declare an agent_id argument. Audit tools authenticate
+// the actor with the session token. Other tools keep their original arguments.
+fn takes_agent(name: &str) -> bool {
+    matches!(name, "sbgk_acquire_directive" | "sbgk_submit_directive" | "sbgk_renew_lease" | "sbgk_release_lease")
+}
+
 fn route(line: &str, o: &Opts) -> Route {
     let Ok(mut msg) = serde_json::from_str::<Value>(line) else {
         return Route::Forward(line.to_string()); // the server answers the parse error
@@ -390,7 +396,10 @@ fn route(line: &str, o: &Opts) -> Route {
             };
         }
     }
-    let call_agent = o.agent_id.as_ref().filter(|_| method == "tools/call");
+    let call_agent = o
+        .agent_id
+        .as_ref()
+        .filter(|_| method == "tools/call" && obj.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).is_some_and(takes_agent));
     let is_acquire = method == "tools/call" && obj.get("params").and_then(|p| p.get("name")).and_then(|n| n.as_str()) == Some("sbgk_acquire_directive");
     let call_tier = o.tier.as_ref().filter(|_| is_acquire);
     if o.token.is_none() && call_agent.is_none() && call_tier.is_none() {
@@ -641,7 +650,7 @@ pub fn cmd_mcp_bridge(a: &Args) -> i32 {
         if let Some((req_id, tool_name, tool_args)) = gated_call {
             let mut tool_args = tool_args;
             // Inspect exactly the operator-supplied actor that route will forward.
-            if let (Some(agent), Some(args)) = (&o.agent_id, tool_args.as_object_mut()) {
+            if let (Some(agent), Some(args)) = (o.agent_id.as_ref().filter(|_| takes_agent(&tool_name)), tool_args.as_object_mut()) {
                 args.insert("agent_id".into(), json!(agent));
             }
             let gate_req = json!({
@@ -783,7 +792,7 @@ mod tests {
         let carried = super::super::mcp::raw_submit_lines(&forwarded).unwrap();
         assert_eq!(carried.get(), original.get());
         let value: Value = serde_json::from_str(&forwarded).unwrap();
-        assert_eq!(value["params"]["arguments"]["agent_id"], "agent");
+        assert!(value["params"]["arguments"].get("agent_id").is_none());
         assert_eq!(value["params"]["_meta"]["auth_token"], "test-token");
     }
 }

@@ -269,15 +269,17 @@ struct BridgeProc {
 
 impl BridgeProc {
     fn start(args: &[&str]) -> Self {
-        let mut child = Command::new(YUCE)
-            .arg("mcp-bridge")
-            .args(args)
-            .env_remove("SBGK_MCP_TOKEN")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn mcp-bridge");
+        Self::start_with_token(args, None)
+    }
+
+    fn start_with_token(args: &[&str], token: Option<&str>) -> Self {
+        let mut cmd = Command::new(YUCE);
+        cmd.env_remove("SBGK_MCP_TOKEN");
+        if let Some(t) = token {
+            cmd.env("SBGK_MCP_TOKEN", t);
+        }
+        let mut child =
+            cmd.arg("mcp-bridge").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("spawn mcp-bridge");
         let w = child.stdin.take();
         let r = BufReader::new(child.stdout.take().unwrap());
         Self { child, w, r, id: 0 }
@@ -472,6 +474,103 @@ fn st02_agent_cannot_forge_scribe_head_or_bypass_tape_proof() {
     assert_eq!(code, 1, "{rep}");
     assert_eq!(rep["first_failure"]["level"], "L2", "{rep}");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn owner_snapshot_via_real_bridge_preserves_the_declared_arguments() {
+    let dir = temp_dir("owner_bridge");
+    let wal = dir.join("owner.wal");
+    let (_, public, _) = generate_key(&dir, "scribe-1");
+    let srv = LiveAuditServer::start(&dir, &wal, &public, None, true);
+    let mut client =
+        BridgeProc::start_with_token(&["--connect", &srv.addr, "--agent-id", "owner", "--allow-tools", "audit_snapshot,audit_record"], Some(OWNER_TOKEN));
+    client.rpc("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{}}));
+    let mut direct = RpcClient::connect(&srv.addr, OWNER_TOKEN);
+    for (tool, args) in [("audit_snapshot", json!({})), ("audit_record", json!({"record":"a".repeat(64)}))] {
+        let res = client.rpc("tools/call", json!({"name":tool,"arguments":args}));
+        let expected = direct.call_raw(tool, args);
+        assert_eq!(res.get("result"), expected.get("result"), "{res} vs {expected}");
+        assert_eq!(res.get("error"), expected.get("error"), "{res} vs {expected}");
+        assert!(!res.to_string().contains("BAD_ARGUMENT"), "{res}");
+        if tool == "audit_snapshot" {
+            assert_eq!(res["result"]["structuredContent"]["verified"], true, "{res}");
+        }
+    }
+    client.finish();
+    drop(direct);
+    drop(srv);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn relay_retry_recovers_external_offsets_without_reopening_admission() {
+    let dir = temp_dir("relay_retry");
+    let wal = dir.join("run.wal");
+    let tape = dir.join("tape");
+    let (key, pubkey, _) = generate_key(&dir, "scribe-1");
+    let srv = LiveAuditServer::start(&dir, &wal, &pubkey, None, true);
+    let upstream = UpstreamToolServer::start();
+    let mut bridge = BridgeProc::start(&[
+        "--connect",
+        &upstream.addr,
+        "--audit-connect",
+        &srv.addr,
+        "--agent-id",
+        "agent-w1",
+        "--tape-dir",
+        tape.to_str().unwrap(),
+        "--run-id",
+        "c1-live-run",
+        "--scribe-key",
+        key.to_str().unwrap(),
+        "--scribe-token",
+        SCRIBE_TOKEN,
+        "--excerpt-all-tools",
+    ]);
+    bridge.rpc("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{}}));
+    bridge.rpc("tools/call", json!({"name":"lookup_policy","arguments":{"reply":"Refund policy."}}));
+    bridge.finish();
+    let events = sbgk_core::audit::tape::read_tape_events(&tape.join("tape.jsonl")).unwrap();
+    let (doc, raw, _) = sbgk_core::audit::tape::build_excerpt_and_proof(&tape, &events, 5, &[3, 4]).unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    let unique = r#""status":"OK""#;
+    assert_eq!(text.matches(unique).count(), 1);
+    let at = text.rfind("Refund policy.").unwrap();
+    let request = json!({"submission_id":"retry","task":"check","lines":[
+        {"kind":"observe","local_id":"first","doc_id":doc,"exact_quote":unique},
+        {"kind":"observe","local_id":"second","doc_id":doc,"exact_quote":"Refund policy.","quote_at":at}
+    ]});
+    let mut relay = RpcClient::connect(&srv.addr, RELAY_TOKEN);
+    let mut expected = relay.call("audit_submit", request.clone());
+    assert_eq!(expected["status"], "COMMITTED", "{expected}");
+    assert_eq!(expected["accepted_count"], 2);
+    assert_eq!(expected["replayed"], false);
+    expected["replayed"] = json!(true);
+    let frozen = std::fs::read(&wal).unwrap();
+    assert_eq!(relay.call("audit_submit", request.clone()), expected);
+    drop(relay);
+    drop(srv);
+    let (rc, report, err) = run_yuce(&["tape-scrub", "--tape-dir", tape.to_str().unwrap(), "--seq", "3"]);
+    assert_eq!(rc, 0, "{report} {err}");
+    for attach in [true, false] {
+        let reopened = LiveAuditServer::start(&dir, &wal, &pubkey, None, attach);
+        let mut peer = RpcClient::connect(&reopened.addr, RELAY_TOKEN);
+        assert_eq!(peer.call("audit_submit", request.clone()), expected);
+        for (field, value) in [("quote_at", json!(at + 1)), ("local_id", json!("other")), ("exact_quote", json!("Refund"))] {
+            let mut changed = request.clone();
+            changed["lines"][1][field] = value;
+            assert_eq!(peer.call("audit_submit", changed)["code"], "IDEMPOTENCY_KEY_CONFLICT");
+        }
+        let mut changed = request.clone();
+        changed["lines"][0]["quote_at"] = Value::Null;
+        assert_eq!(peer.call("audit_submit", changed)["code"], "IDEMPOTENCY_KEY_CONFLICT");
+        let mut new = request.clone();
+        new["submission_id"] = json!("new");
+        new["lines"][0]["quote_at"] = json!(text.find(unique).unwrap());
+        assert_eq!(peer.call("audit_submit", new)["status"], "REPAIR_REQUIRED");
+        assert_eq!(std::fs::read(&wal).unwrap(), frozen);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1505,7 +1604,10 @@ fn external_proofs_read_the_sealed_pair_from_disk_and_refuse_after_scrub() {
     assert_eq!(relay.call("audit_proof", json!({"record":target,"seal":seal}))["code"], "PROOF_BYTES_SCRUBBED");
     assert_eq!(relay.call("audit_proof", json!({"record":target,"proof_mode":"unknown"}))["code"], "BAD_ARGUMENT");
     assert_eq!(relay.call("audit_proof", json!({"record":target,"seal":seal+100}))["code"], "PROOF_TARGET_UNSEALED");
-    let incl = relay.call("audit_proof", json!({"record":target,"seal":seal,"proof_mode":"inclusion-only"}));
+    let narrow = relay.call("audit_proof", json!({"record":target,"seal":seal,"proof_mode":"inclusion-only"}));
+    assert_eq!(narrow["code"], "PROOF_SCOPE_REQUIRED");
+    assert!(narrow.get("proof").is_none());
+    let incl = relay.call("audit_proof", json!({"record":target,"seal":seal,"proof_mode":"inclusion-only","with_status":true}));
     assert_eq!(incl["status"], "PROOF_READY", "{incl}");
     assert_eq!(incl["proof"]["bytes_mode"], "absent_scrubbed");
     assert_eq!(incl["proof"]["support_status"], "standing");

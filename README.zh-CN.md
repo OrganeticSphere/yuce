@@ -4,6 +4,10 @@
 
 [English README](README.md) · [日本語](README.ja.md)
 
+## 0.3.6
+历史收据证明写入，签章时的依据状态与当前执行权限须分别检查。只有获准查看全部状态的读者才能接收 `--with-status`。单条签名说明使用 `--recipient`。无法确认最新权限时禁止执行。
+在 `subjects.json` 中单独设置 `scribe`，使用 `SBGK_SCRIBE_TOKEN` 和 `--scribe-pubkey`。停止桥接进程后调用 `audit_seal`，再检查 L2。私钥放在导出目录之外。
+
 ## 它解决什么问题
 
 在 RAG 和智能体系统中，常见的问题是“引用失效”：来源文档更新、作废或被撤回，但之前基于它写出的结论、报告和记忆仍会被继续使用。更新索引只能让新的回答不再引用旧文档，已经产出的结论并不会自动失效。
@@ -21,13 +25,13 @@ YuCe 处理的是后半段：**某条证据被撤回后，哪些已被接受的�
 解压后进入该目录，在 Linux 或 macOS 上运行 `./yuce --version`，在 Windows PowerShell 中运行 `.\yuce.exe --version`。
 包内的中、英、日文指南和[适用范围](LIMITATIONS.md)均可离线阅读。示例日志、示例程序和指向其他目录的链接请参阅[同一版本的源码](https://github.com/OrganeticSphere/yuce)。
 
-## 检查工具调用有没有得到回复（0.3.5）
+## 检查工具调用有没有得到回复（0.3.6）
 
 启用事件记录后，MCP 桥会将请求与 `response` 配对，或以 `no_response` 记录未收到回复的原因。
 此时工具是否已经执行操作仍然未知。重试有副作用的操作之前，请先检查接收方。
 
 新日志仍默认采用 `r2r-audit-rules/5`。在创建日志时，通过 `--scribe-pubkey` 或
-`--external-excerpt-bytes` 启用 `r2r-audit-rules/6`。按[配置示例](verifier/spec/SPEC_INDEPENDENT_VERIFIER_v3_AMENDMENT8.md)
+`--external-excerpt-bytes` 启用 `r2r-audit-rules/6`。按配置示例
 连接桥接器并封印日志，然后在源码根目录运行以下命令。请替换示例路径，并另行保管可信检查点与验证公钥。
 
 ```sh
@@ -39,7 +43,7 @@ node verifier/yuce-verify/dist/yuce-verify.mjs tape tape --wal run.wal --json
 
 ## 撤回证据后复核结论（0.3.4）
 
-在源码根目录运行以下命令。请先确保命令行能找到 YuCe 0.3.5。示例使用合成日志。
+在源码根目录运行以下命令。请先确保命令行能找到 YuCe 0.3.6。示例使用合成日志。
 
 ```sh
 yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_post.wal --target "@af21e030ff8d0d42" --max-records 16 --max-bytes 65536
@@ -62,8 +66,8 @@ yuce audit-snapshot --wal crates/sbgk-core/tests/data/audit_snapshot_reg05/s_pos
 - **带作用范围的概念（0.3.2）。** 在规则 `r2r-audit-rules/4` 下，日志可以接收 `concept`、`definition` 和 `same_as` 记录；结论可以标明它所谈的概念，每个概念带有作用范围（具名的轴，例如器官或细胞系）和极性：`asserted`、`negated` 或 `excluded`。内核只比较写入者写下的内容，不阅读文本：除非两条结论都在同一作用范围内把该概念标为 `asserted`，否则它们之间的 `same_as` 会被拒绝。概念记录目前不决定任何事：`same_as` 只是一条会成立或失效的记录，不会在撤回的级联中把结论合并。
 - **后来的封印延续先前的封印（0.3.2）。** `yuce audit-consistency` 按 RFC 6962 / RFC 9162 证明后一个封印的树延续了前一个封印的树，`yuce audit-consistency-verify` 无需日志即可核验该证明。`yuce audit-checkpoint` 把封印写成 C2SP `tlog-checkpoint`，`yuce audit-witness-verify` 用你信任的密钥核验见证者在其上的联署（`tlog-cosignature`，Ed25519）。它保护的是把先前封印保存在写入者无法触及之处的接收方；内核本身不运行见证服务。
 - **多份日志的切面与观察报告（0.3.1）。** 多方各自保存日志；`yuce audit-cut` 在指定的封印处把它们连同彼此之间的导出绑定在一起，接收方可以离线核验整个包。`yuce audit-observation` 为每条结论给出三条相互独立的轴（依据、争议、时间），从不合并为一个分数。
-- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起引入；0.3.5 中仍可用 `--rules r2r-audit-rules/4` 选择）下，结论也可以依据其他结论。
-- **`yuce-verify` 0.3.5。** 独立核验器检查以上全部内容：`r2r-audit-rules/5`（`quote_at` 与 `basis_rule: "any"`，修正案 7）、概念记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
+- **随来源到达而写入的日志（0.3.0）。** `yuce audit-stream` 无需服务器即可逐步写入日志；来源可以稍后到达，也可以以同名的新版本再次到达，届时会被重新阅读。在规则 `r2r-audit-rules/4`（自 0.3.0 起引入；0.3.6 中仍可用 `--rules r2r-audit-rules/4` 选择）下，结论也可以依据其他结论。
+- **`yuce-verify` 0.3.6。** 独立核验器检查以上全部内容：`r2r-audit-rules/5`（`quote_at` 与 `basis_rule: "any"`，修正案 7）、概念记录、一致性证明、见证联署、切面包和观察报告，并在每个封印处重新计算撤回的级联。
 - **通过 pip 安装服务器。** `pip install organetic-yuce` 在 Windows、Linux 和 macOS 上安装 `yuce` 命令（见[快速开始](#快速开始)）。
 
 0.2 带来的功能仍然保留：什么失去了依据及原因（`yuce audit-read fallen`）、单条结论的凭证（`yuce audit-proof`、`yuce audit-proof-verify`）、文档的覆盖情况（`yuce audit-read coverage`）、日志旁的 SQLite 索引（`yuce audit-index`），以及 W3C PROV-O 来源记录（`yuce audit-prov`）。完整变更见 [CHANGELOG.md](CHANGELOG.md)，限制见 [LIMITATIONS.md](LIMITATIONS.md)。
