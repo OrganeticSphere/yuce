@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.6 (unreleased)
+## 0.3.6 (2027-01-02)
 
 * Serialize updates to an existing SQLite index. A second updater checks the committed rows before reporting
   `current`. Concurrent `audit-index --check` reads the frame count and all tables from one snapshot.
